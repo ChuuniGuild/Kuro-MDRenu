@@ -2,7 +2,7 @@
 
 ![Kuro MDRenu](assets/b84.png)
 
-Kuro MDRenu is a unified VISE menu and mod base for **Americas / Sun VIulcan 1.0.2.1**. It combines Criminal Profile, Focus, PlayerControl, and cinematic-camera controls in one ASI with one menu, one script tick, and one safety layer.
+Kuro MDRenu is a unified VISE menu and mod base for **Live Action Roleplay**. It combines Criminal Profile, Focus, PlayerControl, and cinematic-camera controls in one ASI with one menu, one script tick, and one safety layer.
 
 ## Features
 
