@@ -1,91 +1,155 @@
-# Developing Kerosene
+# Kuro MDRenu Developer Guide (v0.2.0)
 
-How Kerosene is built and where its data comes from. For install and use, see the [README](../README.md).
+Kuro MDRenu is the **single-ASI VISE v0.3.2 (C ABI 1.1) base** for all future Americas / Sun VIulcan mods. New features should be added as static modules linked into `KuroMDRenu.asi` rather than shipping separate ASIs with competing ticks, hotkeys, overlays, or hooks.
 
-## Data files (`mods\Kerosene\`)
+---
 
-| File | |
-|---|---|
-| `vehicles.txt`, `peds.txt` | `category|model name` (optional `|0xKEY`). Missing files fall back to a built-in copy. A vehicle's optional 4th column is a version: `name=Police Lowline;presets=0x25A217E7,...` (the game's presets, the next one each spawn; `research/vehicles/NOTES.md`) |
-| `vehicles_captured.txt` | vehicles added with Add Current Vehicle to List: `Captured|model|0xKEY|preset=0x...;items=0x...,...;kind=police` (0.9.2; older ones may still be at the end of `vehicles.txt`) |
-| `bookmarks.txt` | `name|x|y|z|heading` |
-| `loadouts.txt` | your loadouts: `name|weapon hash,weapon hash,...` (hex), written by Weapons > Loadouts |
-| `scenarios.txt` | `Label|0xHASH` for NPC scenarios |
-| `settings.ini` | menu position, colours, hotkeys (`menu_key`, `clean_key`, `ghost_key`, `noclip_key`, `first_person_key`), First Person in vehicles (`first_person_vehicles`), Christmas snow on / off (`snow`), noclip speed and transparency, the selected theme (`theme_file`), speedometer (`speedo_*`), Visuals (`vis_*`), experimental lock, and the freecam camera hash once found |
-| `banner.png` | header logo; `titles\<menu>.png` (1024x128, transparent) adds per-menu title art. `pricedown\` holds the heading letters |
-| `outfits.ini` | saved Wardrobe outfits: `jason_N` / `lucia_N` = worn item ids (hex) and `live:ID` for live-look pieces; `slot.N` = `<model name>|<outfit>`, ten outfits of any model: `look:N` (its character look), `LO:HI` piece keys, `-ID` look pieces not worn, `?ID` pieces that can't be saved (0.10.0; `model.<model name>_N` entries from earlier 0.10.0 builds move into free slots) |
-| `bodyshape.ini` | Body Shape (0.10.0): `jason.` / `lucia.` + `body.<control>`, `size`, `face.<slider>`, `fit.<slider>`, `bounce.<slider>` (percent, or cm for fit), `stand=0` when Stand Straight When Taller is off, and each character's own values (`base.<control id>`, `own_size`), read once; only what differs from the start is written |
-| `locations.txt` | the 1,414 named places of Locations (region, district, category, flags); add your own lines |
-| `locations_fixes.txt` | exact spots saved with Locations > Fix Last Location (they also calibrate the rest) |
-| `themes\*.ini` | custom themes (colours, sizes, PNG images, frame, effects); see `themes\README.txt` |
-| `locales\*.ini` | translations (0.10.0, by xuanwoa): `zh-CN.ini` is Simplified Chinese, `en-US.ini` the English key list translators work from; see [TRANSLATING.md](TRANSLATING.md) |
-| `look_items.ini` | the pieces of each look of a model, learned by Saved NPCs (0.10.1): `<model key hex>.<look> = item,item,...`; delete it to learn them again |
-| `saved_character_looks.ini` | Peds > Saved Character Looks (0.10.1, from woxa99's pull request #20): `<model key, 16 hex digits>.<look> = 1`, one line per starred look, 150 at most |
-| `saved_npcs.ini` | Peds > Saved NPCs (0.10.1): `npc.N` = `<model name>|<outfit>`, the outfit written as in `outfits.ini`'s `slot.N` (empty after the bar: the model's own look), N 1 to 20 |
-| `state.ini` | runtime state used after a hot reload: the freecam camera, noclip and your bodyguards; your hidden story character while you're another ped (`original_ped`, `original_char`, `original_borrowed` when it's an NPC you took over, and `original_session`, the run of the game it was written in, 0.10.1) |
+## 1. Architecture & Module Boundaries
 
-### Exact categories from your game files
-
-Needs Python 3 and [vicerpf](https://github.com/0x000NULL/vicerpf):
-
-```
-python tools\extract_models.py "D:\path\to\your GTA VI folder" --out "%LOCALAPPDATA%\victory\mods\Kerosene"
+```text
+KuroMDRenu.asi (single VISE v0.3.2 DLL, zero ViceHook import)
+├── src/main.cpp          Single VISE_PLUGIN_ENTRY / SHUTDOWN / onScriptTick
+├── src/overlay.cpp       Double-buffered Win32/GDI overlay + top-left placement
+├── kuro_core (STATIC)
+│   ├── types.h           Version, PE identity, 13 unique 1.0.2.1 byte anchors
+│   ├── target_image.*    Split target identity (8 core + 5 CameraFix detour tier)
+│   ├── coexistence.*     Kuro slot + legacy PCV2 v2 / CFX1 v1 slots + module checks
+│   ├── config.*          Unified KuroMDRenu.ini strict parser (fail-closed)
+│   ├── menu_model.*      5-page UI state machine (Home, Criminal, Focus, PC2, CF)
+│   ├── game_bridge.*     FeatureService + Story Lock scope + IIntegratedSubmodules
+│   ├── vise_game.cpp     Lazy-probed VISE bridge for Story/Criminal/Focus (11 natives)
+│   ├── integration.*     PlayerControlHost + CameraFix status/scope adapters
+│   ├── input.*           Foreground-gated menu edge poller
+│   ├── input_guard.*     Host GetAsyncKeyState IAT guard + Esc latch + VISE XInput mask
+│   ├── loader_guard.*    Process-scoped Kuro single-instance slot
+│   └── overlay_policy.*  Pure testable top-left geometry + generation/invalidation policy
+├── pc2_core (STATIC)     PlayerControl V2.1 (ragdoll, vehicle, config, handoff, 24 natives + hint)
+└── cf_core (STATIC)      CameraFix v0.1 (policy, lock-free ring, x64 atomic detour, 4 natives)
 ```
 
-Then *Menu Settings > Reload Data Files* (or restart).
+Design rule: keep business logic, state machines, config parsing, and policy pure inside static libraries (`kuro_core`, `pc2_core`, `cf_core`) behind narrow interfaces (`IGameBridge`, `pc2::IGameApi`, `cf::IGameBridge`, `IIntegratedSubmodules`) so every feature has fast offline unit + integration tests.
 
-## How it's organised
+---
 
-`src/version.h` (version), `core.h` (the hook-free core: `util` / `jobs` / `models` / `ui`), `engine.h` (what
-features need from the game, in Kerosene's own types), `engine_vicehook.cpp` (the only place engine calls become
-ViceHook natives), `builds/` (numbers that belong to one game build, picked at runtime), `kerosene.h` (core + the
-hook, for files not yet moved), one file per feature area, `i18n.cpp` (translations: `i18n::tr` for menu text, `i18n::name` for data names;
-0.10.0, by xuanwoa), `addons.cpp` (the addon API of `include/kerosene_addon.h`: other plugins' pages under Addons,
-`docs/ADDONS.md`; 0.10.0, by NaVAWU), `bodyshape.cpp` (Wardrobe > Body Shape: body controls, size and a
-hook on the game's skeleton posing for face, fit, bounce and standing; 0.10.0, from the Modmee Character Editor, KLVS
-and Z-ROX), `main.cpp` (entry, two script fibers). Features on the
-engine can't call natives at all; `src/ENGINE.md` explains moving a feature, adding a build or swapping the hook,
-and `python tools/check_layers.py` shows how far the move has got. Slow work (spawning, model loading, ground
-probing) runs on a second fiber so the menu never freezes. `tests/sim` runs the whole plugin against a
-simulated game and checks every native call's cell count against the NativeDB (`tests/sim/run_sim.sh`). It also
-plays the game's side of the issues it guards: a second start of the plugin (#9), a sinking spawn and parked cars (#8),
-combat, damage and relationship groups for the bodyguards (#10), fake addons for the addon API (`addons_test.cpp`) and the Body Shape menu with a simulated Jason and Lucia
-(`bodyshape_test.cpp`). `KEROSENE_SIM_LAYER=larp` (or `larp-migrate`, with an
-old `settings.ini`) runs it as larp, for the hotkeys (#5). `KEROSENE_SIM_TP=1` runs the teleports (`teleport.cpp`) against simulated
-terrain (hills, a river, the sea, a place off the map) and collision that only streams in around the player: every
-place in `locations.txt` has to land and hold. In game, `tpcheck nature` in `lab.run` does the same for real and logs
-each place to ViceHook.log.
+## 2. Single VISE Entry, Tick & Shutdown Lifecycle
 
-## Research notes (what this build relies on)
+1. **`VISE_PLUGIN_ENTRY`**:
+   - Validate VISE ABI (`api.check()`), `unregister_tick`, and `script_tick` capability; fill plugin info.
+   - Load `KuroMDRenu.ini` with strict parsing (falls back to safe defaults with integrated features OFF on missing/malformed file).
+   - Run `mm::locateAmericasImage()` (split target identity).
+   - Claim Kuro + legacy slots via `CoexistenceGuard::claimAtInit`. If another `KuroMDRenu` owns the process, stand down immediately with zero ticks and zero hooks.
+   - Construct bridges **without probing natives** and register the single `onScriptTick` callback. **Never install detours in `VISE_PLUGIN_ENTRY`.**
+2. **First `onScriptTick`**:
+   - Run `coexistence.checkFirstTickModules()` (`GetModuleHandleW` for `PlayerControl.asi` / `CameraFix.asi`).
+   - Wait until `host.has_natives()` is true (offline hosts like `vise-sdk-host.exe` stay cleanly idle/fail-closed).
+   - Run one-shot lazy native probes across Kuro, `pc2_core`, and `cf_core`.
+   - Recover any pending `pc2::ReloadHandoff`.
+   - Attempt one-shot CameraFix detour install strictly AFTER live probe + coexistence + `cameraDetourMatched`.
+3. **Steady-state `onScriptTick`**:
+   - Poll menu input -> `MenuModel::handle` -> `FeatureService::apply` -> `MenuInputGuard::update`.
+   - Auto-reload `KuroMDRenu.ini` at 1 Hz (fail-closed on malformed INI).
+   - Tick `FeatureService` (Focus + Story-Lock-gated Criminal locks).
+   - Tick `PlayerControlHost` (independent of Story Lock; all-false input when menu is open) and publish handoff.
+   - Tick `CameraFixController` (gated by Story Lock via `effectiveCameraScope`).
+   - Refresh overlay snapshot (only increments generation and wakes the overlay thread when content changed).
+4. **`VISE_PLUGIN_SHUTDOWN`**:
+   - Unregister tick first.
+   - Shut down `MenuInputGuard` and stop `Overlay` worker thread.
+   - Run two-phase detour teardown: set `shuttingDown`, restore original bytes FIRST, drain `inFlight`, free trampolines ONLY if restored & drained (otherwise retain trampolines and `GET_MODULE_HANDLE_EX_FLAG_PIN` the DLL).
+   - Publish final `pc2::ReloadHandoff` (VISE ABI 1.1 disallows `invoke_native` during shutdown).
+   - Release all coexistence slots.
 
-- Model keys are the low 64 bits of MurmurHash3_x64_128 (seed 0) of the lower-case model name: checked against
-  all 327 keys of the game's vehicle model table (ScriptHook VI's list, read from game memory) and the
-  player's `0x6B13B6B43F959856` (`player_story000_00`).
-- `natives.h` types model parameters as 32-bit; Kerosene calls every model native with the full 64-bit key.
-- Entities are 16-byte references; headings are radians; camera rotation units are learned in game.
-- While a plugin blocks game input, `GetAsyncKeyState` returns nothing to plugins too; use the keyboard handler.
-- Probe before building: `trace count 10` in `ViceConsole.run` counts every native the game's scripts call for
-  10 s (cheap, safe). If the game never calls a native, test it with one `lab.run` line before writing a feature
-  on it. Most native names are carried over from GTA V and only `verified-*` entries in the NativeDB are proven.
-- Research folders: `research\larp` (running ViceHook and Kerosene under larp / CNF), `research\cash` (wallet), `research\map` (fog of war: the game's one fog map behind Reveal Map, 0.10.1; `BLIPS.md` and `blip_styles.txt` are the game's blip styles and icons behind Game Minimap Blips, decoded by `tools\re\blips\blip_styles.py`),
-  `research\wardrobe` (the game's MetaPed look, its 241 categories, Take Off Everything and how a piece is put on and taken off in place), `research\camera` (the game's first-person view: the camera component, its fields and how Kerosene finds it), `research\weapons` (how a give lands, the carry limits and classes, and how Loadouts swap without drops), `research\wardrobe` (outfit natives, what works and the leads), `research\paint` (vehicle paint and parts, N/A), `research\relationships` (ped attitudes and wanted tuning, untested), `research\visuals` (how the overlay draws
-  and captures, what ESP is built on, what's next).
-  0.10.1 adds `research\criminal` and `research\temperament` (Criminal Profile: the condition behind Irredeemable, and the
-  score with its bands and setter), `research\relationship` (Jason and Lucia's relationship and its range),
-  `research\wanted` (the 6th star's score cap) and, in `research\vehicles`, the Key Cloner and fuel.
+No C++ exception may ever cross `VISE_PLUGIN_ENTRY`, `onScriptTick`, or `VISE_PLUGIN_SHUTDOWN`.
 
-## Writing the changelog
+---
 
-The website (kerosene.gg/changelog) shows each release collapsed: the bold sentence it starts with, then one line per
-bullet under **Added** (or Fixed / Changed when nothing was added), taken from each bullet's bold lead. So, in
-`CHANGELOG.md`:
+## 3. Native Bridge & Lazy Probe Rules
 
-- Start the release with a **bold headline** sentence, then a short paragraph.
-- One bullet per feature or fix, starting with a **bold lead** that makes sense on its own ("**Snow and Snow Day**",
-  not "**Snow**"), at most 90 characters; the details follow it. Several bullets about the same feature become one.
-- Sections are plain lines: `Added`, `Fixed`, `Changed`, `Removed`, `Known issues`, `Known limits`, `Not done`,
-  `Research notes`, `Developer notes`. Developer and research notes are folded away and need no bold leads.
-- To pick the summary lines yourself, put `<!-- highlights: One | Two | Three -->` in the release's intro.
+- **Never probe natives in `VISE_PLUGIN_ENTRY`.** Always probe lazily on the first live script tick where `host.has_natives()` is true.
+- Before the lazy probe completes, every bridge method must fail closed (`false`, empty handle, `StoryState{known=false}`).
+- **Cutscene query fail-closed rule**: if `ANIMSCENE::_IS_CUTSCENE_PLAYING` resolved and `invoke_native` returns an error, return `Unknown` / `false` immediately — **never** fall through to calling the raw predicate pointer on a native invocation failure.
+- Every native hash must be verified against `natives.1.0.2.1.json` and registered in `tools/verify_native_map.py`.
+- Use full 64-bit hashes for models (`ENTITY::GET_ENTITY_MODEL` -> `uint64_t`) and 16-byte-aligned buffers for vector/struct out-parameters.
 
-`python tools/check_changelog.py` checks the newest release against these rules (`--all` for every release); the release
-command runs it and stops on a problem.
+---
+
+## 4. Story Lock Integration Rules
+
+Story Lock always boots **ON** and is session-only (never persisted OFF). Classify every new feature explicitly:
+- **Story-sensitive world/camera/progression writes** (like Criminal Profile and CameraFix): MUST check `storyBlocked` (`storyLock && (!story.known || story.mission || story.cutscene)`) and fail closed when `Unknown`.
+- **Player-initiated sandbox/physics utilities** (like PlayerControl): may opt out of Story Lock if explicitly designed for mission/free-roam use, but must still obey menu-open input gating and clean release.
+- **Native-gated abilities** (like Focus): keep intrinsic engine unlock checks (`IS_SPECIAL_ABILITY_ENABLED`) even when Story Lock is OFF.
+
+---
+
+## 5. Adding a New Feature, Page, or Static Module
+
+1. **Create a static library** under `src/<mod>/` (e.g., `src/myfeat/`) and add it to `CMakeLists.txt` with `/W4 /WX /utf-8` and static CRT (`MultiThreaded`).
+2. **Define a clean abstract bridge** (`IMyFeatApi`) so the feature's state machine compiles and tests offline without Windows/VISE dependencies.
+3. **Add config keys** under a dedicated `[MyFeature]` section in `src/config.h/.cpp` (`KuroConfig`), defaulting `enabled = false` with strict type/syntax validation so malformed reloads fail closed.
+4. **Add a menu page** (if needed):
+   - Add enum entry to `kuro::Page`, `MenuModel::pageName`, and `ActionType` in `src/menu_model.h/.cpp`.
+   - Add a `MyFeatureView` struct to `FeatureView` and methods to `IIntegratedSubmodules`.
+   - Add a Home link row and page rows in `MenuModel::rebuild`, plus dispatch in `FeatureService::apply`.
+   - Update `tools/preview.cpp` to render a PNG preview of the new page.
+5. **Wire lifecycle in `src/main.cpp`**:
+   - Probe natives lazily in the first-live-tick block.
+   - Add coexistence slot/module checks in `CoexistenceGuard` if replacing a legacy standalone ASI.
+   - Tick on the single `onScriptTick`, gating input when `model.open` is true and cleaning up cleanly when disabled.
+6. **Register natives, anchors, and tests**:
+   - Add any new native IDs and byte anchors to `tools/verify_native_map.py` (and split target identity if hooking).
+   - Add unit + integration tests to `tests/` and CTest.
+
+---
+
+## 6. Config, Input Suppression & Overlay Rules
+
+- **Config**: strict validation on reload (`parseUnifiedConfigText` rejects unknown sections, unknown keys, numeric overflows, and invalid typed values, mutating `out` only on complete success). Never silently reset typos to defaults or enable features on parse error. Never persist `storyLock = false`.
+- **Input suppression**: `MenuInputGuard` patches only the host executable's `USER32!GetAsyncKeyState` IAT slot lazily while the menu is open, preserves the configured menu hotkey, masks VISE XInput D-Pad + A/B/X, and keeps the 400 ms Escape release latch so closing the menu cannot open the pause screen. Do not install WndProc or RawInput hooks.
+- **Gameplay feature input**: while `model.open` is true, feed all-false input to gameplay controllers and reset edge pollers so no held input leaks or fires stale rising edges on close.
+- **Overlay**: keep all layout/invalidation math in `overlay_policy.*` (unit-tested). Always draw into the offscreen memory-DC backbuffer and `BitBlt` completed frames in `WM_PAINT`. Never call `InvalidateRect` unconditionally from `WM_TIMER`. Place the menu top-left (`gameRc.left + 16, gameRc.top + 16`), clamped onscreen.
+
+---
+
+## 7. Target Identity & Detour Safety Rules
+
+- **Split target identity**: verify PE32+ identity (`coffStamp = 0x6AF783D4`, `sizeOfImage = 184995840`) + 8 core anchors first, then verify feature-specific detour anchors separately. A detour-tier mismatch disables only that detour feature, not the rest of Kuro.
+- **Live-tick detour rule**: because detours install on the first eligible live script tick while game threads are active, **only `<=8`-byte 8-byte-aligned atomic near-relay patches (`nearRelayOnly = true`) are permitted**. Fail closed if no ±1.5 GB relay page is available or alignment fails. Never fall back to non-atomic 14+-byte `memcpy` overwrites on live threads. If the vehicle detour install fails, force CameraFix OFF, skip the optional headshot observer, keep status `Unavailable` with the failure reason, and do not run `CameraFixController` director actions even if cinematic natives resolve.
+- **Inside detours**: zero native calls, zero heap allocations, zero locks, zero file I/O. Use lock-free atomics and `LockFreeEventRing` drained on the script tick.
+- **Never install/remove detours on toggle or INI reload**: flip atomic policy flags only.
+- **Two-phase teardown**: `shuttingDown = true` -> restore original target bytes first -> drain `inFlight` -> free trampolines only when `targetRestored && inFlight == 0`; otherwise retain trampolines and pin the DLL (`GET_MODULE_HANDLE_EX_FLAG_PIN`).
+- **Prohibited patterns** (enforced by `tools/verify_native_map.py`): never reference/patch `0x142B1C7F0`, never block/hook `SET_TIME_SCALE` (`0xAF7AB7A9697D509F`), never invoke misnamed `0x27306B56B7FA2D4E`, and never import `ViceHook.dll`.
+
+---
+
+## 8. Build, Test, Verifier & Packaging Workflow
+
+Run the full offline pipeline with:
+
+```powershell
+.\build.ps1
+```
+
+It executes in order:
+1. CMake configure + Release x64 build (`/W4 /WX /utf-8`, static CRT `/MT`).
+2. `kuro_tests.exe`, `pc2_tests.exe`, `cf_tests.exe`, and `ctest --output-on-failure`.
+3. `python tools\verify_native_map.py` (36 unique native IDs + `VISE::_SHOW_HINT`, 13 unique anchors against target exe, PE identity, forbidden pattern scan).
+4. `kuro_preview.exe` (renders all 5 menu page PNGs under `assets\`).
+5. `vise-sdk-host.exe` smoke test (load, init, ticks, clean unload).
+6. PE export/import verification (`vise_plugin_init`, `vise_plugin_shutdown`, zero `ViceHook` import).
+7. Staging into `dist\KuroMDRenu-v0.2.0\` and packaging `dist\KuroMDRenu-v0.2.0.zip` with SHA-256 hashes in `BUILD-REPORT.md`.
+
+---
+
+## 9. Do / Don't Checklist
+
+- **DO** default every new runtime feature to `OFF` in config and UI.
+- **DO** probe natives lazily on the first live script tick (`host.has_natives() == true`).
+- **DO** fail closed on unknown story state, native errors, anchor mismatches, and malformed INI reloads.
+- **DO** test pure logic, Story Lock scope, menu-open gating, coexistence, and overlay policy offline before packaging.
+- **DO** use Americas codenames only in code, docs, and commits.
+- **DON'T** add a second VISE entrypoint, second tick, second overlay, or duplicate standalone ASI.
+- **DON'T** probe natives or install detours inside `VISE_PLUGIN_ENTRY`.
+- **DON'T** call `SET_PED_CAN_RAGDOLL(false)` on release/disable or drop `true` early in the vehicle cinematic setter detour.
+- **DON'T** repaint the GDI overlay unconditionally on a timer or draw directly to the window DC.
+- **DON'T** bypass `IS_SPECIAL_ABILITY_ENABLED` or persist Story Lock OFF.

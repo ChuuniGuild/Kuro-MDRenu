@@ -1,0 +1,37 @@
+Kuro MDRenu v0.2.0 third-party notices
+
+Kerosene v0.10.1-alpha
+Copyright (c) 2026 ACDevkit and the Kerosene contributors
+https://github.com/ACDevkit/Kerosene
+MIT License; full text in LICENSE-KEROSENE.txt.
+
+Ported/derived material:
+- Criminal Profile behavior and research: Kerosene src/criminal.cpp and research directories.
+- Unlimited/Refill Focus behavior: Kerosene src/player.cpp.
+- Menu visual and navigation conventions: Kerosene src/ui.cpp.
+- Profile score representatives: Kerosene credits oakboat/gta6master (MIT).
+- Native research credited upstream to lixiangwuxian, Gamen0ut, and woxa99.
+- Irredeemable condition-3 naming: worldsmith by worldsmithh and contributors
+  (GPL-3.0-or-later research only; no worldsmith code included).
+- Native names/signatures: ScriptHook VI NativeDB by modpapi and contributors
+  (CC BY 4.0: https://github.com/modpapi/scripthook-vi ; https://creativecommons.org/licenses/by/4.0/).
+
+Kuro MDRenu additions:
+- PlayerControl 2.1.1 (pc2_core): ragdoll/settle behavior, Gen-5 controls, and vehicle physics control.
+- CameraFix v0.1 (cf_core): cinematic camera suppression with atomic near-relay x64 detours,
+  lock-free diagnostics, and two-phase teardown.
+- Unified VISE C ABI 1.1 integration, Story Lock, input guard, coexistence checks,
+  split target-image identity, strict config parser, and double-buffered overlay.
+
+VISE:
+- Public C ABI 1.1 headers from letilav0/VISE v0.3.2, MIT License.
+- Full license in LICENSE-VISE.txt. VISE runtime is not bundled or modified.
+- Zero ViceHook.dll dependency.
+
+Kuro MDRenu is not affiliated with or endorsed by upstream projects or rights holders.
+
+Assets:
+- assets/kuro-banner.png: cropped by Gemini from artwork supplied by Chuuni.
+- assets/b84.png: supplied by Chuuni.
+
+Full project credits are in NOTICE.md.
