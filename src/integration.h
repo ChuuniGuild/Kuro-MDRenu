@@ -45,7 +45,7 @@ CameraFixView buildCameraFixView(bool eligible,
 
 // Integrated PlayerControl host coordinator (independent of Story Lock).
 // Enforces:
-//   - default OFF
+//   - default ON
 //   - menu-open feeds all-false pc2::InputState so active holds release safely without snapping
 //   - disabling cleanly releases active vehicle freeze/proofs and ragdoll proofs without snapping
 //   - dead F10 HUD and standalone F9 reload are retired

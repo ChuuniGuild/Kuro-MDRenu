@@ -9,7 +9,7 @@ Kuro MDRenu is a unified VISE menu and mod base for **Live Action Roleplay**. It
 - Five pages: Home, Criminal Profile, Focus, PlayerControl, and CameraFix.
 - Criminal Profile presets, exact temperament score, and per-character profile locks.
 - Unlimited and manual Refill Focus with the game's native Focus-enabled check.
-- PlayerControl ragdoll and vehicle physics controls, default OFF.
+- PlayerControl ragdoll and vehicle physics controls, default ON.
 - CameraFix cinematic vehicle/director suppression, default OFF.
 - Story Lock, default ON, gating only Criminal Profile and CameraFix during missions, cutscenes, or unknown story state.
 - Double-buffered top-left overlay with generation-based repainting.
@@ -30,7 +30,7 @@ plugins\
     kuro-banner.png
 ```
 
-4. Start the game and press **F7**.
+4. Start the game and press **F6**.
 
 See [INSTALL.txt](INSTALL.txt) and the [User Guide](docs/USER-GUIDE.md) for full instructions.
 
@@ -47,7 +47,7 @@ Turn Story Lock OFF from the Home page only for deliberate experimentation. The 
 
 ## Controls
 
-- **F7**: open/close the menu.
+- **F6**: open/close the menu.
 - **Up/Down**: move.
 - **Left/Right**: change profiles or scores.
 - **Enter**: apply, toggle, or open.

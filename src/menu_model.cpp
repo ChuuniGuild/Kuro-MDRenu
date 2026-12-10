@@ -55,7 +55,7 @@ void MenuModel::rebuild(const FeatureView& view) {
                         view.focusAvailable, 1, ActionType::OpenPage, static_cast<int>(Page::Focus)});
         rows.push_back({RowKind::Link, "PlayerControl", view.playerControl.status,
                         view.playerControl.detail.empty()
-                            ? "On-foot ragdoll & vehicle physics control (default OFF). Independent of Story Lock."
+                            ? "On-foot ragdoll & vehicle physics control (default ON). Independent of Story Lock."
                             : view.playerControl.detail,
                         true, -1, ActionType::OpenPage, static_cast<int>(Page::PlayerControl)});
         rows.push_back({RowKind::Link, "CameraFix", view.cameraFix.status,
@@ -125,7 +125,7 @@ void MenuModel::rebuild(const FeatureView& view) {
         const bool canToggle = pc.available && !pc.standaloneConflict;
         rows.push_back({RowKind::Toggle, "Enable PlayerControl", pc.enabled ? "ON" : "OFF",
                         canToggle
-                            ? "Default OFF. Disabling cleanly releases ragdoll (no snap) and unfreezes vehicles. Independent of Story Lock."
+                            ? "Default ON. Disabling cleanly releases ragdoll (no snap) and unfreezes vehicles. Independent of Story Lock."
                             : (pc.detail.empty() ? "PlayerControl is unavailable on this host." : pc.detail),
                         canToggle, -1, ActionType::TogglePlayerControl, 0});
         rows.push_back({RowKind::Info, "Status", pc.status,

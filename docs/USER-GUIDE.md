@@ -28,7 +28,7 @@ plugins\
 ```
 
 4. Do not install a second copy of `KuroMDRenu.asi` under another filename. Duplicate copies stand down automatically with zero hooks.
-5. Launch the game through VISE and press **F7** (configurable in `KuroMDRenu.ini`).
+5. Launch the game through VISE and press **F6** (configurable in `KuroMDRenu.ini`).
 
 ---
 
@@ -36,7 +36,7 @@ plugins\
 
 The menu opens at the **top-left** of the game window (`gameRc.left + 16, gameRc.top + 16`, clamped onscreen). It renders to an offscreen double-buffered GDI backbuffer and no longer repaints unconditionally on the 100 ms timer — invalidating only when visible menu state changes or the game window moves/resizes. This is designed to remove the observed GDI flicker, with live FrameGen/DWM confirmation still pending.
 
-- **F7** (or configured `hotkey=`): open/close the menu
+- **F6** (or configured `hotkey=`): open/close the menu
 - **Up / Down**: move selection
 - **Left / Right**: cycle profile choices or adjust temperament score
 - **Enter**: open page, toggle setting, or apply action
@@ -54,7 +54,7 @@ While the menu is open:
 ### Home (`Kuro MDRenu`)
 - **Criminal Profile** — opens Jason and Lucia temperament controls.
 - **Focus** — opens Unlimited Focus, manual Refill Focus, and live meter readout.
-- **PlayerControl** — opens on-foot ragdoll and vehicle physics controls (default **OFF**).
+- **PlayerControl** — opens on-foot ragdoll and vehicle physics controls (default **ON**).
 - **CameraFix** — opens cinematic vehicle/director camera suppression controls (default **OFF**).
 - **Story Lock** — session-only safety toggle (always boots **ON**).
 - **Reload Config** — reloads `KuroMDRenu.ini` cleanly on demand (auto-reload also checks the file once per second).
@@ -71,10 +71,11 @@ While the menu is open:
 - **Current Focus**: displays the game's live meter value (`Off` when story-disabled).
 - **Story Lock**: Focus is **independent** of mission/cutscene Story Lock, but **always preserves** the game's native `IS_SPECIAL_ABILITY_ENABLED` check so it never charges a story-disabled Focus (even if Story Lock is turned OFF).
 
-### PlayerControl (Default OFF)
-- **Enable PlayerControl**: toggles integrated PlayerControl ON/OFF (default **OFF**).
+### PlayerControl (Default ON)
+- **Enable PlayerControl**: toggles integrated PlayerControl ON/OFF (default **ON**).
 - **Status**: shows `Inactive`, `Active (Ready)`, `Active (<phase>)`, `Active (Vehicle)`, `Paused (Menu)`, `Disabled (standalone)`, or `Unavailable`.
 - **Vehicle Control**: enables/disables Mouse3 vehicle manipulation. Seated peds are **never** ragdolled even when Vehicle Control is OFF.
+- **Known type-0 oddity**: in the merged build, `vehicleForceType = 0` may leave vehicles unresponsive while `vehicleForceType = 1` works. The standalone accepts both. The merged default is therefore type `1` with base/vertical forces `1.25 / 2.0`; no force-handler code was changed.
 - **Release Mode**: `Natural` (default — stops forces on release, preserves limp momentum, never auto-calls `SET_PED_CAN_RAGDOLL(false)`; press **N** for explicit cut) or `Blend after settle` (timed fallback cut after settling).
 - **Reload Config**: reloads `[PlayerControl]` tuning from `KuroMDRenu.ini`.
 - **Controls (Gen-5)**: hold **Mouse3** (`activate`), **WASD** move, **X / Z** up/down, **Shift** (3x), **Ctrl** (10x), **Shift+Ctrl** (30x), **RMB** freeze, **Space** vehicle spin mode, **Q** hop, **N** explicit ragdoll cut.
@@ -112,7 +113,7 @@ While the menu is open:
 
 ## 5. Configuration & Migration (`KuroMDRenu.ini`)
 
-- **Backward compatible**: a v0.1.0 `KuroMDRenu.ini` containing only `hotkey=F7` continues to work unchanged; PlayerControl and CameraFix default to `enabled = false`.
+- **Backward compatible**: a v0.1.0 `KuroMDRenu.ini` containing only `hotkey=F7` continues to work unchanged; PlayerControl defaults to `enabled = true`; CameraFix remains `enabled = false`.
 - **Unified sections**:
   - `[General]` (plus optional root `hotkey=`): menu hotkey.
   - `[PlayerControl]`: `enabled`, Gen-5 key bindings, Gen-4 ragdoll/settle settings, on-foot force tuning, `vehicle*` tuning, `notifications`, `verboseLog`.

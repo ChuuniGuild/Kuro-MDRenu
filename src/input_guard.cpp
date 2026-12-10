@@ -13,7 +13,7 @@ using GetAsyncKeyStateFn = SHORT(WINAPI*)(int);
 
 std::atomic<bool>               g_iatMenuOpen{false};
 std::atomic<bool>               g_iatEscLatchActive{false};
-std::atomic<int>                g_iatHotkeyVk{0x74};
+std::atomic<int>                g_iatHotkeyVk{0x75};
 std::atomic<GetAsyncKeyStateFn> g_origGetAsyncKeyState{nullptr};
 std::atomic<uint32_t>           g_iatInFlight{0u};
 

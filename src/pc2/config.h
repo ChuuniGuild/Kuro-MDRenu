@@ -55,9 +55,9 @@ struct Config {
 
     // [Vehicle]
     bool     vehicleEnabled     = true;
-    int32_t  vehicleForceType   = 0;      // 0..3 torque-capable force-at-offset (0 = proven ApplyForce path)
-    float    vehicleBaseForce   = 35.0f;
-    float    vehicleVertForce   = 35.0f;
+    int32_t  vehicleForceType   = 1;      // 0..3 torque-capable force-at-offset; 1 is the merged-build default
+    float    vehicleBaseForce   = 1.25f;
+    float    vehicleVertForce   = 2.0f;
     float    vehicleHopForce    = 22.0f;
     uint32_t vehicleHopCooldown = 400;
     float    vehicleSpinScale   = 0.45f;

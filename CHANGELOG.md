@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Changed defaults to menu key F6, PlayerControl enabled, and vehicle force type 1 with base/vertical 1.25/2.0.
+- Documented the merged-only vehicleForceType 0 oddity; no force-handler code change.
+
 ## v0.2.0
 
 - Merged Criminal Profile, Focus, PlayerControl 2.1.1, and CameraFix v0.1 into one ASI.

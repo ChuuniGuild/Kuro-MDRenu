@@ -10,8 +10,8 @@
 namespace kuro {
 
 struct KuroConfig {
-    int hotkey = 0x76;                 // VK_F7
-    bool playerControlEnabled = false; // Default OFF
+    int hotkey = 0x75;                 // VK_F6
+    bool playerControlEnabled = true;  // Default ON
     pc2::Config playerControl{};
     cf::Config cameraFix{};
 
@@ -27,11 +27,11 @@ struct KuroConfig {
 };
 
 // Backward-compatible v0.1.0 hotkey helpers.
-int parseHotkey(const std::string& value, int fallback = 0x76); // VK_F7
+int parseHotkey(const std::string& value, int fallback = 0x75); // VK_F6
 int loadHotkey(const std::filesystem::path& iniPath);
 
 // Strict unified v0.2.0 INI parser:
-// - Supports backward-compatible root hotkey=F7 and sections [General], [PlayerControl], [CameraFix]
+// - Supports backward-compatible root hotkey=F6 and sections [General], [PlayerControl], [CameraFix]
 //   (plus optional legacy pasted PlayerControl sections [Keys]/[Ragdoll]/[OnFootForce]/[Vehicle]/[Hud]).
 // - Story Lock always boots ON and is never loaded/persisted OFF.
 // - Malformed syntax or invalid typed values fail closed (returns false and leaves `out` untouched).

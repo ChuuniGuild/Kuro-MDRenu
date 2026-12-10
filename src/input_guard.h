@@ -23,7 +23,7 @@ inline constexpr uint16_t kXInputMenuSuppressMask =
 //   - Never suppresses the configured menu hotkeyVk so Kuro MDRenu can always toggle/close.
 //   - Suppresses menu navigation & close keys: arrows, Return, Backspace, Escape,
 //     PageUp/PageDown, Home/End, numpad 0/2/4/5/6/8, and '/' (VK_OEM_2).
-bool shouldSuppressGameVk(uint32_t vk, bool menuOpen, int hotkeyVk = 0x74) noexcept;
+bool shouldSuppressGameVk(uint32_t vk, bool menuOpen, int hotkeyVk = 0x75) noexcept;
 
 // Locates the USER32.dll!GetAsyncKeyState IAT pointer slot inside a mapped PE image
 // (SEH-guarded). Never touches WndProc, RawInput, game code, or Kuro MDRenu's own IAT.
@@ -33,7 +33,7 @@ void** findUser32GetAsyncKeyStateIatSlot(const uint8_t* moduleBase) noexcept;
 //   - Lazily installed only when the menu is opened (zero host mutation while closed/offline).
 //   - Patches ONLY the single pointer slot in the host executable's IAT (PAGE_READWRITE).
 //   - Kuro MDRenu's own MenuInputPoller calls GetAsyncKeyState through Kuro MDRenu.asi's
-//     separate IAT and continues receiving F5/arrows/Enter/Esc unaffected.
+//     separate IAT and continues receiving F6/arrows/Enter/Esc unaffected.
 //   - Restores the original host IAT slot via atomic CAS on close and on shutdown.
 //   - When closed via Escape, keeps a brief bounded latch (until host observes VK_ESCAPE
 //     key-up or kEscLatchTimeoutMs elapses) so the close press cannot leak into the pause menu.

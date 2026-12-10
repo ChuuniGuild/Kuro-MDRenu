@@ -210,6 +210,9 @@ kuro::FeatureView availableView() {
 
 // 1. Preserved Kuro v0.1.0 model tests (adapted to 5-page Home + Story Lock)
 void testModel() {
+    CHECK(kuro::KuroConfig{}.hotkey == VK_F6);
+    CHECK(kuro::KuroConfig{}.playerControlEnabled);
+    CHECK(kuro::parseHotkey("bad") == VK_F6);
     CHECK(kuro::parseHotkey("F6") == VK_F6);
     CHECK(kuro::parseHotkey("insert") == VK_INSERT);
     CHECK(kuro::parseHotkey("0x76") == VK_F7);
@@ -698,12 +701,12 @@ void testLegacyCoexistence() {
 
 // 7. Unified INI compatibility & malformed reload fail-closed
 void testUnifiedConfig() {
-    // v0.1.0 backward-compatible root hotkey=F6, defaults OFF
+    // v0.1.0 backward-compatible root hotkey=F6; PlayerControl now defaults ON
     kuro::KuroConfig cfg{};
     std::string err;
     CHECK(kuro::parseUnifiedConfigText("hotkey=F6\n", cfg, &err));
     CHECK(cfg.hotkey == VK_F6);
-    CHECK(!cfg.playerControlEnabled);
+    CHECK(cfg.playerControlEnabled);
     CHECK(!cfg.cameraFix.enabled);
 
     // Full unified INI with General, PlayerControl, CameraFix + tuned keys
@@ -766,6 +769,7 @@ hotkey = F7
 
     // Malformed reload MUST fail closed and NEVER silently enable features or mutate existing cfg!
     kuro::KuroConfig safeBaseline{};
+    safeBaseline.playerControlEnabled = false;
     safeBaseline.hotkey = VK_F6;
     safeBaseline.playerControl.footBaseForce = 42.0f;
     CHECK(!safeBaseline.playerControlEnabled && !safeBaseline.cameraFix.enabled);
@@ -902,7 +906,7 @@ void testOverlayPolicyAndTopLeftGeometry() {
     OverlaySnapshot snap;
     snap.open = true;
     snap.page = Page::Home;
-    snap.hotkeyLabel = "F7";
+    snap.hotkeyLabel = "F6";
     snap.status = "Story Lock: ON (free roam)";
     CHECK(tracker.submit(snap) == true);
     const uint64_t g1 = tracker.generation();

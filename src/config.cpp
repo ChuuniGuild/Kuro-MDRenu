@@ -343,7 +343,7 @@ int parseHotkey(const std::string& value, int fallback) {
 
 int loadHotkey(const std::filesystem::path& iniPath) {
     std::ifstream file(iniPath);
-    if (!file) return VK_F7;
+    if (!file) return VK_F6;
     std::string line;
     std::string section;
     while (std::getline(file, line)) {
@@ -360,7 +360,7 @@ int loadHotkey(const std::filesystem::path& iniPath) {
         if (equals == std::string::npos) continue;
         if (lower(trim(line.substr(0, equals))) == "hotkey") return parseHotkey(line.substr(equals + 1));
     }
-    return VK_F7;
+    return VK_F6;
 }
 
 bool parseUnifiedConfigText(std::string_view text,

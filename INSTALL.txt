@@ -23,8 +23,8 @@ Loader: VISE v0.3.2 (C ABI 1.1, zero ViceHook dependency)
        LICENSE-VISE.txt
        BUILD-REPORT.md
 4. Do not install a second renamed copy of KuroMDRenu.asi.
-5. Launch the game via VISE and press F7 to open the menu (top-left of the game window).
-   - Both PlayerControl and CameraFix default to OFF.
+5. Launch the game via VISE and press F6 to open the menu (top-left of the game window).
+   - PlayerControl defaults to ON; CameraFix remains OFF.
    - Story Lock always boots ON (session-only) and gates Criminal Profile and CameraFix only.
    - Edit KuroMDRenu.ini to change hotkey= or tune PlayerControl/CameraFix settings;
      use the Reload Config row or save the file to hot-reload.

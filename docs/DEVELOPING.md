@@ -35,7 +35,7 @@ Design rule: keep business logic, state machines, config parsing, and policy pur
 
 1. **`VISE_PLUGIN_ENTRY`**:
    - Validate VISE ABI (`api.check()`), `unregister_tick`, and `script_tick` capability; fill plugin info.
-   - Load `KuroMDRenu.ini` with strict parsing (falls back to safe defaults with integrated features OFF on missing/malformed file).
+   - Load `KuroMDRenu.ini` with strict parsing (falls back to compiled defaults (PlayerControl ON, CameraFix OFF) on missing/malformed file).
    - Run `mm::locateAmericasImage()` (split target identity).
    - Claim Kuro + legacy slots via `CoexistenceGuard::claimAtInit`. If another `KuroMDRenu` owns the process, stand down immediately with zero ticks and zero hooks.
    - Construct bridges **without probing natives** and register the single `onScriptTick` callback. **Never install detours in `VISE_PLUGIN_ENTRY`.**
@@ -107,6 +107,7 @@ Story Lock always boots **ON** and is session-only (never persisted OFF). Classi
 - **Config**: strict validation on reload (`parseUnifiedConfigText` rejects unknown sections, unknown keys, numeric overflows, and invalid typed values, mutating `out` only on complete success). Never silently reset typos to defaults or enable features on parse error. Never persist `storyLock = false`.
 - **Input suppression**: `MenuInputGuard` patches only the host executable's `USER32!GetAsyncKeyState` IAT slot lazily while the menu is open, preserves the configured menu hotkey, masks VISE XInput D-Pad + A/B/X, and keeps the 400 ms Escape release latch so closing the menu cannot open the pause screen. Do not install WndProc or RawInput hooks.
 - **Gameplay feature input**: while `model.open` is true, feed all-false input to gameplay controllers and reset edge pollers so no held input leaks or fires stale rising edges on close.
+- **Documented vehicle-force oddity**: merged Kuro currently defaults to `vehicleForceType = 1`; type `0` has been observed to leave vehicles unresponsive only in the merged host while the standalone accepts both. This is documented as a runtime oddity, not patched in the force handler.
 - **Overlay**: keep all layout/invalidation math in `overlay_policy.*` (unit-tested). Always draw into the offscreen memory-DC backbuffer and `BitBlt` completed frames in `WM_PAINT`. Never call `InvalidateRect` unconditionally from `WM_TIMER`. Place the menu top-left (`gameRc.left + 16, gameRc.top + 16`), clamped onscreen.
 
 ---

@@ -54,7 +54,7 @@ int main() {
         snap.page = page;
         snap.selected = model.selected;
         snap.rows = model.rows;
-        snap.hotkeyLabel = "F7";
+        snap.hotkeyLabel = "F6";
         snap.status = view.status;
         snap.feedback = feedback;
         writeOverlayPreview(dir + filename, banner, snap);

@@ -87,7 +87,7 @@ void testConfigGen5DefaultsAndParsing() {
     CHECK(nearf(cfg.footTurboScale, 10.0f));
     CHECK(nearf(cfg.vehicleFastScale, 3.0f));
     CHECK(nearf(cfg.vehicleTurboScale, 10.0f));
-    CHECK(cfg.vehicleForceType == 0);
+    CHECK(cfg.vehicleForceType == 1);
 
     // Gen-4 underlying ragdoll defaults preserved
     CHECK(cfg.releaseMode == ReleaseMode::Natural);
@@ -613,7 +613,7 @@ void testVehiclePhysics64BitModelGen5ScalingAndSeatGuard() {
     CHECK(ctrl.vehicle().telemetry().boundsFromGame == true);
     CHECK(api.activatePhysicsCalls.size() == 1 && api.activatePhysicsCalls[0] == api.vehicle);
     CHECK(api.forceCalls.size() == 1);
-    CHECK(api.forceCalls[0].forceType == 0);
+    CHECK(api.forceCalls[0].forceType == 1);
     CHECK(api.forceCalls[0].isForceRel == true);
     CHECK(nearf(api.forceCalls[0].force.y, 20.0f));
 

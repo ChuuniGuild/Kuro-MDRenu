@@ -139,7 +139,7 @@ public:
     bool unlimitedFocus = false;
     std::vector<Row> rows;
     std::string feedback;
-    std::string hotkeyLabel = "F7";
+    std::string hotkeyLabel = "F6";
 
     void rebuild(const FeatureView& view);
     MenuAction handle(const MenuInput& input);
