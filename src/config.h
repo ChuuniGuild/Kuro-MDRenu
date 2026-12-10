@@ -43,4 +43,10 @@ bool loadUnifiedConfigFile(const std::filesystem::path& iniPath,
                            KuroConfig& out,
                            std::string* errorOut = nullptr);
 
+// Merge a reloaded disk snapshot into live state. Fields changed on disk win;
+// unchanged enable/toggle fields keep their in-menu session values.
+KuroConfig mergeUnifiedConfigReload(const KuroConfig& lastDisk,
+                                    const KuroConfig& reloaded,
+                                    const KuroConfig& live);
+
 } // namespace kuro

@@ -15,6 +15,7 @@ void Controller::setConfig(const Config& cfg) {
 void Controller::shutdown(IGameApi& api, uint64_t nowMs) {
     ragdoll_.abortWithoutSnap(api, cfg_, nowMs);
     vehicle_.release(api, cfg_);
+    lastInVehicle_ = false;
 }
 
 ReloadHandoff Controller::buildHandoff() const {
@@ -72,6 +73,7 @@ void Controller::tick(IGameApi& api, const InputState& in, uint64_t nowMs) {
 
     const EntityRef ped = api.playerPed();
     if (!ped.valid() || !api.entityExists(ped) || api.isEntityDead(ped)) {
+        lastInVehicle_ = false;
         if (ragdoll_.isManaging()) ragdoll_.abortWithoutSnap(api, cfg_, nowMs);
         if (vehicle_.isActive())   vehicle_.release(api, cfg_);
         return;
@@ -83,6 +85,7 @@ void Controller::tick(IGameApi& api, const InputState& in, uint64_t nowMs) {
     const EntityRef veh = api.vehiclePedIsUsing(ped);
     const bool hasValidVeh = veh.valid() && api.entityExists(veh);
     const bool inVehicle   = hasValidVeh || api.isPedInAnyVehicle(ped);
+    lastInVehicle_ = inVehicle;
     if (inVehicle) {
         if (ragdoll_.isManaging()) {
             ragdoll_.abortWithoutSnap(api, cfg_, nowMs);

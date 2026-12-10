@@ -1,25 +1,16 @@
 #!/usr/bin/env python3
 """Verify all 36 unique native IDs (+ VISE::_SHOW_HINT), 13 unique anchors, PE identity, and forbidden patterns."""
-import argparse
 import hashlib
 import json
-import os
 import re
 import struct
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+MAP = Path(r"C:\MyGirls\Burgundy\Rin\vise-0.3.2-ref\repo\profiles\natives.1.0.2.1.json")
+BIN_DIR = Path(r"C:\Stuff\Americas\Bin")
 EXPECTED_EXE_SHA256 = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"
-
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--native-map", default=os.environ.get("KURO_NATIVE_MAP"), help="VISE natives.1.0.2.1.json")
-parser.add_argument("--target-exe", default=os.environ.get("KURO_TARGET_EXE"), help="target executable matching the pinned SHA-256")
-parser.add_argument("--bin-dir", default=os.environ.get("KURO_TARGET_BIN_DIR"), help="directory to search for the pinned target executable")
-args = parser.parse_args()
-MAP = Path(args.native_map).expanduser() if args.native_map else None
-TARGET_EXE = Path(args.target_exe).expanduser() if args.target_exe else None
-BIN_DIR = Path(args.bin_dir).expanduser() if args.bin_dir else None
 
 # 36 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), and CameraFix (+3)
 EXPECTED_NATIVES = {
@@ -134,25 +125,22 @@ def main() -> int:
         else:
             failures.append(msg)
 
-    # 1. Verify all 36 native IDs against the VISE 1.0.2.1 catalog when supplied.
-    if MAP:
-        data = json.loads(MAP.read_text(encoding="utf-8"))
-        natives = data["natives"]
-        for name, expected in EXPECTED_NATIVES.items():
-            matches = [n for n in natives if n["name"] == name]
-            if len(matches) != 1:
-                failures.append(f"{name}: expected 1 map entry, found {len(matches)}")
-                continue
-            entry = matches[0]
-            actual = int(entry["hash"], 16)
-            if actual != expected:
-                failures.append(f"{name}: hash {actual:#018x} != {expected:#018x}")
-            elif not entry.get("rva"):
-                failures.append(f"{name}: missing verified handler RVA")
-            else:
-                passed += 1
-    else:
-        print("SKIP native catalog check (set KURO_NATIVE_MAP or pass --native-map)")
+    # 1. Verify all 36 native IDs against VISE 1.0.2.1 catalog
+    data = json.loads(MAP.read_text(encoding="utf-8"))
+    natives = data["natives"]
+    for name, expected in EXPECTED_NATIVES.items():
+        matches = [n for n in natives if n["name"] == name]
+        if len(matches) != 1:
+            failures.append(f"{name}: expected 1 map entry, found {len(matches)}")
+            continue
+        entry = matches[0]
+        actual = int(entry["hash"], 16)
+        if actual != expected:
+            failures.append(f"{name}: hash {actual:#018x} != {expected:#018x}")
+        elif not entry.get("rva"):
+            failures.append(f"{name}: missing verified handler RVA")
+        else:
+            passed += 1
 
     # Verify all 36 constants + VISE::_SHOW_HINT exist in merged source files
     combined_src = "\n".join([
@@ -173,44 +161,32 @@ def main() -> int:
         for label, pat in FORBIDDEN_PATTERNS:
             check(pat.search(text) is None, f"{src_file.relative_to(ROOT)} contains forbidden {label}")
 
-    # 3. Verify anchor definitions always; verify PE identity and bytes when a target is supplied.
+    # 3. Verify PE identity & all 13 unique byte anchors against target executable (located by pinned SHA-256)
     types_src = (ROOT / "src" / "types.h").read_text(encoding="utf-8")
-    exe_bytes = None
-    if TARGET_EXE:
-        exe_bytes = TARGET_EXE.read_bytes()
-    elif BIN_DIR:
-        exe_bytes = locate_target_exe_by_sha256(BIN_DIR, EXPECTED_EXE_SHA256)
-    else:
-        print("SKIP target PE/anchor-byte check (set KURO_TARGET_EXE or KURO_TARGET_BIN_DIR)")
-
-    if exe_bytes is not None:
-        sha = hashlib.sha256(exe_bytes).hexdigest()
-        check(sha == EXPECTED_EXE_SHA256, "target exe SHA-256 mismatch")
-        pe_off = struct.unpack_from("<I", exe_bytes, 0x3C)[0]
-        stamp = struct.unpack_from("<I", exe_bytes, pe_off + 8)[0]
-        img_sz = struct.unpack_from("<I", exe_bytes, pe_off + 24 + 56)[0]
-        check(stamp == 0x6AF783D4, f"COFF stamp {hex(stamp)} != 0x6AF783D4")
-        check(img_sz == 184995840, f"SizeOfImage {img_sz} != 184995840")
+    exe_bytes = locate_target_exe_by_sha256(BIN_DIR, EXPECTED_EXE_SHA256)
+    sha = hashlib.sha256(exe_bytes).hexdigest()
+    check(sha == EXPECTED_EXE_SHA256, "target exe SHA-256 mismatch")
+    pe_off = struct.unpack_from("<I", exe_bytes, 0x3C)[0]
+    stamp = struct.unpack_from("<I", exe_bytes, pe_off + 8)[0]
+    img_sz = struct.unpack_from("<I", exe_bytes, pe_off + 24 + 56)[0]
+    check(stamp == 0x6AF783D4, f"COFF stamp {hex(stamp)} != 0x6AF783D4")
+    check(img_sz == 184995840, f"SizeOfImage {img_sz} != 184995840")
 
     for rva_sym, expected_rva, bytes_sym, expected_len in EXPECTED_ANCHORS:
         m = re.search(rf"{rva_sym}\s*=\s*(0x[0-9A-Fa-f]+)u?", types_src)
         check(m is not None and int(m.group(1), 16) == expected_rva, f"types.h RVA mismatch for {rva_sym}")
         arr = parse_byte_array(types_src, bytes_sym)
         check(len(arr) == expected_len, f"{bytes_sym} length {len(arr)} != {expected_len}")
-        if exe_bytes is not None:
-            file_off = rva_to_file_offset(exe_bytes, expected_rva)
-            actual_bytes = exe_bytes[file_off:file_off + expected_len]
-            check(actual_bytes == arr, f"anchor bytes mismatch in exe for {bytes_sym} at RVA {expected_rva:#x}")
+        file_off = rva_to_file_offset(exe_bytes, expected_rva)
+        actual_bytes = exe_bytes[file_off:file_off + expected_len]
+        check(actual_bytes == arr, f"anchor bytes mismatch in exe for {bytes_sym} at RVA {expected_rva:#x}")
 
     if failures:
         print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
         print(f"Summary: {passed} passed, {len(failures)} failed", file=sys.stderr)
         return 1
 
-    scope = []
-    scope.append("native catalog" if MAP else "native catalog SKIPPED")
-    scope.append("target PE/anchors" if exe_bytes is not None else "target PE/anchors SKIPPED")
-    print(f"PASS source constants, anchor definitions, and forbidden checks ({passed} checks, 0 failures; " + ", ".join(scope) + ")")
+    print(f"PASS 36/36 unique native IDs (+ VISE::_SHOW_HINT), 13/13 unique anchors, PE identity, and forbidden checks ({passed} checks, 0 failures)")
     return 0
 
 

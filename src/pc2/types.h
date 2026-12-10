@@ -76,12 +76,12 @@ struct alignas(16) RagdollRequestParams {
 static_assert(sizeof(RagdollRequestParams) == 0x80, "RagdollRequestParams must be 0x80 bytes");
 static_assert(alignof(RagdollRequestParams) == 16, "RagdollRequestParams must be 16-byte aligned");
 
-// Byte-verified collision/impact-only proof mask for SET_ENTITY_PROOFS (0x9076F4470511F663, R99 DeepSeek).
+// Byte-verified collision/impact-only proof mask for SET_ENTITY_PROOFS (0x9076F4470511F663, R99 Suito).
 // Mask bit 3 (0x08) maps to raw proof bit 2 in both setter and getter (legacy collisionProof).
 constexpr int32_t kProofMaskCollisionOnly = 0x08;
 
 // Convert GET_ENTITY_PROOFS (0x05EF7715930F2528) mask into equivalent SET_ENTITY_PROOFS mask.
-// Byte-verified bijection across all 8 mapped raw bits {0,1,2,3,6,8,9,11} (R99 DeepSeek §4):
+// Byte-verified bijection across all 8 mapped raw bits {0,1,2,3,6,8,9,11} (R99 Suito §4):
 //   GET: 0<-raw0, 1<-raw1, 2<-raw6, 3<-raw2, 4<-raw3, 5<-raw8, 6<-raw9, 7<-raw11
 //   SET: 0->raw9, 1->raw8, 2->raw3, 3->raw2, 4->raw6, 5->raw1, 6->raw11, 7->raw0
 inline int32_t getProofsToSetMask(uint32_t getMask) {

@@ -78,7 +78,7 @@ typedef void (VISE_CALL *vise_tick_fn)(void *user, double dt_seconds);
 typedef void (VISE_CALL *vise_ui_fn)(void *user);
 
 /* Fixed-capacity, allocation-free call context for ABI 1.1 native and
- * typed interface calls. Each 64-bit slot matches an 8-byte Helios script
+ * typed interface calls. Each 64-bit slot matches an 8-byte RAGE script
  * stack cell (16-byte entity handles and 3D vectors span 2 consecutive slots). */
 #define VISE_NATIVE_MAX_ARGS    32u
 #define VISE_NATIVE_MAX_RETURNS 4u

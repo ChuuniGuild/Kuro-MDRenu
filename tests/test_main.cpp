@@ -211,7 +211,6 @@ kuro::FeatureView availableView() {
 // 1. Preserved Kuro v0.1.0 model tests (adapted to 5-page Home + Story Lock)
 void testModel() {
     CHECK(kuro::KuroConfig{}.hotkey == VK_F6);
-    CHECK(kuro::KuroConfig{}.playerControlEnabled);
     CHECK(kuro::parseHotkey("bad") == VK_F6);
     CHECK(kuro::parseHotkey("F6") == VK_F6);
     CHECK(kuro::parseHotkey("insert") == VK_INSERT);
@@ -678,12 +677,17 @@ void testLegacyCoexistence() {
         CHECK(!latePc.tryClaim(0x6666ull, scope2));
         CHECK(!lateCf.tryClaim(0x7777ull, scope2));
 
-        // First-tick module check detects late-loaded CameraFix.asi -> disables integrated CF only!
+        // First-tick module check detects late-loaded standalone ASIs, disables integrated copies,
+        // and releases Kuro's legacy slot claims so the standalone copies can take ownership.
+        g_fakePcDllPresent = true;
         g_fakeCfDllPresent = true;
         kuroCoex.checkFirstTickModules(&fakeModuleCheck);
-        CHECK(kuroCoex.playerControlEligible());
+        CHECK(!kuroCoex.playerControlEligible());
         CHECK(!kuroCoex.cameraFixEligible());
+        CHECK(kuroCoex.playerControlStandaloneConflict());
         CHECK(kuroCoex.cameraFixStandaloneConflict());
+        CHECK(latePc.tryClaim(0x6666ull, scope2));
+        CHECK(lateCf.tryClaim(0x7777ull, scope2));
     }
 
     // Order C: PlayerControl.asi already present at init -> PC2 disabled, CF still eligible
@@ -836,6 +840,57 @@ verboseLog = false
     CHECK(!legacyCfg.playerControl.notifications && !legacyCfg.playerControl.verboseLog);
 }
 
+void testReloadMergePreservesLiveToggles() {
+    kuro::KuroConfig disk{};
+    disk.playerControlEnabled = false;
+    disk.playerControl.vehicleEnabled = true;
+    disk.cameraFix.enabled = false;
+    disk.cameraFix.suppressVehicleCam = true;
+    disk.cameraFix.exitActiveCinematics = true;
+    disk.cameraFix.diagnostics = true;
+
+    kuro::KuroConfig reloaded = disk;
+    reloaded.playerControl.vehicleForceType = 1;
+    reloaded.playerControl.vehicleBaseForce = 1.25f;
+    reloaded.playerControl.vehicleVertForce = 2.0f;
+
+    kuro::KuroConfig live = disk;
+    live.playerControlEnabled = true;
+    live.playerControl.vehicleEnabled = false;
+    live.playerControl.releaseMode = pc2::ReleaseMode::BlendAfterSettle;
+    live.cameraFix.enabled = true;
+    live.cameraFix.suppressVehicleCam = false;
+    live.cameraFix.exitActiveCinematics = false;
+    live.cameraFix.diagnostics = false;
+
+    const auto merged = kuro::mergeUnifiedConfigReload(disk, reloaded, live);
+    CHECK(merged.playerControlEnabled);
+    CHECK(!merged.playerControl.vehicleEnabled);
+    CHECK(merged.playerControl.releaseMode == pc2::ReleaseMode::BlendAfterSettle);
+    CHECK(merged.playerControl.vehicleForceType == 1);
+    CHECK(std::fabs(merged.playerControl.vehicleBaseForce - 1.25f) < 1e-3f);
+    CHECK(std::fabs(merged.playerControl.vehicleVertForce - 2.0f) < 1e-3f);
+    CHECK(merged.cameraFix.enabled);
+    CHECK(!merged.cameraFix.suppressVehicleCam);
+    CHECK(!merged.cameraFix.exitActiveCinematics);
+    CHECK(!merged.cameraFix.diagnostics);
+
+    kuro::KuroConfig diskChanged = reloaded;
+    diskChanged.playerControlEnabled = true;
+    diskChanged.playerControl.vehicleEnabled = false;
+    diskChanged.playerControl.releaseMode = pc2::ReleaseMode::BlendAfterSettle;
+    diskChanged.cameraFix.enabled = true;
+    diskChanged.cameraFix.suppressVehicleCam = false;
+    diskChanged.cameraFix.exitActiveCinematics = false;
+    diskChanged.cameraFix.diagnostics = false;
+    const kuro::KuroConfig diskWinsLive = disk;
+    const auto diskWins = kuro::mergeUnifiedConfigReload(disk, diskChanged, diskWinsLive);
+    CHECK(diskWins.playerControlEnabled && !diskWins.playerControl.vehicleEnabled);
+    CHECK(diskWins.playerControl.releaseMode == pc2::ReleaseMode::BlendAfterSettle);
+    CHECK(diskWins.cameraFix.enabled && !diskWins.cameraFix.suppressVehicleCam);
+    CHECK(!diskWins.cameraFix.exitActiveCinematics && !diskWins.cameraFix.diagnostics);
+}
+
 // 10. Regression test: CameraFix MUST fail closed (Unavailable, forced OFF) when detour is absent even if natives exist!
 void testCameraFixRequiresInstalledDetour() {
     CHECK(!kuro::isCameraFixAvailable(/*eligible=*/true, /*conflict=*/false, /*anchors=*/true, /*detour=*/false));
@@ -975,6 +1030,93 @@ void testNearRelayOnlyDetourPolicy() {
     CHECK(!detour.installed());
 }
 
+// 11. Regression test: PlayerControlHost vehicle priority state across Mouse3 hold/release, enter/exit, menu open, disable.
+void testPlayerControlVehiclePrioritySemantics() {
+    pc2::test::FakeGameApi api;
+    pc2::Config cfg{};
+    kuro::PlayerControlHost host(cfg, /*initialEnabled=*/false);
+
+    // Disabled by default -> never armed or active.
+    {
+        const auto p = host.computeVehiclePriority(/*menuOpen=*/false, /*eligible=*/true, /*liveNatives=*/true, 1000u);
+        CHECK(!p.vehicleArmed && !p.vehicleActive && !p.inVehicle && p.activateVk == 0);
+    }
+
+    // Enable PlayerControl on foot -> armed=true, inVehicle=false, active=false.
+    host.setEnabled(true);
+    pc2::InputState idle{};
+    host.tick(api, idle, /*menuOpen=*/false, /*eligible=*/true, /*liveNatives=*/true, 1050u);
+    {
+        const auto p = host.computeVehiclePriority(false, true, true, 1050u);
+        CHECK(p.vehicleArmed && !p.vehicleActive && !p.inVehicle && p.activateVk == 0x04);
+    }
+
+    // Enter vehicle without holding Mouse3 -> armed=true, inVehicle=true, active=false (normal ctx driving).
+    api.pedInVehicle = true;
+    host.tick(api, idle, false, true, true, 1100u);
+    {
+        const auto p = host.computeVehiclePriority(false, true, true, 1100u);
+        CHECK(p.vehicleArmed && !p.vehicleActive && p.inVehicle && p.activateVk == 0x04);
+    }
+
+    // Hold Mouse3 + W in vehicle -> vehicleActive=true (Kuro owns priority).
+    pc2::InputState held{};
+    held.activateHeld = true;
+    held.forwardHeld  = true;
+    host.tick(api, held, false, true, true, 1150u);
+    {
+        const auto p = host.computeVehiclePriority(false, true, true, 1150u);
+        CHECK(p.vehicleArmed && p.vehicleActive && p.inVehicle && p.activateVk == 0x04);
+    }
+
+    // Menu opens while Mouse3 is still held -> priority clears immediately and vehicle releases cleanly.
+    host.tick(api, held, /*menuOpen=*/true, true, true, 1200u);
+    CHECK(!host.controller().vehicle().isActive());
+    {
+        const auto p = host.computeVehiclePriority(/*menuOpen=*/true, true, true, 1200u);
+        CHECK(!p.vehicleArmed && !p.vehicleActive && !p.inVehicle && p.activateVk == 0);
+    }
+
+    // Close menu with Mouse3 held -> Kuro regains priority immediately.
+    host.tick(api, held, /*menuOpen=*/false, true, true, 1250u);
+    {
+        const auto p = host.computeVehiclePriority(false, true, true, 1250u);
+        CHECK(p.vehicleArmed && p.vehicleActive && p.inVehicle);
+    }
+
+    // Release Mouse3 -> vehicleActive=false while staying inVehicle=true (normal ctx driving resumes).
+    host.tick(api, idle, false, true, true, 1300u);
+    {
+        const auto p = host.computeVehiclePriority(false, true, true, 1300u);
+        CHECK(p.vehicleArmed && !p.vehicleActive && p.inVehicle);
+    }
+
+    // Exit vehicle while Mouse3 held -> inVehicle=false, vehicleActive=false (on-foot ragdoll only, no vehicle hold).
+    api.pedInVehicle = false;
+    host.tick(api, held, false, true, true, 1350u);
+    {
+        const auto p = host.computeVehiclePriority(false, true, true, 1350u);
+        CHECK(p.vehicleArmed && !p.vehicleActive && !p.inVehicle);
+    }
+
+    // Disable vehicleEnabled -> armed=false even when re-entering vehicle.
+    api.pedInVehicle = true;
+    pc2::Config noVeh = host.config();
+    noVeh.vehicleEnabled = false;
+    host.setConfig(noVeh);
+    host.tick(api, held, false, true, true, 1400u);
+    {
+        const auto p = host.computeVehiclePriority(false, true, true, 1400u);
+        CHECK(!p.vehicleArmed && !p.vehicleActive && !p.inVehicle && p.activateVk == 0);
+    }
+
+    // Standalone conflict or missing live natives -> armed=false.
+    noVeh.vehicleEnabled = true;
+    host.setConfig(noVeh);
+    CHECK(!host.computeVehiclePriority(false, /*eligible=*/false, true, 1450u).vehicleArmed);
+    CHECK(!host.computeVehiclePriority(false, true, /*liveNatives=*/false, 1450u).vehicleArmed);
+}
+
 } // namespace
 
 int main() {
@@ -985,9 +1127,11 @@ int main() {
     testSplitTargetIdentity();
     testLegacyCoexistence();
     testUnifiedConfig();
+    testReloadMergePreservesLiveToggles();
     testOverlayPolicyAndTopLeftGeometry();
     testNearRelayOnlyDetourPolicy();
     testCameraFixRequiresInstalledDetour();
+    testPlayerControlVehiclePrioritySemantics();
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -1,12 +1,11 @@
 #include "menu_model.h"
 #include "overlay.h"
 
-#include <filesystem>
 #include <string>
 
 int main() {
     using namespace kuro;
-    const std::wstring dir    = (std::filesystem::current_path() / "assets").wstring() + L"\\";
+    const std::wstring dir    = L"C:\\MyGirls\\Burgundy\\Hibiki\\Kuro-MDRenu\\assets\\";
     const std::wstring banner = dir + L"kuro-banner.png";
 
     FeatureView view{};

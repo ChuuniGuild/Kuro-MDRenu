@@ -17,10 +17,7 @@ Loader: VISE v0.3.2 (C ABI 1.1, zero ViceHook dependency)
        README.md
        INSTALL.txt
        THIRD-PARTY.txt
-       NOTICE.md
-       LICENSE
        LICENSE-KEROSENE.txt
-       LICENSE-VISE.txt
        BUILD-REPORT.md
 4. Do not install a second renamed copy of KuroMDRenu.asi.
 5. Launch the game via VISE and press F6 to open the menu (top-left of the game window).

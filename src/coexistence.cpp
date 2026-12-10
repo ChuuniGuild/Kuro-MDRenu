@@ -56,6 +56,8 @@ void CoexistenceGuard::checkFirstTickModules(ModulePresentFn moduleCheck) noexce
 
     if (checkMod(L"PlayerControl.asi")) {
         pcStandalonePresent_ = true;
+        pcSlotOwned_ = false;
+        pcGuard_.release();
         if (pcReason_.empty()) {
             pcReason_ = "Standalone PlayerControl.asi detected on first tick; integrated PlayerControl disabled";
         }
@@ -63,6 +65,8 @@ void CoexistenceGuard::checkFirstTickModules(ModulePresentFn moduleCheck) noexce
 
     if (checkMod(L"CameraFix.asi")) {
         cfStandalonePresent_ = true;
+        cfSlotOwned_ = false;
+        cfGuard_.release();
         if (cfReason_.empty()) {
             cfReason_ = "Standalone CameraFix.asi detected on first tick; integrated CameraFix disabled";
         }

@@ -9,7 +9,7 @@
 namespace cf {
 
 struct Config {
-    bool     enabled                 = false;            // Default OFF per project brief
+    bool     enabled                 = false;            // Default OFF per Hibiki brief
     Scope    scope                   = Scope::FreeRoam;  // Default free_roam
     bool     suppressVehicleCam      = true;
     bool     exitActiveCinematics    = true;

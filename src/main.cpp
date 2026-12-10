@@ -25,6 +25,7 @@
 #include "menu_model.h"
 #include "overlay.h"
 #include "pc2/input.h"
+#include "pc2/vehicle_priority.h"
 #include "pc2/vise_game_api.h"
 #include "target_image.h"
 
@@ -207,6 +208,19 @@ std::string hotkeyLabel(int vk) {
     }
 }
 
+void logPlayerCapabilities(pc2::ViseGameApi& api) {
+    const auto& c = api.caps();
+    char buf[320];
+    std::snprintf(buf, sizeof(buf),
+                  "Kuro MDRenu [PlayerControl]: caps [ped=%d exists=%d dead=%d ragdoll=%d req=%d speed=%d gProof=%d sProof=%d force=%d veh=%d using=%d dims=%d phys=%d hint=%d]",
+                  c.playerPedId ? 1 : 0, c.doesEntityExist ? 1 : 0, c.isEntityDead ? 1 : 0,
+                  c.isPedRagdoll ? 1 : 0, c.requestRagdollForPed ? 1 : 0, c.getEntitySpeed ? 1 : 0,
+                  c.getEntityProofs ? 1 : 0, c.setEntityProofs ? 1 : 0, c.applyForceToEntity ? 1 : 0,
+                  c.isPedInAnyVehicle ? 1 : 0, c.getVehiclePedIsUsing ? 1 : 0,
+                  c.getModelDimensions ? 1 : 0, c.activatePhysics ? 1 : 0, c.viseShowHint ? 1 : 0);
+    api.log(buf);
+}
+
 cf::TargetImageMatch projectCameraTarget(const mm::TargetImageMatch& split) noexcept {
     cf::TargetImageMatch out{};
     out.matched       = split.cameraDetourMatched;
@@ -238,6 +252,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     kuro::CoexistenceGuard  coexistence{};
     mm::TargetImageMatch    target{};
     kuro::KuroConfig        cfg{};
+    kuro::KuroConfig        lastDiskCfg{};
     std::wstring            iniPath{};
     uint64_t                lastIniMtime     = 0u;
     uint64_t                lastWatchCheckMs = 0u;
@@ -250,9 +265,10 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     kuro::Overlay           overlay{};
 
     // Integrated PlayerControl (independent of Story Lock)
-    pc2::ViseGameApi        pcApi;
-    pc2::InputPoller        pcInput{};
-    kuro::PlayerControlHost pcHost;
+    pc2::ViseGameApi               pcApi;
+    pc2::InputPoller               pcInput{};
+    kuro::PlayerControlHost        pcHost;
+    pc2::VehiclePriorityPublisher  pcPriority{};
 
     // Integrated CameraFix (gated by Story Lock; one-shot atomic near-relay detour)
     cf::ViseBridge          cfBridge;
@@ -274,6 +290,14 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         next.hotkeyVk   = 0;
         cfController.setConfig(next, &cfBridge);
         syncCameraHookPolicy(next, storyLock);
+    }
+
+    void syncVehiclePriority(uint64_t nowMs) noexcept {
+        pcPriority.publish(pcHost.computeVehiclePriority(
+            model.open,
+            coexistence.playerControlEligible(),
+            probedLiveNatives && pcApi.hasNatives(),
+            nowMs));
     }
 
     // IIntegratedSubmodules
@@ -300,13 +324,15 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         const bool next = !pcHost.enabled();
         pcHost.setEnabled(next);
         cfg.playerControlEnabled = next;
+        const uint64_t nowMs = GetTickCount64();
         if (!next) {
-            pcHost.shutdown(pcApi, GetTickCount64());
+            pcHost.shutdown(pcApi, nowMs);
             pcInput.reset();
             feedbackOut = "PlayerControl disabled (active sessions released cleanly)";
         } else {
             feedbackOut = "PlayerControl enabled (Mouse3 hold; independent of Story Lock)";
         }
+        syncVehiclePriority(nowMs);
         return true;
     }
 
@@ -319,6 +345,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         next.vehicleEnabled = !next.vehicleEnabled;
         pcHost.setConfig(next);
         cfg.playerControl.vehicleEnabled = next.vehicleEnabled;
+        syncVehiclePriority(GetTickCount64());
         feedbackOut = next.vehicleEnabled
             ? "PlayerControl vehicle control ON"
             : "PlayerControl vehicle control OFF (seat protection still active)";
@@ -443,7 +470,13 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         (void)queryFileWriteTime(iniPath, lastIniMtime);
 
         const bool storyLock = service ? service->storyLock() : true;
-        cfg = reloaded;
+        kuro::KuroConfig live = cfg;
+        live.playerControlEnabled = pcHost.enabled();
+        live.playerControl.vehicleEnabled = pcHost.config().vehicleEnabled;
+        live.playerControl.releaseMode = pcHost.config().releaseMode;
+        live.cameraFix = cfController.config();
+        cfg = kuro::mergeUnifiedConfigReload(lastDiskCfg, reloaded, live);
+        lastDiskCfg = reloaded;
 
         // PlayerControl update (respect coexistence and release cleanly if disabled)
         pcHost.setConfig(cfg.playerControl);
@@ -453,6 +486,8 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             pcInput.reset();
         }
         pcHost.setEnabled(nextPcEnabled);
+        cfg.playerControlEnabled = nextPcEnabled;
+        syncVehiclePriority(GetTickCount64());
 
         // CameraFix update (policy only — NEVER touches detours on reload, and NEVER enables without installed vehicle detour!)
         cf::Config nextCf = cfg.cameraFix;
@@ -468,8 +503,14 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         cfController.setConfig(nextCf, &cfBridge);
         syncCameraHookPolicy(nextCf, storyLock);
 
-        host.log(VISE_LOG_INFO, "Kuro MDRenu: reloaded KuroMDRenu.ini cleanly (Story Lock unchanged)");
-        feedbackOut = "Reloaded KuroMDRenu.ini (Story Lock stays " + std::string(storyLock ? "ON)" : "OFF)");
+        char stateBuf[320];
+        std::snprintf(stateBuf, sizeof(stateBuf),
+                      "Kuro MDRenu: reloaded KuroMDRenu.ini (PC=%s, CF=%s, vehicle type=%d base=%.2f vertical=%.2f, Story Lock=%s)",
+                      pcHost.enabled() ? "ON" : "OFF", nextCf.enabled ? "ON" : "OFF",
+                      cfg.playerControl.vehicleForceType, cfg.playerControl.vehicleBaseForce,
+                      cfg.playerControl.vehicleVertForce, storyLock ? "ON" : "OFF");
+        host.log(VISE_LOG_INFO, stateBuf);
+        feedbackOut = stateBuf;
         return true;
     }
 };
@@ -641,6 +682,7 @@ void VISE_CALL onScriptTick(void* user, double) {
             rt.coexistence.checkFirstTickModules();
             if (hadPc && !rt.coexistence.playerControlEligible()) {
                 rt.pcHost.setEnabled(false);
+                rt.pcPriority.clear();
                 rt.host.log(VISE_LOG_WARN, "Kuro MDRenu: " + rt.coexistence.playerControlReason());
             }
             if (hadCf && !rt.coexistence.cameraFixEligible()) {
@@ -659,6 +701,7 @@ void VISE_CALL onScriptTick(void* user, double) {
                 rt.loggedOfflineStandby = false;
                 (void)rt.game->ensureProbed();
                 rt.pcApi.probeCapabilities();
+                logPlayerCapabilities(rt.pcApi);
                 rt.cfBridge.probeNatives();
 
                 // Recover any leftover PlayerControl reload handoff once live natives are ready.
@@ -731,6 +774,7 @@ void VISE_CALL onScriptTick(void* user, double) {
                 pcIn = rt.pcInput.poll(rt.pcHost.config());
             }
             rt.pcHost.tick(rt.pcApi, pcIn, openNow, rt.coexistence.playerControlEligible(), true, nowMs);
+            rt.syncVehiclePriority(nowMs);
             if (rt.coexistence.playerControlEligible()) {
                 rt.coexistence.pcGuard().publishHandoff(rt.pcHost.controller().buildHandoff());
             }
@@ -782,6 +826,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         const mm::TargetImageMatch target = mm::locateAmericasImage();
 
         auto rt = std::make_unique<Runtime>(host, target, cfg);
+        rt->lastDiskCfg      = cfg;
         rt->iniPath          = ini;
         rt->lastWatchCheckMs = GetTickCount64();
         (void)queryFileWriteTime(ini, rt->lastIniMtime);
@@ -792,6 +837,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             g_runtime = std::move(rt);
             return VISE_OK;
         }
+        (void)rt->pcPriority.init();
 
         if (!rt->coexistence.playerControlEligible()) {
             rt->pcHost.setEnabled(false);
@@ -858,6 +904,9 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
 
         // Two-phase CameraFix detour teardown: restore target bytes FIRST, drain, then free trampolines.
         const ShutdownSummary sum = teardownCameraDetoursSafely(*rt, 250u);
+
+        // Clear and release vehicle priority slot before unloading so external input plugins resume immediately.
+        rt->pcPriority.shutdown();
 
         // Publish PlayerControl reload handoff if owned (VISE disallows invoke_native during shutdown).
         if (rt->coexistence.playerControlEligible()) {

@@ -122,6 +122,27 @@ void PlayerControlHost::shutdown(pc2::IGameApi& api, uint64_t nowMs) {
     wasActive_ = false;
 }
 
+pc2::VehiclePriorityState PlayerControlHost::computeVehiclePriority(bool menuOpen,
+                                                                    bool eligible,
+                                                                    bool liveNatives,
+                                                                    uint64_t nowMs) const noexcept {
+    pc2::VehiclePriorityState out{};
+    out.heartbeatMs = nowMs;
+
+    const pc2::Config& cfg = controller_.config();
+    const bool validVk = cfg.keyActivate > 0 && cfg.keyActivate <= 0xFE;
+    const bool armed   = eligible && liveNatives && enabled_ && !menuOpen && cfg.vehicleEnabled && validVk;
+    if (!armed) {
+        return out;
+    }
+
+    out.vehicleArmed  = true;
+    out.vehicleActive = controller_.vehicle().isActive();
+    out.inVehicle     = controller_.lastInVehicle();
+    out.activateVk    = cfg.keyActivate;
+    return out;
+}
+
 PlayerControlView PlayerControlHost::buildView(bool eligible,
                                                bool standaloneConflict,
                                                bool liveNatives,

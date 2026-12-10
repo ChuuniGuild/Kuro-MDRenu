@@ -656,6 +656,20 @@ bool parseUnifiedConfigText(std::string_view text,
     }
 }
 
+KuroConfig mergeUnifiedConfigReload(const KuroConfig& lastDisk,
+                                    const KuroConfig& reloaded,
+                                    const KuroConfig& live) {
+    KuroConfig merged = reloaded;
+    if (reloaded.playerControlEnabled == lastDisk.playerControlEnabled) merged.playerControlEnabled = live.playerControlEnabled;
+    if (reloaded.playerControl.vehicleEnabled == lastDisk.playerControl.vehicleEnabled) merged.playerControl.vehicleEnabled = live.playerControl.vehicleEnabled;
+    if (reloaded.playerControl.releaseMode == lastDisk.playerControl.releaseMode) merged.playerControl.releaseMode = live.playerControl.releaseMode;
+    if (reloaded.cameraFix.enabled == lastDisk.cameraFix.enabled) merged.cameraFix.enabled = live.cameraFix.enabled;
+    if (reloaded.cameraFix.suppressVehicleCam == lastDisk.cameraFix.suppressVehicleCam) merged.cameraFix.suppressVehicleCam = live.cameraFix.suppressVehicleCam;
+    if (reloaded.cameraFix.exitActiveCinematics == lastDisk.cameraFix.exitActiveCinematics) merged.cameraFix.exitActiveCinematics = live.cameraFix.exitActiveCinematics;
+    if (reloaded.cameraFix.diagnostics == lastDisk.cameraFix.diagnostics) merged.cameraFix.diagnostics = live.cameraFix.diagnostics;
+    return merged;
+}
+
 bool loadUnifiedConfigFile(const std::filesystem::path& iniPath,
                            KuroConfig& out,
                            std::string* errorOut) {

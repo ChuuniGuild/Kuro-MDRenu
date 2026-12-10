@@ -1,10 +1,8 @@
-param(
-    [string]$Configuration = 'Release',
-    [string]$SdkHost = $env:VISE_SDK_HOST
-)
+param([string]$Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $version = '0.2.0'
+$sdkHost = 'C:\MyGirls\Burgundy\Rin\VISE-SDK-0.3.2\extracted\VISE-Offline-Luau-0.1.0-windows-x64\bin\vise-sdk-host.exe'
 
 Push-Location $root
 try {
@@ -36,15 +34,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Preview rendering failed' }
 
     $asiBuild = Join-Path $root "build\$Configuration\KuroMDRenu.asi"
-    $sdkSmoke = 'SKIPPED (VISE_SDK_HOST / -SdkHost not supplied)'
-    if (-not [string]::IsNullOrWhiteSpace($SdkHost)) {
-        if (-not (Test-Path -LiteralPath $SdkHost)) { throw "VISE SDK host not found: $SdkHost" }
-        & $SdkHost $asiBuild
-        if ($LASTEXITCODE -ne 0) { throw 'VISE SDK-host smoke test failed' }
-        $sdkSmoke = 'PASS (init, script ticks, clean shutdown)'
-    } else {
-        Write-Output 'VISE SDK host not supplied; smoke test skipped (set VISE_SDK_HOST or pass -SdkHost).'
-    }
+    & $sdkHost $asiBuild
+    if ($LASTEXITCODE -ne 0) { throw 'VISE SDK-host smoke test failed' }
 
     # PE export/import verification (must export vise_plugin_entry & vise_plugin_shutdown; zero ViceHook import)
     $peCheck = python -c @"
@@ -109,7 +100,7 @@ print(f'PE PASS exports={exports} imports={imports}')
     Copy-Item '.\KuroMDRenu.ini' $stage
     Copy-Item '.\assets\kuro-banner.png' (Join-Path $stage 'assets')
     Copy-Item '.\docs\USER-GUIDE.md','.\docs\DEVELOPING.md' (Join-Path $stage 'docs')
-    Copy-Item '.\README.md','.\INSTALL.txt','.\THIRD-PARTY.txt','.\LICENSE','.\LICENSE-KEROSENE.txt','.\LICENSE-VISE.txt','.\NOTICE.md' $stage
+    Copy-Item '.\README.md','.\INSTALL.txt','.\THIRD-PARTY.txt','.\LICENSE-KEROSENE.txt','.\NOTICE.md','.\CHANGELOG.md','.\LICENSE','.\LICENSE-VISE.txt' $stage
 
     $asi = Get-Item (Join-Path $stage 'KuroMDRenu.asi')
     $banner = Get-Item (Join-Path $stage 'assets\kuro-banner.png')
@@ -128,7 +119,7 @@ print(f'PE PASS exports={exports} imports={imports}')
   - CTest: 3/3 PASS
 - Verifier: $verifyOut
 - Preview renderer: exit 0; all 5 page PNGs generated under assets\
-- VISE SDK host: $sdkSmoke
+- VISE SDK host: init, script ticks, clean shutdown PASS
 - ASI size: $($asi.Length) bytes
 - ASI SHA-256: $asiHash
 - Banner SHA-256: $bannerHash

@@ -17,6 +17,7 @@ add_library(pc2_core STATIC
     src/pc2/loader_guard.cpp
     src/pc2/ragdoll_session.cpp
     src/pc2/vehicle_controller.cpp
+    src/pc2/vehicle_priority.cpp
     src/pc2/controller.cpp
     src/pc2/vise_game_api.cpp
 )

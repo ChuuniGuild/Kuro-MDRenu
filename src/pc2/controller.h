@@ -30,12 +30,14 @@ public:
     const RagdollSession&    ragdoll() const { return ragdoll_; }
     const VehicleController& vehicle() const { return vehicle_; }
     bool                     hudVisible() const { return hudVisible_; }
+    bool                     lastInVehicle() const noexcept { return lastInVehicle_; }
 
 private:
     void renderHud(IGameApi& api) const;
 
     Config            cfg_{};
-    bool              hudVisible_ = true;
+    bool              hudVisible_    = true;
+    bool              lastInVehicle_ = false;
     RagdollSession    ragdoll_{};
     VehicleController vehicle_{};
 };

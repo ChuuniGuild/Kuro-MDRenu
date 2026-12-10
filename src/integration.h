@@ -10,6 +10,7 @@
 #include "pc2/controller.h"
 #include "pc2/game_api.h"
 #include "pc2/input.h"
+#include "pc2/vehicle_priority.h"
 
 namespace kuro {
 
@@ -73,6 +74,11 @@ public:
                                 bool liveNatives,
                                 bool menuOpen,
                                 const std::string& conflictDetail) const;
+
+    pc2::VehiclePriorityState computeVehiclePriority(bool menuOpen,
+                                                     bool eligible,
+                                                     bool liveNatives,
+                                                     uint64_t nowMs) const noexcept;
 
     pc2::Controller&       controller() noexcept { return controller_; }
     const pc2::Controller& controller() const noexcept { return controller_; }

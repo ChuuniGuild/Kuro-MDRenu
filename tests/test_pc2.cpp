@@ -1,3 +1,5 @@
+#include <windows.h>
+
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -8,6 +10,7 @@
 #include "../src/pc2/ragdoll_session.h"
 #include "../src/pc2/types.h"
 #include "../src/pc2/vehicle_controller.h"
+#include "../src/pc2/vehicle_priority.h"
 #include "pc2_fake_game.h"
 
 namespace {
@@ -56,7 +59,7 @@ void testMathAndAbi() {
     CHECK(nearf(diag.length(), 1.0f));
     CHECK(nearf(diag.x, 0.70710678f) && nearf(diag.y, 0.70710678f));
 
-    // Verify all 8 mapped raw bits in GET_ENTITY_PROOFS -> SET_ENTITY_PROOFS bijection (R99 DeepSeek §4).
+    // Verify all 8 mapped raw bits in GET_ENTITY_PROOFS -> SET_ENTITY_PROOFS bijection (R99 Suito §4).
     CHECK(getProofsToSetMask(1u << 0) == (1 << 7));  // raw 0
     CHECK(getProofsToSetMask(1u << 1) == (1 << 5));  // raw 1
     CHECK(getProofsToSetMask(1u << 2) == (1 << 4));  // raw 6
@@ -88,6 +91,8 @@ void testConfigGen5DefaultsAndParsing() {
     CHECK(nearf(cfg.vehicleFastScale, 3.0f));
     CHECK(nearf(cfg.vehicleTurboScale, 10.0f));
     CHECK(cfg.vehicleForceType == 1);
+    CHECK(nearf(cfg.vehicleBaseForce, 1.25f));
+    CHECK(nearf(cfg.vehicleVertForce, 2.0f));
 
     // Gen-4 underlying ragdoll defaults preserved
     CHECK(cfg.releaseMode == ReleaseMode::Natural);
@@ -721,6 +726,92 @@ void testSeamlessTransitionFootToVehicleAndHudToggle() {
     ctrl.shutdown(api, 1300);
     CHECK(!ctrl.vehicle().isActive());
     CHECK(!ctrl.ragdoll().isManaging());
+    CHECK(!ctrl.lastInVehicle());
+}
+
+void testVehiclePrioritySharedSlotLifecycle() {
+    using namespace pc2;
+    const std::wstring scope = L"TEST_KVP_" + std::to_wstring(GetCurrentProcessId());
+
+    // Reader fails cleanly when publisher is absent (Kuro absent).
+    VehiclePriorityReader absentReader;
+    CHECK(!absentReader.tryOpen(scope));
+    CHECK(!absentReader.read(1000u).alive);
+
+    // Publisher works standalone with zero readers (vise-ctx absent).
+    VehiclePriorityPublisher pub;
+    CHECK(pub.init(scope));
+    CHECK(pub.active());
+
+    VehiclePriorityState st{};
+    st.vehicleArmed  = true;
+    st.vehicleActive = true;
+    st.inVehicle     = true;
+    st.activateVk    = 0x04;
+    st.heartbeatMs   = 5000u;
+    pub.publish(st);
+
+    // External reader attaches lazily via FILE_MAP_READ (zero writes to read-only mapping).
+    VehiclePriorityReader reader;
+    CHECK(reader.tryOpen(scope));
+    {
+        const auto snap = reader.read(5200u);
+        CHECK(snap.alive);
+        CHECK(snap.vehicleArmed);
+        CHECK(snap.vehicleActive);
+        CHECK(snap.inVehicle);
+        CHECK(snap.activateVk == 0x04);
+    }
+
+    // Stale heartbeat fails open (no permanent blocking if publisher stalls).
+    {
+        const auto stale = reader.read(5000u + kVehiclePriorityStaleMs + 1u);
+        CHECK(!stale.alive);
+        CHECK(!stale.vehicleArmed);
+        CHECK(!stale.vehicleActive);
+    }
+
+    // Minor cross-thread clock skew (heartbeat slightly ahead of reader clock) stays fresh.
+    CHECK(isPriorityHeartbeatFresh(4995u, 5000u));
+    CHECK(!isPriorityHeartbeatFresh(5000u, 0u));
+
+    // clear() drops flags & vk immediately while keeping publisher mapped.
+    pub.clear();
+    {
+        const auto cleared = reader.read(5200u);
+        CHECK(cleared.alive);
+        CHECK(!cleared.vehicleArmed);
+        CHECK(!cleared.vehicleActive);
+        CHECK(!cleared.inVehicle);
+        CHECK(cleared.activateVk == 0);
+    }
+
+    // Re-publish with custom activate key (Mouse4 = 0x05).
+    st.vehicleActive = false;
+    st.activateVk    = 0x05;
+    st.heartbeatMs   = 6000u;
+    pub.publish(st);
+    {
+        const auto custom = reader.read(6100u);
+        CHECK(custom.alive);
+        CHECK(custom.vehicleArmed);
+        CHECK(!custom.vehicleActive);
+        CHECK(custom.inVehicle);
+        CHECK(custom.activateVk == 0x05);
+    }
+
+    // shutdown() clears ownerActive so an already-attached reader immediately observes alive=false.
+    pub.shutdown();
+    CHECK(!pub.active());
+    {
+        const auto afterUnload = reader.read(6150u);
+        CHECK(!afterUnload.alive);
+        CHECK(!afterUnload.vehicleArmed);
+        CHECK(!afterUnload.vehicleActive);
+    }
+
+    reader.close();
+    CHECK(!reader.isOpen());
 }
 
 }  // namespace
@@ -740,6 +831,7 @@ int main() {
     testOnFootGen5SpeedStackingAndHop();
     testVehiclePhysics64BitModelGen5ScalingAndSeatGuard();
     testSeamlessTransitionFootToVehicleAndHudToggle();
+    testVehiclePrioritySharedSlotLifecycle();
 
     std::printf("PlayerControl 2.1 tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
