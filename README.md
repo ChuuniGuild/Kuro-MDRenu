@@ -88,7 +88,7 @@ See [DEVELOPING.md](docs/DEVELOPING.md) for architecture and extension rules, an
 
 Kuro MDRenu is derived from [Kerosene v0.10.1-alpha](https://github.com/ACDevkit/Kerosene) by ACDevkit and contributors, under the MIT license. The original notice is preserved in [LICENSE-KEROSENE.txt](LICENSE-KEROSENE.txt).
 
-PlayerControl, CameraFix, the VISE integration, and the unified menu/base work are by Chuuni with model-assisted implementation and review. Full credits are in [NOTICE.md](NOTICE.md) and [THIRD-PARTY.txt](THIRD-PARTY.txt).
+PlayerControl.asi is by **HelixSnake**. The integrated PlayerControl 2.1.1 core, CameraFix, VISE integration, and unified menu/base work are by Chuuni with model-assisted implementation and review. Full credits are in [NOTICE.md](NOTICE.md) and [THIRD-PARTY.txt](THIRD-PARTY.txt).
 
 VISE C ABI headers are by letilav0/VISE under the [MIT License](LICENSE-VISE.txt). Native-name attribution and research credits are listed in [NOTICE.md](NOTICE.md).
 

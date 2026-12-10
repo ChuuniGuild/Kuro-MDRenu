@@ -17,7 +17,7 @@ Ported/derived material:
   (CC BY 4.0: https://github.com/modpapi/scripthook-vi ; https://creativecommons.org/licenses/by/4.0/).
 
 Kuro MDRenu additions:
-- PlayerControl 2.1.1 (pc2_core): ragdoll/settle behavior, Gen-5 controls, and vehicle physics control.
+- PlayerControl 2.1.1 (pc2_core): original PlayerControl.asi by HelixSnake; integrated ragdoll/settle behavior, Gen-5 controls, and vehicle physics control.
 - CameraFix v0.1 (cf_core): cinematic camera suppression with atomic near-relay x64 detours,
   lock-free diagnostics, and two-phase teardown.
 - Unified VISE C ABI 1.1 integration, Story Lock, input guard, coexistence checks,

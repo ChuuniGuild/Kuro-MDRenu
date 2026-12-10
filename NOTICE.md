@@ -34,7 +34,7 @@ Upstream research and contributions credited by Kerosene include:
 
 ## Integrated modules
 
-- **PlayerControl 2.1.1** — ragdoll/settle behavior, Gen-5 controls, and vehicle physics control.
+- **PlayerControl 2.1.1** — original `PlayerControl.asi` by **HelixSnake**; integrated ragdoll/settle behavior, Gen-5 controls, and vehicle physics control.
 - **CameraFix v0.1** — cinematic vehicle/director suppression, atomic near-relay detours, diagnostics, and safe teardown.
 - **VISE integration** — C ABI 1.1 bridge, lazy probing, unified input guard, coexistence checks, and Story Lock.
 
