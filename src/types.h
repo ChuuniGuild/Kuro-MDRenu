@@ -7,9 +7,9 @@
 namespace mm {
 
 inline constexpr const char* kPluginName    = "Kuro MDRenu";
-inline constexpr const char* kPluginVersion = "0.2.0";
-inline constexpr const char* kPluginAuthor  = "Burgundy";
-inline constexpr const char* kBanner        = "Kuro MDRenu 0.2.0 (VISE)";
+inline constexpr const char* kPluginVersion = "0.2.1";
+inline constexpr const char* kPluginAuthor  = "Chuuni";
+inline constexpr const char* kBanner        = "Kuro MDRenu 0.2.1 (VISE)";
 
 // Target binary identity: Americas / Sun VIulcan 1.0.2.1 (Helios 4.2)
 inline constexpr const char* kExpectedExeSha256 =
@@ -35,12 +35,86 @@ inline constexpr uint32_t kRvaFindRecByPedPool  = 0x051CCB77u;  // pedPool load 
 inline constexpr uint32_t kRvaMissionFlagSetter = 0x03E95DE0u;  // SET_MISSION_FLAG impl (shared with CameraFix)
 inline constexpr uint32_t kRvaCutscenePredicate = 0x01D7B350u;  // bool __fastcall() cutscene predicate (shared)
 
-// CameraFix detour tier code anchors (5 additional anchors; 13 unique anchors total):
+// CameraFix detour tier code anchors (6 additional anchors; 14 unique anchors total):
 inline constexpr uint32_t kRvaVehicleCamSetter  = 0x03CE3340u;  // void __fastcall(bool) vehicle cinematic setter
 inline constexpr uint32_t kRvaCamMgrGetter      = 0x04E761D0u;  // mov rax, [rip+...]; ret
 inline constexpr uint32_t kRvaHeadshotRegister  = 0x03CDF8F0u;  // optional pass-through observer only
 inline constexpr uint32_t kRvaVehicleNativeHash = 0x03CD092Du;  // movabs rcx, 0x3D071693B6654C41
 inline constexpr uint32_t kRvaTimeScaleImpl     = 0x03E957B0u;  // anchor only (NEVER hooked!)
+inline constexpr uint32_t kRvaCamContextUpdate  = 0x05069930u;  // SM3 ContextUpdate(ctx, forceFlag, allowStop)
+
+// Unlock, Inventory & Diagnostics tier (5 BSS globals + 18 code anchors; 31 unique anchors total):
+inline constexpr uint32_t kRvaUnlockMgrPtr          = 0x0A922F90u;  // g_unlock_mgr* (BSS singleton)
+inline constexpr uint32_t kRvaUnlockDispatcherPtr   = 0x07BD5A40u;  // Unlock-key dispatcher sorted array ptr (stride 0x40)
+inline constexpr uint32_t kRvaUnlockDispatcherCount = 0x07BD5A48u;  // Unlock-key dispatcher u16 entry count
+inline constexpr uint32_t kRvaInvalidTxSentinel     = 0x0AB3CD80u;  // u32 invalid inventory transaction sentinel
+inline constexpr uint32_t kRvaInvalidGuid16         = 0x0ABB6900u;  // 16-byte default/invalid inventory GUID
+inline constexpr uint32_t kRvaUnlockLookupPtr       = 0x0093E950u;  // u8* (mgr, u32 id)
+inline constexpr uint32_t kRvaUnlockReadFlags       = 0x0093E920u;  // bool (mgr, u32 id, u8 mask)
+inline constexpr uint32_t kRvaUnlockEnsureEntry     = 0x02B24F80u;  // void* (mgr, u32 id)
+inline constexpr uint32_t kRvaUnlockSetFlags        = 0x02B25A80u;  // void (mgr, u32 id, u8* state, u8 val)
+inline constexpr uint32_t kRvaUnlockWriteFlagsByte  = 0x02B25AE0u;  // void (u8* state, u32 id, u8 val)
+inline constexpr uint32_t kRvaUnlockMarkPersist     = 0x02B25F00u;  // void (mgr, u32 id)
+inline constexpr uint32_t kRvaLocalPlayerInventory  = 0x02EDE700u;  // CInventory* () (read-only walk root)
+inline constexpr uint32_t kRvaItemDefLookup         = 0x03338D40u;  // const void* (u32 pathsetHash)
+inline constexpr uint32_t kRvaPathsetStepLookup     = 0x03338DB0u;  // const void* (u32 pathId)
+inline constexpr uint32_t kRvaBankBalance           = 0x00B7C940u;  // int64_t (void* inv)
+inline constexpr uint32_t kRvaTotalMoney            = 0x00B7CAA0u;  // int64_t (void* inv)
+inline constexpr uint32_t kRvaUnlockDispatcherBulk  = 0x02AD1BD0u;  // anchor gating 0x07BD5A40 / 0x07BD5A48 read
+inline constexpr uint32_t kRvaInvTxBegin            = 0x02EC2410u;  // void* (inv, u32 reason, u8 flag, u32 srcCtx)
+inline constexpr uint32_t kRvaInvAddItemOpInit      = 0x02EBA520u;  // void* (op, item, qty, parentGuid, slot, ...)
+inline constexpr uint32_t kRvaInvAddItemOpAppend    = 0x015A4F20u;  // bool (tx, op, u8 flag)
+inline constexpr uint32_t kRvaInvAddItemOpDtor      = 0x00BFE920u;  // void (op)
+inline constexpr uint32_t kRvaInvTxSubmit           = 0x00DAABA0u;  // void (inv, u32* outTxId, void** inOutTx)
+inline constexpr uint32_t kRvaUnlockIsUnlocked      = 0x01500390u;  // bool (u32 id); opt-in read-only poll observer target
+inline constexpr std::size_t kUnlockIsUnlockedNearPatchLen = 6u;    // 56 57 48 83 EC 28 (push rsi; push rdi; sub rsp, 0x28)
+
+// Camera Diagnostics tier (read-only globals + 5 opt-in DevMode-only observer anchors; 42 unique anchors total):
+inline constexpr uint32_t kRvaCharSwapFlagByte     = 0x098F84A8u;  // uint8_t PLAYER::_GET_PLAYER_CHARACTER_SWAP_ACTIVE (NOT a mission flag!)
+inline constexpr uint32_t kRvaTimeScaleLockByte    = 0x098F8278u;  // uint8_t time-scale lock byte (read-only)
+inline constexpr uint32_t kRvaTimeScaleClampMode   = 0x0AB778B0u;  // uint32_t time-scale clamp mode switch (read-only)
+inline constexpr uint32_t kRvaTimeScaleClampFloats = 0x06DD88F0u;  // 6 floats [0x6DD88F0..0x6DD8908] (read-only)
+inline constexpr uint32_t kRvaTimeScaleEffectHead  = 0x0A9EC928u;  // void* time-scale effect list head (read-only)
+inline constexpr uint32_t kRvaDirectorVariantByte  = 0x099FD464u;  // uint8_t director variant selector (read-only)
+inline constexpr uint32_t kRvaDirectorSingletonPtr = 0x099FD478u;  // void* cinematic director singleton ptr (read-only)
+inline constexpr uint32_t kRvaDirectorVtblA        = 0x065ADF90u;  // Variant A director vtable RVA
+inline constexpr uint32_t kRvaDirectorVtblB        = 0x065AE0B0u;  // Variant B director vtable RVA
+inline constexpr uint32_t kRvaForceCinRenderImpl   = 0x03CE3370u;  // void (bool render, bool extra); opt-in read-only observer
+inline constexpr uint32_t kRvaAudioSlowmoActImpl   = 0x04C10C20u;  // void (u32 modeHash); opt-in read-only observer
+inline constexpr uint32_t kRvaAudioSlowmoDeactImpl = 0x04C0C450u;  // void (u32 modeHash); opt-in read-only observer
+inline constexpr uint32_t kRvaPlayBehaviourById    = 0x04166C40u;  // u64 (camMgr*, u32 behavId, float blend, u32 mode, u32 arg5); read-only observer
+inline constexpr uint32_t kRvaPushBehaviourStack   = 0x05761F60u;  // u64 (camMgr*, behavRes*, float blend, u32 mode, u32 arg5); read-only observer
+inline constexpr std::size_t kForceCinRenderNearPatchLen    = 6u;  // 56 53 48 83 EC 28 (push rsi; push rbx; sub rsp, 0x28)
+inline constexpr std::size_t kAudioSlowmoNearPatchLen       = 7u;  // 56 48 83 EC 20 89 CE (push rsi; sub rsp, 0x20; mov esi, ecx)
+inline constexpr std::size_t kPlayBehaviourByIdNearPatchLen = 6u;  // 56 57 48 83 EC 38 (push rsi; push rdi; sub rsp, 0x38)
+inline constexpr std::size_t kPushBehaviourNearPatchLen     = 8u;  // 41 57 41 56 41 55 41 54 (push r15..r12)
+
+// Byte-verified CameraManager runtime offsets & SM1 (0x04167AF0) behaviour class hashes
+inline constexpr uint32_t kCamMgrOffActiveCamObj   = 0x230u;       // void* active camera object
+inline constexpr uint32_t kCamMgrOffStackDepth     = 0x244u;       // uint32_t behaviour stack depth
+inline constexpr uint32_t kCamMgrOffCurBehavPtr    = 0x250u;       // void* current behaviour pointer
+inline constexpr uint32_t kCamMgrOffAuthState      = 0x258u;       // uint32_t authoritative camera state (3=gameplay, 1=cinematic)
+inline constexpr uint32_t kCamMgrOffBehavHolder    = 0x298u;       // void* holder -> [[camMgr+0x298]] = u32 behaviour hash
+inline constexpr uint32_t kCamMgrOffPrevCamObj     = 0x2B0u;       // void* previous camera object
+inline constexpr uint32_t kCamBehavHashCombat      = 0xBAEE1CD8u;  // SM1 class 0 (+0x3F0 / +0x3F3): combat killcam
+inline constexpr uint32_t kCamBehavHashVehicle     = 0x8EDAEADBu;  // SM1 class 1 (+0x3F1 / +0x3F4): vehicle slow-mo cinematic
+inline constexpr uint32_t kCamBehavHashClass2      = 0xCE4830CBu;  // SM1 class 2 (+0x3F2 / +0x3F5): third cinematic class
+
+// Vehicle Diagnostics tier (2 .data globals + 5 read-only code anchors; zero hooks/writes):
+inline constexpr uint32_t kRvaStoredVehCount       = 0x0A4B9C2Cu;  // uint32_t stored-vehicle-state registry entry count
+inline constexpr uint32_t kRvaStoredVehArrayPtr    = 0x0A4B9C30u;  // uintptr_t* stored-vehicle-state entry pointer array
+inline constexpr uint32_t kRvaVehHandleToEntity    = 0x00D35050u;  // void* __fastcall(const EntityHandle16*) -> CEntity* (veh)
+inline constexpr uint32_t kRvaVehIdToCVehicle      = 0x04FC0920u;  // void* __fastcall(uint32_t entityId) -> CVehicle*
+inline constexpr uint32_t kRvaVehIdToKeysObj       = 0x050572A0u;  // void* __fastcall(uint32_t entityId) -> keys sub-object
+inline constexpr uint32_t kRvaVehIdToEventsObj     = 0x008A1820u;  // void* __fastcall(uint32_t entityId) -> events sub-object
+inline constexpr uint32_t kRvaStoredVehDetailed    = 0x01B67140u;  // anchor gating 0x0A4B9C2C / 0x0A4B9C30 reads
+
+// DevMode Experimental Vehicle Registration tier (2 .data globals + 3 code anchors; 45 unique anchors total):
+inline constexpr uint32_t kRvaItemDbModelMgr       = 0x0A922F30u;  // ItemDB model->item-keys index manager ptr (read-only)
+inline constexpr uint32_t kRvaItemDbArena          = 0x0AB83EC0u;  // ItemDB offset-arena base ptr (read-only)
+inline constexpr uint32_t kRvaVehIdToInvComp       = 0x04E68150u;  // void* __fastcall(uint32_t entityId) -> vehicle inv component (+0x2E0 item, +0x304/+0x308 mods)
+inline constexpr uint32_t kRvaModelItemKeysImpl    = 0x04AAFC20u;  // anchor gating 0x0A922F30 / 0x0AB83EC0 model->item lookup
+inline constexpr uint32_t kRvaInvRemoveItem        = 0x02EC0D10u;  // void __fastcall(void* invPlus190, uint32_t* outTxId, void* itemPtr, uint32_t reason)
 
 // Byte-verified SwissTable & StoryCharacterRecord layout (proven from 0x141B36C20 & 0x1451CCAF0)
 inline constexpr uint32_t kMgrOffConfigObj      = 0x140u;
@@ -147,6 +221,178 @@ inline constexpr std::array<uint8_t, 10> kBytesVehNativeHash = {
 inline constexpr std::array<uint8_t, 16> kBytesTimeScaleImpl = {
     0x48u, 0x83u, 0xECu, 0x18u, 0xC5u, 0xF8u, 0x29u, 0x34u,
     0x24u, 0x80u, 0x3Du, 0xB8u, 0x2Au, 0xA6u, 0x05u, 0x00u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesCamContextUpdate = {
+    0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u, 0xECu, 0x28u,
+    0x48u, 0x89u, 0xCEu, 0x8Au, 0x49u, 0x34u, 0x89u, 0xD5u
+};
+
+// Exact byte-verified 1.0.2.1 Unlock Manager tier anchors (6 additional; 19 unique total)
+inline constexpr std::array<uint8_t, 11> kBytesUnlockLookupPtr = {
+    0x56u, 0x57u, 0x53u, 0x48u, 0x83u, 0xECu, 0x20u, 0x48u, 0x8Du, 0x71u, 0x28u
+};
+
+inline constexpr std::array<uint8_t, 11> kBytesUnlockReadFlags = {
+    0x53u, 0x48u, 0x83u, 0xECu, 0x20u, 0x83u, 0x79u, 0x04u, 0x00u, 0x44u, 0x89u
+};
+
+inline constexpr std::array<uint8_t, 14> kBytesUnlockEnsureEntry = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x54u, 0x56u, 0x57u,
+    0x55u, 0x53u, 0x48u, 0x81u, 0xECu, 0x90u
+};
+
+inline constexpr std::array<uint8_t, 13> kBytesUnlockSetFlags = {
+    0x41u, 0x56u, 0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u,
+    0xECu, 0x20u, 0x4Du, 0x85u, 0xC0u
+};
+
+inline constexpr std::array<uint8_t, 13> kBytesUnlockWriteFlagsByte = {
+    0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x38u, 0x44u, 0x88u,
+    0x01u, 0x41u, 0xF6u, 0xC0u, 0x02u
+};
+
+inline constexpr std::array<uint8_t, 12> kBytesUnlockMarkPersist = {
+    0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x48u, 0x41u, 0xB0u,
+    0x01u, 0x89u, 0xD7u, 0x48u
+};
+
+inline constexpr std::array<uint8_t, 12> kBytesLocalPlayerInventory = {
+    0x48u, 0x8Bu, 0x05u, 0x31u, 0x87u, 0xC7u, 0x07u, 0x48u,
+    0x85u, 0xC0u, 0x74u, 0x0Bu
+};
+
+inline constexpr std::array<uint8_t, 12> kBytesItemDefLookup = {
+    0x56u, 0x48u, 0x8Bu, 0x05u, 0x58u, 0xE8u, 0x87u, 0x07u,
+    0x48u, 0x85u, 0xC0u, 0x74u
+};
+
+inline constexpr std::array<uint8_t, 12> kBytesPathsetStepLookup = {
+    0x56u, 0x48u, 0x8Bu, 0x05u, 0xE8u, 0xE7u, 0x87u, 0x07u,
+    0x48u, 0x85u, 0xC0u, 0x74u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesBankBalance = {
+    0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x28u, 0x48u, 0x85u,
+    0xC9u, 0x74u, 0x33u, 0xBAu, 0x83u, 0x70u, 0x40u, 0x7Cu
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesTotalMoney = {
+    0x56u, 0x57u, 0x53u, 0x48u, 0x83u, 0xECu, 0x20u, 0x48u,
+    0x85u, 0xC9u, 0x74u, 0x51u, 0x48u, 0x89u, 0xCEu, 0xE8u
+};
+
+inline constexpr std::array<uint8_t, 14> kBytesUnlockDispatcherBulk = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x54u, 0x56u, 0x57u,
+    0x55u, 0x53u, 0x48u, 0x81u, 0xECu, 0xD0u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesInvTxBegin = {
+    0x48u, 0x83u, 0xECu, 0x28u, 0x89u, 0xD0u, 0x48u, 0x8Du,
+    0x54u, 0x24u, 0x27u, 0x44u, 0x88u, 0x02u, 0x41u, 0x89u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesInvAddItemOpInit = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x56u, 0x57u, 0x55u, 0x53u,
+    0x48u, 0x81u, 0xECu, 0x48u, 0x01u, 0x00u, 0x00u, 0x44u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesInvAddItemOpAppend = {
+    0x41u, 0x56u, 0x56u, 0x57u, 0x53u, 0x48u, 0x81u, 0xECu,
+    0x18u, 0x02u, 0x00u, 0x00u, 0x48u, 0x8Du, 0x5Cu, 0x24u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesInvAddItemOpDtor = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x56u, 0x57u, 0x53u, 0x48u,
+    0x83u, 0xECu, 0x20u, 0x48u, 0x8Du, 0x05u, 0xAEu, 0xB8u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesInvTxSubmit = {
+    0x56u, 0x57u, 0x53u, 0x48u, 0x83u, 0xECu, 0x20u, 0x48u,
+    0x89u, 0xD6u, 0x49u, 0x8Bu, 0x10u, 0x48u, 0x8Du, 0x1Du
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesUnlockIsUnlocked = {
+    0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x28u, 0x48u, 0x8Bu,
+    0x3Du, 0xF3u, 0x2Bu, 0x42u, 0x09u, 0x89u, 0xCEu, 0x89u
+};
+
+// Exact byte-verified 1.0.2.1 Camera Diagnostics observer anchors (5 additional; 36 unique total)
+inline constexpr std::array<uint8_t, 16> kBytesForceCinRenderImpl = {
+    0x56u, 0x53u, 0x48u, 0x83u, 0xECu, 0x28u, 0x89u, 0xD3u,
+    0x89u, 0xCEu, 0xE8u, 0x51u, 0x2Eu, 0x19u, 0x01u, 0x80u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesAudioSlowmoActImpl = {
+    0x56u, 0x48u, 0x83u, 0xECu, 0x20u, 0x89u, 0xCEu, 0x31u,
+    0xC9u, 0xE8u, 0x22u, 0x65u, 0xD6u, 0xFCu, 0x89u, 0xC1u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesAudioSlowmoDeactImpl = {
+    0x56u, 0x48u, 0x83u, 0xECu, 0x20u, 0x89u, 0xCEu, 0x31u,
+    0xC9u, 0xE8u, 0xF2u, 0xACu, 0xD6u, 0xFCu, 0x89u, 0xC1u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesPlayBehaviourById = {
+    0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x38u, 0xC5u, 0xF8u,
+    0x29u, 0x74u, 0x24u, 0x20u, 0x89u, 0xD0u, 0x48u, 0x8Bu
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesPushBehaviourStack = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x55u, 0x41u, 0x54u,
+    0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u, 0xECu, 0x48u
+};
+
+// Exact byte-verified 1.0.2.1 Vehicle Diagnostics read-only tier anchors (5 additional; 42 unique total)
+inline constexpr std::array<uint8_t, 16> kBytesVehHandleToEntity = {
+    0x56u, 0x48u, 0x83u, 0xECu, 0x20u, 0xE8u, 0x76u, 0x22u,
+    0x70u, 0xFFu, 0x48u, 0x85u, 0xC0u, 0x74u, 0x1Eu, 0x48u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesVehIdToCVehicle = {
+    0xB8u, 0x11u, 0x05u, 0x00u, 0x00u, 0x48u, 0x8Du, 0x15u,
+    0x84u, 0xEAu, 0xBFu, 0x05u, 0xC4u, 0xE2u, 0x78u, 0xF7u
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesVehIdToKeysObj = {
+    0x89u, 0xC8u, 0x25u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x3Du,
+    0x00u, 0x00u, 0x04u, 0x00u, 0x75u, 0x3Au, 0x81u, 0xE1u,
+    0xFFu, 0xFFu, 0x01u, 0x00u, 0x0Fu, 0xAFu, 0x0Du, 0x29u,
+    0x6Du, 0xB6u, 0x05u, 0x48u, 0x8Bu, 0x05u, 0x2Eu, 0x6Du
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesVehIdToEventsObj = {
+    0x89u, 0xC8u, 0x25u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x3Du,
+    0x00u, 0x00u, 0x04u, 0x00u, 0x75u, 0x3Au, 0x81u, 0xE1u,
+    0xFFu, 0xFFu, 0x01u, 0x00u, 0x0Fu, 0xAFu, 0x0Du, 0xA9u,
+    0xC7u, 0x31u, 0x0Au, 0x48u, 0x8Bu, 0x05u, 0xAEu, 0xC7u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesStoredVehDetailed = {
+    0x8Bu, 0x05u, 0xE6u, 0x2Au, 0x95u, 0x08u, 0x48u, 0x85u,
+    0xC0u, 0x74u, 0x21u, 0x48u, 0x8Bu, 0x15u, 0xDEu, 0x2Au
+};
+
+// Exact byte-verified 1.0.2.1 DevMode Vehicle Registration anchors (3 additional; 45 unique total)
+inline constexpr std::array<uint8_t, 32> kBytesVehIdToInvComp = {
+    0x89u, 0xC8u, 0x25u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x3Du,
+    0x00u, 0x00u, 0x04u, 0x00u, 0x75u, 0x3Au, 0x81u, 0xE1u,
+    0xFFu, 0xFFu, 0x01u, 0x00u, 0x0Fu, 0xAFu, 0x0Du, 0x79u,
+    0x5Eu, 0xD5u, 0x05u, 0x48u, 0x8Bu, 0x05u, 0x7Eu, 0x5Eu
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesModelItemKeysImpl = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x55u, 0x41u, 0x54u,
+    0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x81u, 0xECu, 0x48u,
+    0x02u, 0x00u, 0x00u, 0x48u, 0x8Bu, 0x05u, 0xF6u, 0x32u,
+    0xE7u, 0x05u, 0x80u, 0x78u, 0x20u, 0x01u, 0x75u, 0x06u
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesInvRemoveItem = {
+    0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u, 0xECu, 0x28u,
+    0x49u, 0x8Bu, 0x00u, 0x48u, 0x89u, 0xD6u, 0x48u, 0x89u,
+    0xCBu, 0x4Cu, 0x89u, 0xC1u, 0xBAu, 0xD3u, 0x07u, 0xD3u,
+    0x4Du, 0x44u, 0x89u, 0xCDu, 0x4Cu, 0x89u, 0xC7u, 0xFFu
 };
 
 enum class Scope : uint8_t {

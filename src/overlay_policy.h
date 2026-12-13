@@ -12,14 +12,35 @@ inline constexpr int kOverlayPanelWidth  = 940;
 inline constexpr int kOverlayPanelHeight = 560;
 inline constexpr int kOverlayTopLeftMargin = 16;
 
+inline constexpr int kToastWidth        = 280;
+inline constexpr int kToastHeight       = 34;
+inline constexpr int kToastBottomMargin = 48;
+
+inline constexpr uint32_t kKuroEmoteCount           = 9u;
+inline constexpr uint64_t kKuroEmoteRotateIntervalMs = 6000u;
+
+struct RgbColor {
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    bool operator==(const RgbColor&) const = default;
+};
+
 struct OverlaySnapshot {
     bool open = false;
+    bool devMode = false;
+    bool storyLock = true;
+    bool storyBlocked = false;
+    bool focusActive = false;
     Page page = Page::Home;
     int selected = 0;
+    uint32_t emoteIndex = 0u;
+    uint32_t hitCounter = 480u;
     std::vector<Row> rows;
     std::string feedback;
     std::string hotkeyLabel;
     std::string status;
+    std::string toast;
 
     bool operator==(const OverlaySnapshot&) const = default;
 };
@@ -62,6 +83,14 @@ OverlayPoint computeOverlayPosition(const OverlayRect& gameRc,
                                     int panelHeight = kOverlayPanelHeight,
                                     int margin = kOverlayTopLeftMargin) noexcept;
 
+// Computes subtle bottom-center toast pill coordinates inside gameRc,
+// clamped strictly onscreen inside monitorBounds.
+OverlayPoint computeToastPosition(const OverlayRect& gameRc,
+                                  const OverlayRect& monitorBounds,
+                                  int toastWidth = kToastWidth,
+                                  int toastHeight = kToastHeight,
+                                  int bottomMargin = kToastBottomMargin) noexcept;
+
 // Pure snapshot/invalidation tracker used by Overlay::threadMain and unit tests.
 // Invalidates ONLY when the snapshot generation changed, the window became visible,
 // or its position/size changed — NEVER on an idle timer tick.
@@ -85,5 +114,18 @@ private:
     bool hasValue_ = false;
     uint64_t generation_ = 0;
 };
+
+// Pure Win98 e-girl UI helpers (unit-tested offline).
+uint32_t computeBannerEmoteIndex(uint64_t openElapsedMs, uint32_t pageOrdinal = 0u) noexcept;
+const char* lookupKuroEmoteCaption(uint32_t emoteIndex) noexcept;
+uint32_t computePostTripcodeHash(const std::string& key) noexcept;
+std::string formatPostTripcode(const std::string& key);
+std::string formatPostTimestamp(const std::string& key, int pageOrdinal, int rowIndex);
+std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::string& fallback);
+std::string formatHitCounterDigits(uint32_t count);
+
+// 4x4 ordered Bayer matrix quantized 256/16-bit dithered gradient color sampler.
+// Uses chunky 2x2 retro pixels and 6-level per-channel Web/Win98 color quantization.
+RgbColor sampleBayerDitheredGradient(int x, int y, RgbColor c0, RgbColor c1, float t, int pixelScale = 2) noexcept;
 
 } // namespace kuro

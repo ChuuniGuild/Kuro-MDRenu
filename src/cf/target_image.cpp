@@ -157,15 +157,16 @@ TargetImageMatch locateAmericasImage() noexcept {
                     const bool okHeadshot   = verifyMappedAnchor(regBase, id.sizeOfImage, kRvaHeadshotRegister, kBytesHeadshotReg);
                     const bool okVehHash    = verifyMappedAnchor(regBase, id.sizeOfImage, kRvaVehicleNativeHash, kBytesVehNativeHash);
                     const bool okTimeScale  = verifyMappedAnchor(regBase, id.sizeOfImage, kRvaTimeScaleImpl, kBytesTimeScaleImpl);
+                    const bool okCtxUpdate  = verifyMappedAnchor(regBase, id.sizeOfImage, kRvaCamContextUpdate, kBytesCamContextUpdate);
 
                     if (okVehSetter && okCamGetter && okMission && okCutscene &&
-                        okHeadshot && okVehHash && okTimeScale) {
+                        okHeadshot && okVehHash && okTimeScale && okCtxUpdate) {
                         result.matched       = true;
                         result.imageBase     = regBase;
                         result.sizeOfImage   = id.sizeOfImage;
                         result.coffTimeStamp = id.coffTimeStamp;
                         try {
-                            result.detail = "matched 1.0.2.1 PE identity and all 7 code anchors";
+                            result.detail = "matched 1.0.2.1 PE identity and all 8 code anchors";
                         } catch (...) {
                         }
                         return result;
@@ -180,6 +181,7 @@ TargetImageMatch locateAmericasImage() noexcept {
                         if (!okHeadshot)  lastMismatch += "headshot_reg ";
                         if (!okVehHash)   lastMismatch += "veh_native_hash ";
                         if (!okTimeScale) lastMismatch += "time_scale_impl ";
+                        if (!okCtxUpdate) lastMismatch += "cam_ctx_update ";
                     } catch (...) {
                     }
                 }

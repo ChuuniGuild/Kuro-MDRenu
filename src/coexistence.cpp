@@ -36,13 +36,13 @@ bool CoexistenceGuard::claimAtInit(uint64_t ownerTag,
     // Legacy CameraFix slot (CFX1 v1): do not claim if standalone CameraFix.asi is already mapped.
     if (checkMod(L"CameraFix.asi")) {
         cfStandalonePresent_ = true;
-        cfReason_            = "Standalone CameraFix.asi detected; integrated CameraFix disabled";
+        cfReason_            = "Standalone CameraFix.asi detected; integrated No Forced Cam disabled";
     } else if (cfGuard_.tryClaim(ownerTag, scopeName)) {
         cfSlotOwned_ = true;
         cfReason_.clear();
     } else {
         cfSlotConflict_ = true;
-        cfReason_       = "CameraFix process slot held by another plugin; integrated CameraFix disabled";
+        cfReason_       = "Legacy CameraFix process slot held by another plugin; integrated No Forced Cam disabled";
     }
 
     return true;
@@ -68,7 +68,7 @@ void CoexistenceGuard::checkFirstTickModules(ModulePresentFn moduleCheck) noexce
         cfSlotOwned_ = false;
         cfGuard_.release();
         if (cfReason_.empty()) {
-            cfReason_ = "Standalone CameraFix.asi detected on first tick; integrated CameraFix disabled";
+            cfReason_ = "Standalone CameraFix.asi detected on first tick; integrated No Forced Cam disabled";
         }
     }
 }

@@ -1,30 +1,32 @@
-# Kuro MDRenu Developer Guide (v0.2.0)
+# Kuro MDRenu Developer Guide (v0.2.1)
 
-Kuro MDRenu is the **single-ASI VISE v0.3.2 (C ABI 1.1) base** for all future Americas / Sun VIulcan mods. New features should be added as static modules linked into `KuroMDRenu.asi` rather than shipping separate ASIs with competing ticks, hotkeys, overlays, or hooks.
+Kuro MDRenu is the **single-ASI VISE v0.3.2 / v0.4.0 (C ABI 1.1) base** for all future Americas / Sun VIulcan mods. New features should be added as static modules linked into `KuroMDRenu.asi` rather than shipping separate ASIs with competing ticks, hotkeys, overlays, or hooks.
 
 ---
 
 ## 1. Architecture & Module Boundaries
 
 ```text
-KuroMDRenu.asi (single VISE v0.3.2 DLL, zero ViceHook import)
+KuroMDRenu.asi (single VISE v0.3.2/v0.4.0 DLL, zero ViceHook import)
 ├── src/main.cpp          Single VISE_PLUGIN_ENTRY / SHUTDOWN / onScriptTick
-├── src/overlay.cpp       Double-buffered Win32/GDI overlay + top-left placement
+├── src/overlay.cpp       Double-buffered Win32/GDI overlay + bottom-center toast pill
 ├── kuro_core (STATIC)
-│   ├── types.h           Version, PE identity, 13 unique 1.0.2.1 byte anchors
-│   ├── target_image.*    Split target identity (8 core + 5 CameraFix detour tier)
+│   ├── types.h           Version, PE identity, 36 unique 1.0.2.1 byte anchors
+│   ├── target_image.*    4-tier split target identity (8 core + 5 CameraFix + 18 Unlock/Bank/Poll + 5 CameraDiag)
 │   ├── coexistence.*     Kuro slot + legacy PCV2 v2 / CFX1 v1 slots + module checks
-│   ├── config.*          Unified KuroMDRenu.ini strict parser (fail-closed)
-│   ├── menu_model.*      5-page UI state machine (Home, Criminal, Focus, PC2, CF)
-│   ├── game_bridge.*     FeatureService + Story Lock scope + IIntegratedSubmodules
-│   ├── vise_game.cpp     Lazy-probed VISE bridge for Story/Criminal/Focus (11 natives)
+│   ├── config.*          Unified KuroMDRenu.ini strict parser + .vise-hot plugin dir resolver
+│   ├── menu_model.*      7-page UI state machine (Home, Criminal, Focus, PC2, CF, Tools/Unlocks, DevMode Cyberpunk WIP)
+│   ├── game_bridge.*     FeatureService + Story Lock + DevMode gating + IIntegratedSubmodules
+│   ├── vise_game.cpp     Lazy-probed VISE bridge for Story/Criminal/Focus/Hotwire (15 natives + hint)
+│   ├── unlocks.*         Cleanroom g_unlock_mgr + 4-tier BuckMe direct CInventory tx + poll table
+│   ├── camera_diag.*     DevMode camera state dumper + -10s..+10s auto-grabbing rolling call/window diff tracer
 │   ├── integration.*     PlayerControlHost + CameraFix status/scope adapters
-│   ├── input.*           Foreground-gated menu edge poller
+│   ├── input.*           Foreground-gated menu, hotwire (L), and DevMode camera dump (O) edge poller
 │   ├── input_guard.*     Host GetAsyncKeyState IAT guard + Esc latch + VISE XInput mask
 │   ├── loader_guard.*    Process-scoped Kuro single-instance slot
-│   └── overlay_policy.*  Pure testable top-left geometry + generation/invalidation policy
-├── pc2_core (STATIC)     PlayerControl V2.1 (ragdoll, vehicle, config, handoff, 24 natives + hint)
-└── cf_core (STATIC)      CameraFix v0.1 (policy, lock-free ring, x64 atomic detour, 4 natives)
+│   └── overlay_policy.*  Pure testable top-left geometry + toast geometry + generation/invalidation policy
+├── pc2_core (STATIC)     PlayerControl V2.1 (ragdoll, vehicle, Hold/Toggle activate, KVP1 priority, handoff, 24 natives)
+└── cf_core (STATIC)      CameraFix v0.1 (policy, lock-free ring, x64 atomic detour, 10 camera/cutscene natives)
 ```
 
 Design rule: keep business logic, state machines, config parsing, and policy pure inside static libraries (`kuro_core`, `pc2_core`, `cf_core`) behind narrow interfaces (`IGameBridge`, `pc2::IGameApi`, `cf::IGameBridge`, `IIntegratedSubmodules`) so every feature has fast offline unit + integration tests.
@@ -60,6 +62,18 @@ Design rule: keep business logic, state machines, config parsing, and policy pur
    - Release all coexistence slots.
 
 No C++ exception may ever cross `VISE_PLUGIN_ENTRY`, `onScriptTick`, or `VISE_PLUGIN_SHUTDOWN`.
+
+### VISE v0.4.0 Compatibility & Hot-Reload Notes
+- **C ABI 1.1 (`sdk/vise/vise.h`)** is byte-identical between VISE v0.3.2 and v0.4.0.
+- **Syncing `sdk/vise/vise.hpp` from VISE v0.4.0**: v0.4.0 adds `constexpr` and `[[nodiscard]]` to `valid()`, `return_*()`, `check()`, and capability helpers (not `push_*`). Keep our current ABI-identical wrapper until we choose to compile-verify a sync.
+- **Blind-RE / hook-collision gotchas (DeepSeek + GLM verified on v0.4.0)**:
+  - **0/52 RVA collisions** between Kuro's anchors/detours and all 48 VISE v0.4.0 patch sites + 25 Fast Run call redirects + 2 `vise-vfs` boot hooks (`0x00FC2490`, `0x011A8970`); the only shared address is read-only active-ped `0x0AB56E38`.
+  - **Keep Fast Run OFF during physics traces**: v0.4.0 Fast Run rewrites local-player physics `dt` at 30 sites while on-foot+grounded (and QuicksilverVI coexistence if loaded after VISE is still runtime-unverified).
+  - **Watchdog hazard**: the game watchdog crashes to address 0 after ~30s paused on a breakpoint (masquerading as a plugin crash); VISE's `stop_game_watchdog` is one-way and matches 5 candidate sites, so keep it OFF during normal traces.
+  - **Timecycle & Vehicle notes**: VISE's pattern-located timecycle hook resolves uniquely to `0x052A9590`; v0.4.0 fixed the shifted `CAR`/`HELI`/`JETSKI` catalog labels (`CVehicleModelInfo+0x1DC`: `0=car`, `5=heli`, `9..11=jetski` + `+0x408` bit 7; `[+0x99]&7==5` = vehicle); never call `PED::_CREATE_PED_OUTFIT` directly (unpinned task handle crashes on heap scan).
+- **`.vise-hot` shadow-copy rule**: when `enable_plugin_watch = true` in VISE v0.4.0, VISE loads `plugins\.vise-hot\<name>.<gen>.<pid>.asi`. Always resolve config/assets/output paths through `kuro::resolvePluginDirectory(...)` so they stay in `plugins\`. Note that a hot-reloaded replacement whose `vise_plugin_init` returns an error stops the old generation first (fix and reload again to recover), and retired generations intentionally stay mapped until VISE teardown.
+- **Optional v0.4.0 UI bridges**: native GameUI (`vise_gameui_api_v1`, script-thread only, check `size`/`version`; treat `game_ui.hpp` as authoritative over `docs/ui/c-abi.md`) and live RGBA8 canvases (`ViseUiDrawBridge` via `vise_core_get_ui_bridge`, requires `enable_overlay=true`, draw only in UI/render callback) are available for future QuickHack HUD work without breaking our default GDI overlay.
+- **VISE v0.4.0 MIT RE references**: see upstream VISE v0.4.0 `docs/re-deep/cam-hud-streaming-1.0.2.1.md`, `vehicle-physics-controls-1.0.2.1.md`, `vehicle-paints-cosmetics-1.0.2.1.md`, and `docs/re-shards/hud-ui-camera-1.0.2.1.md` for verified camera/vehicle ABI details (radians for rotation, degrees for FOV, 4B cam handles, 16B packed vectors, trailing dirty flags on `SET_CAM_COORD`/`SET_CAM_ROT`, normalized `0..1` vehicle health/dirt, script door/window indices).
 
 ---
 
@@ -134,7 +148,7 @@ Run the full offline pipeline with:
 It executes in order:
 1. CMake configure + Release x64 build (`/W4 /WX /utf-8`, static CRT `/MT`).
 2. `kuro_tests.exe`, `pc2_tests.exe`, `cf_tests.exe`, and `ctest --output-on-failure`.
-3. `python tools\verify_native_map.py` (36 unique native IDs + `VISE::_SHOW_HINT`, 13 unique anchors against target exe, PE identity, forbidden pattern scan).
+3. `python tools\verify_native_map.py` (46 unique native IDs + `VISE::_SHOW_HINT`, 36 unique anchors against target exe, PE identity, forbidden pattern scan; prefers VISE v0.4.0 catalog).
 4. `kuro_preview.exe` (renders all 5 menu page PNGs under `assets\`).
 5. `vise-sdk-host.exe` smoke test (load, init, ticks, clean unload).
 6. PE export/import verification (`vise_plugin_init`, `vise_plugin_shutdown`, zero `ViceHook` import).

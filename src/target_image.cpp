@@ -86,14 +86,26 @@ bool matchesExpectedPeIdentity(const PeIdentity& id) noexcept {
 TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
                                              uintptr_t imageBase,
                                              uint32_t coreVerified,
-                                             uint32_t cameraVerified) noexcept {
+                                             uint32_t cameraVerified,
+                                             uint32_t unlockVerified,
+                                             uint32_t cameraDiagVerified,
+                                             uint32_t vehicleDiagVerified,
+                                             uint32_t vehicleRegVerified) noexcept {
     TargetImageMatch out{};
-    out.anchorsVerified       = coreVerified;
-    out.cameraAnchorsVerified = cameraVerified;
+    out.anchorsVerified            = coreVerified;
+    out.cameraAnchorsVerified      = cameraVerified;
+    out.unlockAnchorsVerified      = unlockVerified;
+    out.cameraDiagAnchorsVerified  = cameraDiagVerified;
+    out.vehicleDiagAnchorsVerified = vehicleDiagVerified;
+    out.vehicleRegAnchorsVerified  = vehicleRegVerified;
 
     if (!matchesExpectedPeIdentity(id) || imageBase == 0u) {
-        out.detail       = "PE identity mismatch; failing closed";
-        out.cameraDetail = "PE identity mismatch; CameraFix disabled";
+        out.detail            = "PE identity mismatch; failing closed";
+        out.cameraDetail      = "PE identity mismatch; CameraFix disabled";
+        out.unlockDetail      = "PE identity mismatch; UnlockMgr disabled";
+        out.cameraDiagDetail  = "PE identity mismatch; CameraDiag disabled";
+        out.vehicleDiagDetail = "PE identity mismatch; VehicleDiag direct reads disabled";
+        out.vehicleRegDetail  = "PE identity mismatch; DevMode VehicleReg disabled";
         return out;
     }
 
@@ -102,8 +114,12 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
         std::snprintf(buf, sizeof(buf),
                       "found 1.0.2.1 PE header but core anchor verification failed (%u/%u); failing closed",
                       coreVerified, out.anchorsTotal);
-        out.detail       = buf;
-        out.cameraDetail = "core anchors mismatched; CameraFix disabled";
+        out.detail            = buf;
+        out.cameraDetail      = "core anchors mismatched; CameraFix disabled";
+        out.unlockDetail      = "core anchors mismatched; UnlockMgr disabled";
+        out.cameraDiagDetail  = "core anchors mismatched; CameraDiag disabled";
+        out.vehicleDiagDetail = "core anchors mismatched; VehicleDiag direct reads disabled";
+        out.vehicleRegDetail  = "core anchors mismatched; DevMode VehicleReg disabled";
         return out;
     }
 
@@ -115,8 +131,8 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
 
     if (cameraVerified == out.cameraAnchorsTotal) {
         out.cameraDetourMatched = true;
-        out.detail              = "matched Americas 1.0.2.1 PE32+ and all 13 anchors (8 core + 5 camera)";
-        out.cameraDetail        = "all 5 CameraFix detour anchors verified";
+        out.detail              = "matched Americas 1.0.2.1 PE32+ and all 14 anchors (8 core + 6 camera)";
+        out.cameraDetail        = "all 6 CameraFix detour anchors verified";
     } else {
         char buf[160];
         std::snprintf(buf, sizeof(buf),
@@ -124,6 +140,50 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
                       cameraVerified, out.cameraAnchorsTotal);
         out.detail       = "matched Americas 1.0.2.1 PE32+ and 8/8 core anchors (CameraFix tier mismatched)";
         out.cameraDetail = buf;
+    }
+
+    if (unlockVerified == out.unlockAnchorsTotal) {
+        out.unlockMatched = true;
+        out.unlockDetail  = "18/18 Unlock, BankTx & Poll anchors verified";
+    } else {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "UnlockMgr anchor tier mismatch (%u/%u); direct unlock actions disabled",
+                      unlockVerified, out.unlockAnchorsTotal);
+        out.unlockDetail = buf;
+    }
+
+    if (cameraDiagVerified == out.cameraDiagAnchorsTotal) {
+        out.cameraDiagMatched = true;
+        out.cameraDiagDetail  = "5/5 CameraDiag observer anchors verified";
+    } else {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "CameraDiag observer tier mismatch (%u/%u); camera call observers disabled",
+                      cameraDiagVerified, out.cameraDiagAnchorsTotal);
+        out.cameraDiagDetail = buf;
+    }
+
+    if (vehicleDiagVerified == out.vehicleDiagAnchorsTotal) {
+        out.vehicleDiagMatched = true;
+        out.vehicleDiagDetail  = "5/5 VehicleDiag read-only anchors verified";
+    } else {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "VehicleDiag anchor tier mismatch (%u/%u); direct CVehicle/registry reads disabled",
+                      vehicleDiagVerified, out.vehicleDiagAnchorsTotal);
+        out.vehicleDiagDetail = buf;
+    }
+
+    if (vehicleRegVerified == out.vehicleRegAnchorsTotal) {
+        out.vehicleRegMatched = true;
+        out.vehicleRegDetail  = "3/3 DevMode VehicleReg anchors verified";
+    } else {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "VehicleReg anchor tier mismatch (%u/%u); DevMode Register Current Car disabled",
+                      vehicleRegVerified, out.vehicleRegAnchorsTotal);
+        out.vehicleRegDetail = buf;
     }
     return out;
 }
@@ -169,14 +229,54 @@ TargetImageMatch locateAmericasImage() noexcept {
                     if (verifyAnchor(regionBase, kRvaCutscenePredicate, kBytesCutscenePred))     ++coreOk;
 
                     uint32_t camOk = 0u;
-                    if (verifyAnchor(regionBase, kRvaVehicleCamSetter,  kBytesVehicleSetter)) ++camOk;
-                    if (verifyAnchor(regionBase, kRvaCamMgrGetter,      kBytesCamMgrGetter))  ++camOk;
-                    if (verifyAnchor(regionBase, kRvaHeadshotRegister,  kBytesHeadshotReg))   ++camOk;
-                    if (verifyAnchor(regionBase, kRvaVehicleNativeHash, kBytesVehNativeHash)) ++camOk;
-                    if (verifyAnchor(regionBase, kRvaTimeScaleImpl,     kBytesTimeScaleImpl)) ++camOk;
+                    if (verifyAnchor(regionBase, kRvaVehicleCamSetter,  kBytesVehicleSetter))    ++camOk;
+                    if (verifyAnchor(regionBase, kRvaCamMgrGetter,      kBytesCamMgrGetter))     ++camOk;
+                    if (verifyAnchor(regionBase, kRvaHeadshotRegister,  kBytesHeadshotReg))      ++camOk;
+                    if (verifyAnchor(regionBase, kRvaVehicleNativeHash, kBytesVehNativeHash))    ++camOk;
+                    if (verifyAnchor(regionBase, kRvaTimeScaleImpl,     kBytesTimeScaleImpl))    ++camOk;
+                    if (verifyAnchor(regionBase, kRvaCamContextUpdate,  kBytesCamContextUpdate)) ++camOk;
+
+                    uint32_t unlockOk = 0u;
+                    if (verifyAnchor(regionBase, kRvaUnlockLookupPtr,      kBytesUnlockLookupPtr))      ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaUnlockReadFlags,      kBytesUnlockReadFlags))      ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaUnlockEnsureEntry,    kBytesUnlockEnsureEntry))    ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaUnlockSetFlags,       kBytesUnlockSetFlags))       ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaUnlockWriteFlagsByte, kBytesUnlockWriteFlagsByte)) ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaUnlockMarkPersist,      kBytesUnlockMarkPersist))      ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaLocalPlayerInventory,   kBytesLocalPlayerInventory))   ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaItemDefLookup,          kBytesItemDefLookup))          ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaPathsetStepLookup,      kBytesPathsetStepLookup))      ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaBankBalance,            kBytesBankBalance))            ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaTotalMoney,             kBytesTotalMoney))             ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaUnlockDispatcherBulk,   kBytesUnlockDispatcherBulk))   ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaInvTxBegin,             kBytesInvTxBegin))             ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaInvAddItemOpInit,       kBytesInvAddItemOpInit))       ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaInvAddItemOpAppend,     kBytesInvAddItemOpAppend))     ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaInvAddItemOpDtor,       kBytesInvAddItemOpDtor))       ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaInvTxSubmit,            kBytesInvTxSubmit))            ++unlockOk;
+                    if (verifyAnchor(regionBase, kRvaUnlockIsUnlocked,       kBytesUnlockIsUnlocked))       ++unlockOk;
+
+                    uint32_t camDiagOk = 0u;
+                    if (verifyAnchor(regionBase, kRvaForceCinRenderImpl,     kBytesForceCinRenderImpl))     ++camDiagOk;
+                    if (verifyAnchor(regionBase, kRvaAudioSlowmoActImpl,     kBytesAudioSlowmoActImpl))     ++camDiagOk;
+                    if (verifyAnchor(regionBase, kRvaAudioSlowmoDeactImpl,   kBytesAudioSlowmoDeactImpl))   ++camDiagOk;
+                    if (verifyAnchor(regionBase, kRvaPlayBehaviourById,      kBytesPlayBehaviourById))      ++camDiagOk;
+                    if (verifyAnchor(regionBase, kRvaPushBehaviourStack,     kBytesPushBehaviourStack))     ++camDiagOk;
+
+                    uint32_t vehDiagOk = 0u;
+                    if (verifyAnchor(regionBase, kRvaVehHandleToEntity,      kBytesVehHandleToEntity))      ++vehDiagOk;
+                    if (verifyAnchor(regionBase, kRvaVehIdToCVehicle,        kBytesVehIdToCVehicle))        ++vehDiagOk;
+                    if (verifyAnchor(regionBase, kRvaVehIdToKeysObj,         kBytesVehIdToKeysObj))         ++vehDiagOk;
+                    if (verifyAnchor(regionBase, kRvaVehIdToEventsObj,       kBytesVehIdToEventsObj))       ++vehDiagOk;
+                    if (verifyAnchor(regionBase, kRvaStoredVehDetailed,      kBytesStoredVehDetailed))      ++vehDiagOk;
+
+                    uint32_t vehRegOk = 0u;
+                    if (verifyAnchor(regionBase, kRvaVehIdToInvComp,         kBytesVehIdToInvComp))         ++vehRegOk;
+                    if (verifyAnchor(regionBase, kRvaModelItemKeysImpl,      kBytesModelItemKeysImpl))      ++vehRegOk;
+                    if (verifyAnchor(regionBase, kRvaInvRemoveItem,          kBytesInvRemoveItem))          ++vehRegOk;
 
                     const TargetImageMatch candidate =
-                        evaluateSplitTargetIdentity(id, regionBase, coreOk, camOk);
+                        evaluateSplitTargetIdentity(id, regionBase, coreOk, camOk, unlockOk, camDiagOk, vehDiagOk, vehRegOk);
                     if (candidate.coreMatched) {
                         return candidate;
                     }
@@ -191,8 +291,12 @@ TargetImageMatch locateAmericasImage() noexcept {
     if (sawMatchingPeHeader) {
         return bestFailed;
     }
-    out.detail       = "no mapped Americas 1.0.2.1 PE image found (offline/unknown host; failing closed)";
-    out.cameraDetail = "no mapped Americas 1.0.2.1 PE image found; CameraFix disabled";
+    out.detail           = "no mapped Americas 1.0.2.1 PE image found (offline/unknown host; failing closed)";
+    out.cameraDetail     = "no mapped Americas 1.0.2.1 PE image found; CameraFix disabled";
+    out.unlockDetail     = "no mapped Americas 1.0.2.1 PE image found; UnlockMgr disabled";
+    out.cameraDiagDetail  = "no mapped Americas 1.0.2.1 PE image found; CameraDiag disabled";
+    out.vehicleDiagDetail = "no mapped Americas 1.0.2.1 PE image found; VehicleDiag direct reads disabled";
+    out.vehicleRegDetail  = "no mapped Americas 1.0.2.1 PE image found; DevMode VehicleReg disabled";
     return out;
 }
 

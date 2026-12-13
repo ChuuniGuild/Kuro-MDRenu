@@ -13,6 +13,7 @@ enum class HookEventKind : uint8_t {
     None             = 0,
     VehicleSetter    = 1,
     HeadshotRegister = 2,
+    ContextGate      = 3,
 };
 
 enum class VehicleHookAction : uint8_t {
@@ -20,6 +21,29 @@ enum class VehicleHookAction : uint8_t {
     ForcedFalseFromTrue   = 1,
     PassedFalseWhileBlock = 2,
 };
+
+enum class ContextGateAction : uint8_t {
+    PassThroughDisabled = 0,
+    PassThroughHash     = 1,
+    PassThroughForce    = 2,
+    PassThroughInactive = 3,
+    PassThroughInFlight = 4,
+    SuppressedVehicle   = 5,
+    SuppressedCombat    = 6,
+};
+
+inline constexpr const char* contextGateActionName(ContextGateAction a) noexcept {
+    switch (a) {
+    case ContextGateAction::PassThroughDisabled: return "pass_disabled";
+    case ContextGateAction::PassThroughHash:     return "pass_hash";
+    case ContextGateAction::PassThroughForce:    return "pass_force_guard";
+    case ContextGateAction::PassThroughInactive: return "pass_inactive";
+    case ContextGateAction::PassThroughInFlight: return "pass_in_flight";
+    case ContextGateAction::SuppressedVehicle:   return "suppressed_vehicle";
+    case ContextGateAction::SuppressedCombat:    return "suppressed_combat";
+    default:                                     return "unknown";
+    }
+}
 
 inline constexpr const char* vehicleActionName(VehicleHookAction a) noexcept {
     switch (a) {
@@ -34,6 +58,7 @@ inline constexpr const char* vehicleActionName(VehicleHookAction a) noexcept {
 struct HookEvent {
     HookEventKind     kind          = HookEventKind::None;
     VehicleHookAction action        = VehicleHookAction::PassThrough;
+    ContextGateAction contextAction = ContextGateAction::PassThroughDisabled;
     uint8_t           incomingBool  = 0u;
     uint8_t           forwardedBool = 0u;
     uint8_t           priorVehBit   = 0u;
@@ -41,6 +66,9 @@ struct HookEvent {
     GuardState        cutsceneState = GuardState::Unknown;
     uint8_t           arg2          = 0u;  // headshot arg2 bool
     uint8_t           arg3          = 0u;  // headshot arg3 bool
+    uint8_t           preFlags      = 0u;  // ContextUpdate pre-[ctx+0x34]
+    uint8_t           postFlags     = 0u;  // ContextUpdate post-[ctx+0x34]
+    uint32_t          behavHash     = 0u;  // ContextUpdate [[ctx]] behaviour hash
     uint64_t          returnAddress = 0u;
     uint64_t          entityLo      = 0u;
     uint64_t          entityHi      = 0u;

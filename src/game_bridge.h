@@ -19,6 +19,12 @@ public:
     virtual bool writeCharacter(int index, int profile, float score, bool setProfile, bool setScore, int condition) = 0;
     virtual bool readFocus(bool& enabled, float& meter) = 0;
     virtual bool chargeFocus(bool requireStoryEnabled) = 0;
+    virtual bool hotwireAvailable() const { return false; }
+    virtual bool bypassVehicleHotwire(bool& inVehicleOut) {
+        inVehicleOut = false;
+        return false;
+    }
+    virtual void showHint(const std::string&) {}
 };
 
 // Optional submodule host interface used by FeatureService so integrated PlayerControl,
@@ -30,16 +36,67 @@ public:
     virtual PlayerControlView queryPlayerControlView() = 0;
     virtual bool togglePlayerControl(std::string& feedbackOut) = 0;
     virtual bool togglePlayerControlVehicle(std::string& feedbackOut) = 0;
+    virtual bool togglePlayerControlActivateMode(std::string& feedbackOut) {
+        feedbackOut = "PlayerControl activate mode unavailable";
+        return false;
+    }
     virtual bool togglePlayerControlReleaseMode(std::string& feedbackOut) = 0;
 
     virtual CameraFixView queryCameraFixView(bool storyLock, bool storyBlocked) = 0;
     virtual bool toggleCameraFix(std::string& feedbackOut) = 0;
     virtual bool toggleCameraFixSuppressVehicle(std::string& feedbackOut) = 0;
+    virtual bool toggleCameraFixSuppressCombat(std::string& feedbackOut) {
+        feedbackOut = "CameraFix combat killcam toggle unavailable";
+        return false;
+    }
     virtual bool toggleCameraFixExitCinematics(std::string& feedbackOut) = 0;
     virtual bool toggleCameraFixDiagnostics(std::string& feedbackOut) = 0;
 
     virtual void onStoryLockChanged(bool storyLock) = 0;
     virtual bool reloadUnifiedConfig(std::string& feedbackOut) = 0;
+
+    virtual ToolsUnlocksView queryToolsUnlocksView(bool hotwireAvailable) {
+        ToolsUnlocksView v{};
+        v.hotwireAvailable = hotwireAvailable;
+        return v;
+    }
+    virtual bool unlockBankAccount(std::string& feedbackOut) {
+        feedbackOut = "Bank unlock unavailable";
+        return false;
+    }
+    virtual bool unlockWorkshops(std::string& feedbackOut) {
+        feedbackOut = "Unlock manager unavailable";
+        return false;
+    }
+    virtual bool toggleUnlockPollRecord(std::string& feedbackOut) {
+        feedbackOut = "Unlock poll observer unavailable";
+        return false;
+    }
+    virtual bool dumpUnlockSnapshot(std::string& feedbackOut) {
+        feedbackOut = "Unlock manager unavailable";
+        return false;
+    }
+    virtual bool dumpVehicleInfo(std::string& feedbackOut) {
+        feedbackOut = "Vehicle diagnostics unavailable";
+        return false;
+    }
+    virtual bool registerCurrentVehicle(std::string& feedbackOut) {
+        feedbackOut = "Experimental vehicle registration unavailable";
+        return false;
+    }
+    virtual bool queryDevMode() const noexcept { return false; }
+    virtual bool dumpCameraSnapshot(std::string& feedbackOut) {
+        feedbackOut = "Camera diagnostics unavailable";
+        return false;
+    }
+    virtual bool toggleCameraTraceRecord(std::string& feedbackOut) {
+        feedbackOut = "Camera trace observer unavailable";
+        return false;
+    }
+    virtual bool toggleCameraAutoGrab(std::string& feedbackOut) {
+        feedbackOut = "Camera auto-grab unavailable";
+        return false;
+    }
 };
 
 // Creates a VISE game bridge WITHOUT probing natives eagerly during VISE_PLUGIN_ENTRY.

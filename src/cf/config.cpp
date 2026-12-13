@@ -150,7 +150,8 @@ void parseConfigText(std::string_view text, Config& out) noexcept {
             const std::size_t close = line.find(']');
             if (close != std::string_view::npos && trimView(line.substr(close + 1u)).empty()) {
                 const std::string sec = toLowerAscii(trimView(line.substr(1u, close - 1u)));
-                inSection = (sec == "camerafix" || sec == "camera_fix");
+                inSection = (sec == "noforcedcam" || sec == "no_forced_cam" ||
+                             sec == "camerafix" || sec == "camera_fix");
             } else {
                 inSection = false;
             }
@@ -171,6 +172,8 @@ void parseConfigText(std::string_view text, Config& out) noexcept {
             if (parseScopeSpec(val, parsed)) out.scope = parsed;
         } else if (key == "suppressvehiclecam") {
             out.suppressVehicleCam = parseBool(val, out.suppressVehicleCam);
+        } else if (key == "suppresscombatcam") {
+            out.suppressCombatCam = parseBool(val, out.suppressCombatCam);
         } else if (key == "exitactivecinematics") {
             out.exitActiveCinematics = parseBool(val, out.exitActiveCinematics);
         } else if (key == "diagnostics") {

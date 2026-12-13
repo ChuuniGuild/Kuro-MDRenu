@@ -1,6 +1,6 @@
-Kuro MDRenu v0.2.0 - Installation Notes
+Kuro MDRenu v0.2.1 - Installation Notes
 Target: Americas / Sun VIulcan 1.0.2.1 (Helios 4.2)
-Loader: VISE v0.3.2 (C ABI 1.1, zero ViceHook dependency)
+Loader: VISE v0.3.2 / v0.4.0 (C ABI 1.1, zero ViceHook dependency)
 
 1. Close the game completely.
 2. Remove any standalone PlayerControl.asi or CameraFix.asi from your VISE plugins\ folder.
@@ -11,6 +11,8 @@ Loader: VISE v0.3.2 (C ABI 1.1, zero ViceHook dependency)
        KuroMDRenu.ini
        assets\
          kuro-banner.png
+         emotes\
+           kuro-emote-0.png .. kuro-emote-8.png
        docs\
          USER-GUIDE.md
          DEVELOPING.md
@@ -21,9 +23,10 @@ Loader: VISE v0.3.2 (C ABI 1.1, zero ViceHook dependency)
        BUILD-REPORT.md
 4. Do not install a second renamed copy of KuroMDRenu.asi.
 5. Launch the game via VISE and press F6 to open the menu (top-left of the game window).
-   - PlayerControl defaults to ON; CameraFix remains OFF.
-   - Story Lock always boots ON (session-only) and gates Criminal Profile and CameraFix only.
-   - Edit KuroMDRenu.ini to change hotkey= or tune PlayerControl/CameraFix settings;
-     use the Reload Config row or save the file to hot-reload.
+   - PlayerControl defaults to ON (Hold mode on Mouse3; set activateMode = toggle for toggle); No Forced Cam remains OFF.
+   - Story Lock always boots ON (session-only) and gates Criminal Profile, No Forced Cam, and Unlock writes only.
+   - DevMode defaults to false. Only enable DevMode = true when gathering diagnostic dumps/traces (auto-arms the -10s..+10s rolling camera auto-grabber) or previewing WIP features — don't report issues with DevMode on unless told to do so.
+   - Edit KuroMDRenu.ini to change hotkeys or tune settings; use the Reload Config row or save the file to hot-reload.
+   - VISE v0.4.0 opt-in ASI hot-reload (enable_plugin_watch = true): keep KuroMDRenu.asi, KuroMDRenu.ini, and assets\ in plugins\ (Kuro strips .vise-hot automatically). Note: do not enable plugin watch with unpatched vise-ctx yet, as vise-ctx still reads plugins\.vise-hot\vise-ctx.ini.
 
 See docs\USER-GUIDE.md for full controls and troubleshooting.

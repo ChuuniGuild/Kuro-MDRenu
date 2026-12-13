@@ -9,9 +9,10 @@
 namespace cf {
 
 struct Config {
-    bool     enabled                 = false;            // Default OFF per Hibiki brief
+    bool     enabled                 = false;            // Default OFF
     Scope    scope                   = Scope::FreeRoam;  // Default free_roam
     bool     suppressVehicleCam      = true;
+    bool     suppressCombatCam       = true;
     bool     exitActiveCinematics    = true;
     bool     diagnostics             = true;
     int      hotkeyVk                = 0x76;             // VK_F7

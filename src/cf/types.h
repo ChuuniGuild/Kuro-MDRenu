@@ -7,9 +7,9 @@
 namespace cf {
 
 inline constexpr const char* kPluginName    = "CameraFix";
-inline constexpr const char* kPluginVersion = "0.1.0";
-inline constexpr const char* kPluginAuthor  = "Burgundy";
-inline constexpr const char* kBanner        = "CameraFix 0.1.0 (VISE, experimental)";
+inline constexpr const char* kPluginVersion = "0.2.0";
+inline constexpr const char* kPluginAuthor  = "Chuuni";
+inline constexpr const char* kBanner        = "CameraFix 0.2.0 (VISE)";
 
 // Target binary identity: Americas / Sun VIulcan 1.0.2.1 (Helios 4.2)
 inline constexpr const char* kExpectedExeSha256 =
@@ -32,21 +32,38 @@ inline constexpr uint32_t kRvaEffectiveTimeScale = 0x06DF5B80u;  // float (diagn
 inline constexpr uint32_t kRvaRequestedTimeScale = 0x06DD88F4u;  // float (diagnostic read only)
 inline constexpr uint32_t kRvaTimeScaleImpl      = 0x03E957B0u;  // anchor only (NEVER hooked!)
 inline constexpr uint32_t kRvaHeadshotRegister   = 0x03CDF8F0u;  // optional pass-through observer only
+inline constexpr uint32_t kRvaCamContextUpdate   = 0x05069930u;  // SM3 ContextUpdate(ctx, forceFlag, allowStop)
 
 // Camera manager flag offsets & bitmasks
-inline constexpr uint32_t kCamMgrOff3F6        = 0x3F6u;
-inline constexpr uint32_t kCamMgrOff3F7        = 0x3F7u;
-inline constexpr uint32_t kCamMgrOff3F9        = 0x3F9u;
-inline constexpr uint8_t  kCamFlag3F6GenBit6   = 0x40u;  // [mgr + 0x3F6] bit 6
-inline constexpr uint8_t  kCamFlag3F7GenBit0   = 0x01u;  // [mgr + 0x3F7] bit 0
-inline constexpr uint8_t  kCamFlag3F7VehBit5   = 0x20u;  // [mgr + 0x3F7] bit 5 (vehicle cinematic)
-inline constexpr uint8_t  kCamFlag3F9GenBit1   = 0x02u;  // [mgr + 0x3F9] bit 1
+inline constexpr uint32_t kCamMgrOff3F6          = 0x3F6u;
+inline constexpr uint32_t kCamMgrOff3F7          = 0x3F7u;
+inline constexpr uint32_t kCamMgrOff3F9          = 0x3F9u;
+inline constexpr uint8_t  kCamFlag3F6GenBit6     = 0x40u;  // [mgr + 0x3F6] bit 6
+inline constexpr uint8_t  kCamFlag3F7GenBit0     = 0x01u;  // [mgr + 0x3F7] bit 0
+inline constexpr uint8_t  kCamFlag3F7InVehicleB3 = 0x08u;  // [mgr + 0x3F7] bit 3 (in-vehicle; gates SM2 exit consumer)
+inline constexpr uint8_t  kCamFlag3F7VehBit5     = 0x20u;  // [mgr + 0x3F7] bit 5 (vehicle cinematic)
+inline constexpr uint8_t  kCamFlag3F9GenBit1     = 0x02u;  // [mgr + 0x3F9] bit 1
+
+// SM3/SM1 CameraBehaviourContext layout & verified class hashes (1.0.2.1)
+inline constexpr uint32_t kCamCtxOffFlags        = 0x34u;
+inline constexpr uint8_t  kCamCtxFlagActiveBit0  = 0x01u;  // SM3 accepts holder at 0x05069802 when bit 0 == 1
+inline constexpr uint8_t  kCamCtxFlagPrevBit2    = 0x04u;  // previous-frame active bit (drives falling-edge stop)
+inline constexpr uint8_t  kCamCtxFlagLatchedBit3 = 0x08u;  // debounce latch bit
+inline constexpr uint32_t kCamBehavHashCombat    = 0xBAEE1CD8u;  // SM1 class 0 (+0x3F0/+0x3F3): combat killcam
+inline constexpr uint32_t kCamBehavHashVehicle   = 0x8EDAEADBu;  // SM1 class 1 (+0x3F1/+0x3F4): vehicle slow-mo cinematic
+inline constexpr uint32_t kCamBehavHashClass2    = 0xCE4830CBu;  // SM1 class 2 (+0x3F2/+0x3F5): third cinematic class
 
 // VISE 1.0.2.1 verified native hashes
-inline constexpr uint64_t kNatForceCinematicVehicleCam = 0x3D071693B6654C41ull;  // CAMERA::_FORCE_CINEMATIC_VEHICLE_CAM (b->)
-inline constexpr uint64_t kNatIsCinematicCamRendering  = 0xCE552407408387F8ull;  // CAMERA::IS_CINEMATIC_CAM_RENDERING (->b)
-inline constexpr uint64_t kNatTriggerCinematicCamExit  = 0x2C3F3E766539A5C9ull;  // CAMERA::_TRIGGER_CINEMATIC_CAM_EXIT (->)
-inline constexpr uint64_t kNatIsCutscenePlaying        = 0x5729033625EDA6F2ull;  // ANIMSCENE::_IS_CUTSCENE_PLAYING (->b)
+inline constexpr uint64_t kNatForceCinematicVehicleCam    = 0x3D071693B6654C41ull;  // CAMERA::_FORCE_CINEMATIC_VEHICLE_CAM (b->)
+inline constexpr uint64_t kNatIsCinematicCamRendering     = 0xCE552407408387F8ull;  // CAMERA::IS_CINEMATIC_CAM_RENDERING (->b)
+inline constexpr uint64_t kNatTriggerCinematicCamExit     = 0x2C3F3E766539A5C9ull;  // CAMERA::_TRIGGER_CINEMATIC_CAM_EXIT (->)
+inline constexpr uint64_t kNatIsCutscenePlaying           = 0x5729033625EDA6F2ull;  // ANIMSCENE::_IS_CUTSCENE_PLAYING (->b)
+inline constexpr uint64_t kNatIsCinematicIdleCamRendering = 0x7A1B32DF74B52D9Aull;  // CAMERA::IS_CINEMATIC_IDLE_CAM_RENDERING (->b)
+inline constexpr uint64_t kNatIsGameplayCamRendering      = 0xB7CB1BED799F158Eull;  // CAMERA::IS_GAMEPLAY_CAM_RENDERING (->b)
+inline constexpr uint64_t kNatIsGameplayHintActive        = 0xFDDC69CD2E8ECC64ull;  // CAMERA::IS_GAMEPLAY_HINT_ACTIVE (->b)
+inline constexpr uint64_t kNatIsVehicleCamRendering       = 0x7989721DEFD1FBB7ull;  // CAMERA::_IS_VEHICLE_CAM_RENDERING (->b)
+inline constexpr uint64_t kNatGetGameplayCamFov           = 0x311391AF095691A5ull;  // CAMERA::GET_GAMEPLAY_CAM_FOV (->f)
+inline constexpr uint64_t kNatGetFinalRenderedCamFov      = 0xE1AF7095FB508868ull;  // CAMERA::GET_FINAL_RENDERED_CAM_FOV (->f)
 
 // Exact byte-verified anchors from the Americas 1.0.2.1 target executable (SHA-256 e95020b2...a08993)
 // VehicleSetter 0x143CE3340 (full 38-byte function):
@@ -102,6 +119,16 @@ inline constexpr std::array<uint8_t, 16> kBytesTimeScaleImpl = {
     0x24u, 0x80u, 0x3Du, 0xB8u, 0x2Au, 0xA6u, 0x05u, 0x00u
 };
 
+// SM3 ContextUpdate 0x145069930:
+//   +00 (8) 56 57 55 53 48 83 EC 28  (push rsi/rdi/rbp/rbx; sub rsp, 0x28 — 0 RIP-relative ops)
+//   +08 (8) 48 89 CE 8A 49 34 89 D5  (mov rsi, rcx; mov cl, [rcx+0x34]; mov ebp, edx)
+inline constexpr std::array<uint8_t, 16> kBytesCamContextUpdate = {
+    0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u, 0xECu, 0x28u,
+    0x48u, 0x89u, 0xCEu, 0x8Au, 0x49u, 0x34u, 0x89u, 0xD5u
+};
+inline constexpr std::size_t kCamContextUpdateNearPatchLen = 8u;
+inline constexpr std::size_t kCamContextUpdateAbsPatchLen  = 16u;
+
 enum class Scope : uint8_t {
     Off      = 0,
     FreeRoam = 1,
@@ -156,6 +183,9 @@ struct CamForceFlags {
 
     bool vehicleBit() const noexcept {
         return valid && ((byte3F7 & kCamFlag3F7VehBit5) != 0u);
+    }
+    bool inVehicleBit() const noexcept {
+        return valid && ((byte3F7 & kCamFlag3F7InVehicleB3) != 0u);
     }
     bool generalForceSet() const noexcept {
         return valid && (

@@ -1,4 +1,4 @@
-Kuro MDRenu v0.2.0 third-party notices
+Kuro MDRenu v0.2.1 third-party notices
 
 Kerosene v0.10.1-alpha
 Copyright (c) 2026 ACDevkit and the Kerosene contributors
@@ -17,21 +17,22 @@ Ported/derived material:
   (CC BY 4.0: https://github.com/modpapi/scripthook-vi ; https://creativecommons.org/licenses/by/4.0/).
 
 Kuro MDRenu additions:
-- PlayerControl 2.1.1 (pc2_core): original PlayerControl.asi by HelixSnake; integrated ragdoll/settle behavior, Gen-5 controls, and vehicle physics control.
-- CameraFix v0.1 (cf_core): cinematic camera suppression with atomic near-relay x64 detours,
+- PlayerControl 2.1.1 (pc2_core): original PlayerControl.asi by HelixSnake; integrated ragdoll/settle behavior, Gen-5 controls, Hold/Toggle mode, and vehicle physics control.
+- No Forced Cam v0.2 (cf_core, formerly CameraFix): forced vehicle slow-mo and combat headshot killcam suppression with atomic near-relay x64 detours,
   lock-free diagnostics, and two-phase teardown.
-- Unified VISE C ABI 1.1 integration, Story Lock, input guard, coexistence checks,
-  split target-image identity, strict config parser, and double-buffered overlay.
+- Tools & Unlocks: vehicle Hotwire Bypass, cleanroom Bank Account Unlock, and opt-in DevMode diagnostics / experimental vehicle registration.
+- Unified VISE C ABI 1.1 integration (v0.3.2 / v0.4.0), Story Lock, input guard, coexistence checks,
+  split target-image identity, strict config parser, and Win98 double-buffered overlay.
 
 VISE:
-- Public C ABI 1.1 headers from letilav0/VISE v0.3.2, MIT License.
+- Public C ABI 1.1 headers from letilav0/VISE v0.3.2 / v0.4.0, MIT License.
 - Full license in LICENSE-VISE.txt. VISE runtime is not bundled or modified.
 - Zero ViceHook.dll dependency.
 
 Kuro MDRenu is not affiliated with or endorsed by upstream projects or rights holders.
 
 Assets:
-- assets/kuro-banner.png: cropped by Gemini from artwork supplied by Chuuni.
+- assets/kuro-banner.png and assets/emotes/kuro-emote-0.png..8.png: cropped from artwork supplied by Chuuni.
 - assets/b84.png: supplied by Chuuni.
 
 Full project credits are in NOTICE.md.

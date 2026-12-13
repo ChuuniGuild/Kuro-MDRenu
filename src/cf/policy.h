@@ -14,6 +14,11 @@ struct VehicleHookResult {
     VehicleHookAction action      = VehicleHookAction::PassThrough;
 };
 
+struct ContextGateResult {
+    bool              clearBit0 = false;
+    ContextGateAction action    = ContextGateAction::PassThroughDisabled;
+};
+
 // Pure policy helpers (unit-tested independently of host/OS).
 // In Scope::FreeRoam, suppression is permitted ONLY when both missionState and
 // cutsceneState are verified GuardState::Inactive. Active or Unknown fails closed.
@@ -25,6 +30,19 @@ VehicleHookResult evaluateVehicleHook(const Config& cfg,
                                       bool incomingBool,
                                       GuardState missionState,
                                       GuardState cutsceneState) noexcept;
+
+// Evaluates whether SM3 ContextUpdate (0x05069930) should have [ctx+0x34] bit 0 cleared
+// after the original call returns. Respects Story Lock, per-class toggles (vehicle 0x8EDAEADB
+// and combat 0xBAEE1CD8), script force bits (fail-closed if unreadable), and mid-shot safety
+// (never strands an already-active shot that began with preBit0==1 before CameraFix turned ON).
+ContextGateResult evaluateContextGate(const Config& cfg,
+                                      uint32_t behavHash,
+                                      bool hashValid,
+                                      uint8_t preFlags,
+                                      uint8_t postFlags,
+                                      GuardState missionState,
+                                      GuardState cutsceneState,
+                                      const CamForceFlags& camFlags) noexcept;
 
 // Abstract game bridge implemented by ViseBridge in production and fakes in offline tests.
 class IGameBridge {
@@ -49,6 +67,7 @@ struct ControllerStats {
     uint64_t clearBitCalls         = 0u;
     uint64_t exitCalls             = 0u;
     uint64_t exitGuardedByForce    = 0u;
+    uint64_t exitGuardedByOnFoot   = 0u;
     uint64_t exitSuppressedByCap   = 0u;
     uint64_t timeScaleTransitions  = 0u;
     uint64_t loggedHookEvents      = 0u;
@@ -90,6 +109,7 @@ private:
     bool     prevVehicleSuppressActive_ = false;
     bool     prevRendering_             = false;
     bool     prevForceGuardBlocked_     = false;
+    bool     prevOnFootGuardBlocked_    = false;
     bool     loggedAttemptCap_          = false;
     uint32_t exitAttemptsInShot_        = 0u;
     uint64_t lastExitAttemptMs_         = 0u;

@@ -314,7 +314,7 @@ void ViseGameApi::applyForce(EntityRef e,
                              bool ignoreUpVec,
                              bool isForceRel) {
     if (!caps_.applyForceToEntity || !e.valid()) return;
-    // 13 VM cells verified against handler 0x143C36D50 (R99 Suito):
+    // 13 VM cells verified against handler 0x143C36D50 (verified 1.0.2.1 trace):
     // entity(2), forceType(1), force(2), offset(2), bone(1), isDirRel(1), ignoreUp(1), isForceRel(1), p12(1), p13(1).
     vise::NativeCall call;
     pushEntity(call, e);
@@ -373,7 +373,7 @@ uint64_t ViseGameApi::entityModel(EntityRef e) {
 ModelBounds ViseGameApi::modelDimensions(uint64_t modelHash) {
     ModelBounds bounds{};
     if (!caps_.getModelDimensions || modelHash == 0u) return bounds;
-    // Zero buffers first: missing model leaves buffers untouched (0x1420A1740, R99 Suito).
+    // Zero buffers first: missing model leaves buffers untouched (0x1420A1740, verified 1.0.2.1 trace).
     alignas(16) AlignedVec4 minOut{};
     alignas(16) AlignedVec4 maxOut{};
     vise::NativeCall call;

@@ -1,8 +1,8 @@
 param([string]$Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$version = '0.2.0'
-$sdkHost = 'C:\MyGirls\Burgundy\Rin\VISE-SDK-0.3.2\extracted\VISE-Offline-Luau-0.1.0-windows-x64\bin\vise-sdk-host.exe'
+$version = '0.2.1'
+$sdkHost = $env:VISE_SDK_HOST
 
 Push-Location $root
 try {
@@ -34,8 +34,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Preview rendering failed' }
 
     $asiBuild = Join-Path $root "build\$Configuration\KuroMDRenu.asi"
-    & $sdkHost $asiBuild
-    if ($LASTEXITCODE -ne 0) { throw 'VISE SDK-host smoke test failed' }
+    if ($sdkHost) {
+        if (-not (Test-Path -LiteralPath $sdkHost)) { throw "VISE_SDK_HOST not found: $sdkHost" }
+        & $sdkHost $asiBuild
+        if ($LASTEXITCODE -ne 0) { throw 'VISE SDK-host smoke test failed' }
+        $sdkHostStatus = 'init, script ticks, clean shutdown PASS'
+    }
+    else {
+        $sdkHostStatus = 'SKIPPED (set VISE_SDK_HOST to enable)'
+        Write-Output "VISE SDK host: $sdkHostStatus"
+    }
 
     # PE export/import verification (must export vise_plugin_entry & vise_plugin_shutdown; zero ViceHook import)
     $peCheck = python -c @"
@@ -93,12 +101,13 @@ print(f'PE PASS exports={exports} imports={imports}')
 
     $stage = Join-Path $root "dist\KuroMDRenu-v$version"
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-    New-Item -ItemType Directory -Force -Path (Join-Path $stage 'assets') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $stage 'assets\emotes') | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $stage 'docs') | Out-Null
 
     Copy-Item $asiBuild $stage
     Copy-Item '.\KuroMDRenu.ini' $stage
     Copy-Item '.\assets\kuro-banner.png' (Join-Path $stage 'assets')
+    Copy-Item '.\assets\emotes\kuro-emote-*.png' (Join-Path $stage 'assets\emotes')
     Copy-Item '.\docs\USER-GUIDE.md','.\docs\DEVELOPING.md' (Join-Path $stage 'docs')
     Copy-Item '.\README.md','.\INSTALL.txt','.\THIRD-PARTY.txt','.\LICENSE-KEROSENE.txt','.\NOTICE.md','.\CHANGELOG.md','.\LICENSE','.\LICENSE-VISE.txt' $stage
 
@@ -111,24 +120,23 @@ print(f'PE PASS exports={exports} imports={imports}')
 # Kuro MDRenu v$version build report
 
 - Configuration: x64 $Configuration, MSVC /W4 /WX /utf-8, static CRT (/MT)
-- VISE: v0.3.2 C ABI 1.1; $peCheck
+- VISE: v0.3.2 / v0.4.0 C ABI 1.1; $peCheck
 - Unit & integration tests:
   - kuro_tests: $kuroOut
   - pc2_tests: $pc2Out
   - cf_tests: $cfOut
   - CTest: 3/3 PASS
 - Verifier: $verifyOut
-- Preview renderer: exit 0; all 5 page PNGs generated under assets\
-- VISE SDK host: init, script ticks, clean shutdown PASS
+- Preview renderer: exit 0; preview PNGs generated under assets\
+- VISE SDK host: $sdkHostStatus
 - ASI size: $($asi.Length) bytes
 - ASI SHA-256: $asiHash
 - Banner SHA-256: $bannerHash
 
-## Runtime-unverified items
-- Live FrameGen / DWM flicker elimination and top-left multi-monitor/DPI placement in-game.
-- Live one-shot 7B/8B atomic near-relay CameraFix detour execution, trigger/dilation behavior, defeat consumer, and camera restoration across mission/cutscene transitions.
-- Live PlayerControl natural get-up feel, vehicle spin offset frame, and reload handoff recovery under VISE.
-- Live Criminal Profile record availability across saves and Focus saturation at all story levels.
+## Runtime-unverified / WIP items
+- Experimental DevMode Register Current Car (`slotid_vehicle_0` / save persistence) is still under live testing before the next tagged release.
+- Live mission-flag gating during an active story mission transition and Criminal Profile sync/lock round-trip across save reloads.
+- Live FrameGen / DWM flicker elimination, Win98 overlay presentation, and multi-monitor/DPI placement in-game.
 "@
     Set-Content -LiteralPath (Join-Path $stage 'BUILD-REPORT.md') -Value $report -Encoding utf8
     Copy-Item (Join-Path $stage 'BUILD-REPORT.md') (Join-Path $root 'BUILD-REPORT.md')

@@ -59,7 +59,7 @@ void testMathAndAbi() {
     CHECK(nearf(diag.length(), 1.0f));
     CHECK(nearf(diag.x, 0.70710678f) && nearf(diag.y, 0.70710678f));
 
-    // Verify all 8 mapped raw bits in GET_ENTITY_PROOFS -> SET_ENTITY_PROOFS bijection (R99 Suito §4).
+    // Verify all 8 mapped raw bits in GET_ENTITY_PROOFS -> SET_ENTITY_PROOFS bijection (verified 1.0.2.1 trace).
     CHECK(getProofsToSetMask(1u << 0) == (1 << 7));  // raw 0
     CHECK(getProofsToSetMask(1u << 1) == (1 << 5));  // raw 1
     CHECK(getProofsToSetMask(1u << 2) == (1 << 4));  // raw 6

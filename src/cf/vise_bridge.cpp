@@ -71,6 +71,45 @@ bool readEntityRefGuarded(const EntityRef16* ptr, EntityRef16& out) noexcept {
     }
 }
 
+bool readCamContextFlagsGuarded(const void* ctx, uint8_t& flagsOut) noexcept {
+    flagsOut = 0u;
+    if (!ctx) return false;
+    __try {
+        const auto* base = static_cast<const volatile uint8_t*>(ctx);
+        flagsOut = base[kCamCtxOffFlags];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        flagsOut = 0u;
+        return false;
+    }
+}
+
+bool readCamContextHashGuarded(const void* ctx, uint32_t& hashOut) noexcept {
+    hashOut = 0u;
+    if (!ctx) return false;
+    __try {
+        const uintptr_t meta = *static_cast<const volatile uintptr_t*>(ctx);
+        if (meta == 0u) return false;
+        hashOut = *reinterpret_cast<const volatile uint32_t*>(meta);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        hashOut = 0u;
+        return false;
+    }
+}
+
+bool clearCamContextActiveBitGuarded(void* ctx) noexcept {
+    if (!ctx) return false;
+    __try {
+        auto* p = static_cast<volatile uint8_t*>(ctx) + kCamCtxOffFlags;
+        const uint8_t cur = *p;
+        *p = static_cast<uint8_t>(cur & static_cast<uint8_t>(~kCamCtxFlagActiveBit0));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 namespace {
 
 GuardState callCutscenePredGuarded(uintptr_t fnAddr) noexcept {
@@ -126,6 +165,52 @@ void ViseBridge::probeNatives() noexcept {
         resolveExact("ANIMSCENE::_IS_CUTSCENE_PLAYING", kNatIsCutscenePlaying);
     caps_.forceCinematicVehicleCam =
         resolveExact("CAMERA::_FORCE_CINEMATIC_VEHICLE_CAM", kNatForceCinematicVehicleCam);
+    caps_.isCinematicIdleCamRendering =
+        resolveExact("CAMERA::IS_CINEMATIC_IDLE_CAM_RENDERING", kNatIsCinematicIdleCamRendering);
+    caps_.isGameplayCamRendering =
+        resolveExact("CAMERA::IS_GAMEPLAY_CAM_RENDERING", kNatIsGameplayCamRendering);
+    caps_.isGameplayHintActive =
+        resolveExact("CAMERA::IS_GAMEPLAY_HINT_ACTIVE", kNatIsGameplayHintActive);
+    caps_.isVehicleCamRendering =
+        resolveExact("CAMERA::_IS_VEHICLE_CAM_RENDERING", kNatIsVehicleCamRendering);
+    caps_.getGameplayCamFov =
+        resolveExact("CAMERA::GET_GAMEPLAY_CAM_FOV", kNatGetGameplayCamFov);
+    caps_.getFinalRenderedCamFov =
+        resolveExact("CAMERA::GET_FINAL_RENDERED_CAM_FOV", kNatGetFinalRenderedCamFov);
+}
+
+ExtendedCameraQuery ViseBridge::queryExtendedCameraState() {
+    ExtendedCameraQuery q{};
+    if (!host_.has_natives()) return q;
+
+    auto queryBool = [&](bool cap, uint64_t hash, bool& hasOut, bool& valOut) {
+        if (!cap) return;
+        vise::NativeCall call;
+        if (host_.invoke_native(hash, call) == VISE_OK) {
+            hasOut = true;
+            valOut = (call.return_u64(0u) & 0xFFull) != 0u;
+        }
+    };
+    auto queryFloat = [&](bool cap, uint64_t hash, bool& hasOut, float& valOut) {
+        if (!cap) return;
+        vise::NativeCall call;
+        if (host_.invoke_native(hash, call) == VISE_OK) {
+            const float f = call.return_f32(0u);
+            if (std::isfinite(f)) {
+                hasOut = true;
+                valOut = f;
+            }
+        }
+    };
+
+    queryBool(caps_.isCinematicCamRendering,     kNatIsCinematicCamRendering,     q.hasCinRender, q.cinRender);
+    queryBool(caps_.isCinematicIdleCamRendering, kNatIsCinematicIdleCamRendering, q.hasCinIdle,   q.cinIdle);
+    queryBool(caps_.isGameplayCamRendering,      kNatIsGameplayCamRendering,      q.hasGameplay,  q.gameplay);
+    queryBool(caps_.isGameplayHintActive,        kNatIsGameplayHintActive,        q.hasHint,      q.hint);
+    queryBool(caps_.isVehicleCamRendering,       kNatIsVehicleCamRendering,       q.hasVehRender, q.vehRender);
+    queryFloat(caps_.getGameplayCamFov,          kNatGetGameplayCamFov,           q.hasGameplayFov, q.gameplayFov);
+    queryFloat(caps_.getFinalRenderedCamFov,     kNatGetFinalRenderedCamFov,      q.hasFinalFov,    q.finalFov);
+    return q;
 }
 
 bool ViseBridge::isVehicleDetourInstalled() const noexcept {

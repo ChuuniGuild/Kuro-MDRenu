@@ -4,11 +4,13 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <string>
 
 #include "../sdk/vise/vise.hpp"
+#include "camera_diag.h"
 #include "cf/config.h"
 #include "cf/detour.h"
 #include "cf/event_ring.h"
@@ -28,16 +30,96 @@
 #include "pc2/vehicle_priority.h"
 #include "pc2/vise_game_api.h"
 #include "target_image.h"
+#include "unlocks.h"
+#include "vehicle_diag.h"
+#include "vehicle_reg.h"
 
 #pragma intrinsic(_ReturnAddress)
 
 namespace {
 
 constexpr char kPluginName[]    = "Kuro MDRenu";
-constexpr char kPluginVersion[] = "0.2.0";
-constexpr char kPluginAuthor[]  = "Burgundy";
+constexpr char kPluginVersion[] = "0.2.1";
+constexpr char kPluginAuthor[]  = "Chuuni";
 
-using HeadshotRegFn = void(__fastcall*)(const cf::EntityRef16*, uint8_t, uint8_t);
+using HeadshotRegFn        = void(__fastcall*)(const cf::EntityRef16*, uint8_t, uint8_t);
+using UnlockIsUnlockedFn   = uint8_t(__fastcall*)(uint32_t unlockId);
+using ForceCinRenderFn     = void(__fastcall*)(uint8_t renderFlag, uint8_t extraFlag);
+using AudioSlowmoModeFn    = void(__fastcall*)(uint32_t modeHash);
+using PlayBehaviourByIdFn  = uint64_t(__fastcall*)(void* camMgr, uint32_t behaviourId, float blend, uint32_t mode, uint32_t arg5);
+using PushBehaviourStackFn = uint64_t(__fastcall*)(void* camMgr, const void* behaviourRes, float blend, uint32_t mode, uint32_t arg5);
+
+bool readU32Safe(uintptr_t addr, uint32_t& out) noexcept {
+    if (addr == 0u) return false;
+    __try {
+        out = *reinterpret_cast<const uint32_t*>(addr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Opt-in DevMode-only read-only observer state for rolling camera trace (OFF when DevMode=false; zero startup hooks).
+struct CameraTraceHookState {
+    std::atomic<bool>      devModeActive{false};
+    std::atomic<bool>      shuttingDown{false};
+    std::atomic<bool>      recording{false};
+    std::atomic<uint32_t>  inFlight{0u};
+    std::atomic<uintptr_t> imageBase{0u};
+    std::atomic<void*>     origForceCinRender{nullptr};
+    std::atomic<void*>     origAudioSlowmoAct{nullptr};
+    std::atomic<void*>     origAudioSlowmoDeact{nullptr};
+    std::atomic<void*>     origPlayBehaviourById{nullptr};
+    std::atomic<void*>     origPushBehaviourStack{nullptr};
+};
+
+CameraTraceHookState          g_camTraceState{};
+kuro::CameraCallRing<512u>    g_camCallRing{};
+kuro::CameraCallLog<128u>     g_recentCamCalls{};
+
+struct CamTraceInFlightGuard {
+    CamTraceInFlightGuard() noexcept {
+        g_camTraceState.inFlight.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    ~CamTraceInFlightGuard() noexcept {
+        g_camTraceState.inFlight.fetch_sub(1u, std::memory_order_acq_rel);
+    }
+};
+
+// Opt-in read-only observer state for UNLOCK_IS_UNLOCKED (0x01500390).
+// OFF by default (zero detour installed until user clicks "Record Unlock Polls").
+struct UnlockPollHookState {
+    std::atomic<bool>     shuttingDown{false};
+    std::atomic<bool>     recording{false};
+    std::atomic<uint32_t> inFlight{0u};
+    std::atomic<void*>    origUnlockIsUnlocked{nullptr};
+};
+
+UnlockPollHookState           g_pollHookState{};
+kuro::UnlockPollTable<1024u>  g_pollTable{};
+
+struct PollInFlightGuard {
+    PollInFlightGuard() noexcept {
+        g_pollHookState.inFlight.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    ~PollInFlightGuard() noexcept {
+        g_pollHookState.inFlight.fetch_sub(1u, std::memory_order_acq_rel);
+    }
+};
+
+// Strictly read-only transparent pass-through observer on 0x141500390: uint8_t __fastcall(uint32_t id).
+uint8_t __fastcall detourUnlockIsUnlocked(uint32_t unlockId) noexcept {
+    PollInFlightGuard guard{};
+    void* rawOrig = g_pollHookState.origUnlockIsUnlocked.load(std::memory_order_acquire);
+    if (!rawOrig) return 0u;
+    const auto orig = reinterpret_cast<UnlockIsUnlockedFn>(rawOrig);
+    const uint8_t result = orig(unlockId);
+    if (!g_pollHookState.shuttingDown.load(std::memory_order_acquire) &&
+        g_pollHookState.recording.load(std::memory_order_acquire)) {
+        g_pollTable.record(unlockId, result != 0u);
+    }
+    return result;
+}
 
 // Shared lock-free atomic state read inside CameraFix detours (no natives, no locks, no I/O).
 struct CameraHookState {
@@ -45,11 +127,13 @@ struct CameraHookState {
     std::atomic<uint32_t>  inFlight{0u};
     std::atomic<uintptr_t> imageBase{0u};
     std::atomic<void*>     origVehicleSetter{nullptr};
+    std::atomic<void*>     origContextUpdate{nullptr};
     std::atomic<void*>     origHeadshotRegister{nullptr};
 
     std::atomic<bool>    enabled{false};
     std::atomic<uint8_t> scope{static_cast<uint8_t>(cf::Scope::FreeRoam)};
     std::atomic<bool>    suppressVehicleCam{true};
+    std::atomic<bool>    suppressCombatCam{true};
     std::atomic<bool>    diagnostics{true};
     std::atomic<bool>    observeHeadshot{true};
     // Fail closed until the first successful script-tick cutscene query.
@@ -63,6 +147,7 @@ void syncCameraHookPolicy(const cf::Config& cfg, bool storyLock) noexcept {
     g_cfHookState.enabled.store(cfg.enabled, std::memory_order_release);
     g_cfHookState.scope.store(static_cast<uint8_t>(kuro::effectiveCameraScope(storyLock)), std::memory_order_release);
     g_cfHookState.suppressVehicleCam.store(cfg.suppressVehicleCam, std::memory_order_release);
+    g_cfHookState.suppressCombatCam.store(cfg.suppressCombatCam, std::memory_order_release);
     g_cfHookState.diagnostics.store(cfg.diagnostics, std::memory_order_release);
     g_cfHookState.observeHeadshot.store(cfg.observeHeadshotRegister, std::memory_order_release);
 }
@@ -119,6 +204,131 @@ void __fastcall detourVehicleCamSetter(uint8_t incomingByte) noexcept {
         ev.timestampMs   = GetTickCount64();
         (void)g_cfEventRing.tryPush(ev);
     }
+
+    if (g_camTraceState.devModeActive.load(std::memory_order_acquire)) {
+        kuro::CameraCallRecord rec{};
+        rec.kind          = kuro::CameraCallKind::VehicleSetter;
+        rec.arg0          = incoming ? 1u : 0u;
+        rec.forwarded     = res.forwardBool ? 1u : 0u;
+        rec.missionState  = mission;
+        rec.cutsceneState = cutscene;
+        rec.flagsValid    = beforeFlags.valid ? 1u : 0u;
+        rec.byte3F6       = beforeFlags.byte3F6;
+        rec.byte3F7       = beforeFlags.byte3F7;
+        rec.byte3F9       = beforeFlags.byte3F9;
+        rec.returnAddress = reinterpret_cast<uint64_t>(_ReturnAddress());
+        rec.timestampMs   = GetTickCount64();
+        g_recentCamCalls.record(rec);
+        if (g_camTraceState.recording.load(std::memory_order_acquire)) {
+            g_camCallRing.record(rec);
+        }
+    }
+}
+
+// Primary CameraFix v0.2 detour on SM3 ContextUpdate (0x145069930):
+//   void __fastcall(void* ctx, uint32_t forceFlag, uint8_t allowStop)
+// Calls original first so child walk, timers, and falling-edge stop (provider->vtbl+8) run
+// naturally. When CameraFix is active, not Story-Lock-blocked, no script force bits are set,
+// and [[ctx]] matches an enabled target hash (0x8EDAEADB vehicle or 0xBAEE1CD8 combat) on a
+// rising/suppressed tick (preBit0 == 0 && postBit0 == 1), clears [ctx+0x34] bit 0 so SM3
+// never selects ctx into [camMgr+0x298] and SM4 never starts CamActivate or slot-0 slow-mo.
+void __fastcall detourCamContextUpdate(void* ctx, uint32_t forceFlag, uint8_t allowStop) noexcept {
+    CameraInFlightGuard guard{};
+    void* rawOrig = g_cfHookState.origContextUpdate.load(std::memory_order_acquire);
+    if (!rawOrig) return;
+    auto orig = reinterpret_cast<cf::CamContextUpdateFn>(rawOrig);
+
+    if (g_cfHookState.shuttingDown.load(std::memory_order_acquire)) {
+        orig(ctx, forceFlag, allowStop);
+        return;
+    }
+
+    uint8_t preFlags = 0u;
+    const bool preOk = cf::readCamContextFlagsGuarded(ctx, preFlags);
+    orig(ctx, forceFlag, allowStop);
+
+    if (g_cfHookState.shuttingDown.load(std::memory_order_acquire) ||
+        !g_cfHookState.enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    uint8_t postFlags = 0u;
+    if (!preOk || !cf::readCamContextFlagsGuarded(ctx, postFlags) ||
+        (postFlags & cf::kCamCtxFlagActiveBit0) == 0u) {
+        return;
+    }
+
+    uint32_t behavHash = 0u;
+    const bool hashOk  = cf::readCamContextHashGuarded(ctx, behavHash);
+    if (!hashOk || (behavHash != cf::kCamBehavHashVehicle && behavHash != cf::kCamBehavHashCombat)) {
+        return;
+    }
+
+    const uintptr_t base = g_cfHookState.imageBase.load(std::memory_order_acquire);
+    cf::Config snap{};
+    snap.enabled            = true;
+    snap.scope              = static_cast<cf::Scope>(g_cfHookState.scope.load(std::memory_order_acquire));
+    snap.suppressVehicleCam = g_cfHookState.suppressVehicleCam.load(std::memory_order_acquire);
+    snap.suppressCombatCam  = g_cfHookState.suppressCombatCam.load(std::memory_order_acquire);
+    snap.diagnostics        = g_cfHookState.diagnostics.load(std::memory_order_acquire);
+
+    const cf::GuardState mission       = cf::readMissionStateGuarded(base);
+    const cf::GuardState cutscene      = cf::sanitizeGuardState(
+        g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
+    const cf::CamForceFlags camFlags   = cf::readCamForceFlagsGuarded(base);
+
+    const cf::ContextGateResult res = cf::evaluateContextGate(
+        snap, behavHash, hashOk, preFlags, postFlags, mission, cutscene, camFlags);
+
+    bool cleared = false;
+    if (res.clearBit0) {
+        cleared = cf::clearCamContextActiveBitGuarded(ctx);
+    }
+
+    const bool interesting = cleared ||
+                             res.action == cf::ContextGateAction::PassThroughForce ||
+                             res.action == cf::ContextGateAction::PassThroughInFlight ||
+                             res.action == cf::ContextGateAction::PassThroughDisabled;
+    if (!interesting) return;
+
+    const uint64_t retAddr = reinterpret_cast<uint64_t>(_ReturnAddress());
+    const uint64_t nowMs   = GetTickCount64();
+
+    if (snap.diagnostics) {
+        cf::HookEvent ev{};
+        ev.kind          = cf::HookEventKind::ContextGate;
+        ev.contextAction = res.action;
+        ev.behavHash     = behavHash;
+        ev.preFlags      = preFlags;
+        ev.postFlags     = postFlags;
+        ev.missionState  = mission;
+        ev.cutsceneState = cutscene;
+        ev.returnAddress = retAddr;
+        ev.timestampMs   = nowMs;
+        (void)g_cfEventRing.tryPush(ev);
+    }
+
+    if (g_camTraceState.devModeActive.load(std::memory_order_acquire)) {
+        kuro::CameraCallRecord rec{};
+        rec.kind          = kuro::CameraCallKind::CamContextUpdate;
+        rec.arg0          = preFlags;
+        rec.arg1          = postFlags;
+        rec.forwarded     = cleared ? 1u : 0u;
+        rec.argU32        = behavHash;
+        rec.argU32_2      = static_cast<uint32_t>(res.action);
+        rec.missionState  = mission;
+        rec.cutsceneState = cutscene;
+        rec.flagsValid    = camFlags.valid ? 1u : 0u;
+        rec.byte3F6       = camFlags.byte3F6;
+        rec.byte3F7       = camFlags.byte3F7;
+        rec.byte3F9       = camFlags.byte3F9;
+        rec.returnAddress = retAddr;
+        rec.timestampMs   = nowMs;
+        g_recentCamCalls.record(rec);
+        if (g_camTraceState.recording.load(std::memory_order_acquire)) {
+            g_camCallRing.record(rec);
+        }
+    }
 }
 
 // Optional transparent pass-through diagnostic observer on 0x143CDF8F0 (NEVER blocks).
@@ -130,28 +340,237 @@ void __fastcall detourHeadshotRegister(const cf::EntityRef16* pedRef,
     if (!rawOrig) return;
     auto orig = reinterpret_cast<HeadshotRegFn>(rawOrig);
 
-    if (!g_cfHookState.shuttingDown.load(std::memory_order_acquire) &&
-        g_cfHookState.diagnostics.load(std::memory_order_acquire) &&
-        g_cfHookState.observeHeadshot.load(std::memory_order_acquire)) {
+    const bool devOn   = g_camTraceState.devModeActive.load(std::memory_order_acquire);
+    const bool traceOn = devOn && g_camTraceState.recording.load(std::memory_order_acquire);
+    const bool diagOn  = g_cfHookState.diagnostics.load(std::memory_order_acquire) &&
+                         g_cfHookState.observeHeadshot.load(std::memory_order_acquire);
+    if (!g_cfHookState.shuttingDown.load(std::memory_order_acquire) && (diagOn || traceOn)) {
         const uintptr_t base = g_cfHookState.imageBase.load(std::memory_order_acquire);
         cf::EntityRef16 ped{};
         (void)cf::readEntityRefGuarded(pedRef, ped);
-
-        cf::HookEvent ev{};
-        ev.kind          = cf::HookEventKind::HeadshotRegister;
-        ev.entityLo      = ped.lo;
-        ev.entityHi      = ped.hi;
-        ev.arg2          = arg2;
-        ev.arg3          = arg3;
-        ev.missionState  = cf::readMissionStateGuarded(base);
-        ev.cutsceneState = cf::sanitizeGuardState(
+        const cf::GuardState mission  = cf::readMissionStateGuarded(base);
+        const cf::GuardState cutscene = cf::sanitizeGuardState(
             g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
-        ev.returnAddress = reinterpret_cast<uint64_t>(_ReturnAddress());
-        ev.timestampMs   = GetTickCount64();
-        (void)g_cfEventRing.tryPush(ev);
+        const uint64_t retAddr = reinterpret_cast<uint64_t>(_ReturnAddress());
+        const uint64_t nowMs   = GetTickCount64();
+
+        if (diagOn) {
+            cf::HookEvent ev{};
+            ev.kind          = cf::HookEventKind::HeadshotRegister;
+            ev.entityLo      = ped.lo;
+            ev.entityHi      = ped.hi;
+            ev.arg2          = arg2;
+            ev.arg3          = arg3;
+            ev.missionState  = mission;
+            ev.cutsceneState = cutscene;
+            ev.returnAddress = retAddr;
+            ev.timestampMs   = nowMs;
+            (void)g_cfEventRing.tryPush(ev);
+        }
+
+        if (devOn) {
+            const cf::CamForceFlags beforeFlags = cf::readCamForceFlagsGuarded(base);
+            kuro::CameraCallRecord rec{};
+            rec.kind          = kuro::CameraCallKind::HeadshotRegister;
+            rec.arg0          = arg2;
+            rec.arg1          = arg3;
+            rec.entityLo      = ped.lo;
+            rec.entityHi      = ped.hi;
+            rec.missionState  = mission;
+            rec.cutsceneState = cutscene;
+            rec.flagsValid    = beforeFlags.valid ? 1u : 0u;
+            rec.byte3F6       = beforeFlags.byte3F6;
+            rec.byte3F7       = beforeFlags.byte3F7;
+            rec.byte3F9       = beforeFlags.byte3F9;
+            rec.returnAddress = retAddr;
+            rec.timestampMs   = nowMs;
+            g_recentCamCalls.record(rec);
+            if (traceOn) {
+                g_camCallRing.record(rec);
+            }
+        }
     }
 
     orig(pedRef, arg2, arg3);
+}
+
+// Opt-in DevMode read-only pass-through observer on _FORCE_CINEMATIC_CAM_RENDERING impl (0x03CE3370).
+void __fastcall detourForceCinRender(uint8_t renderFlag, uint8_t extraFlag) noexcept {
+    CamTraceInFlightGuard guard{};
+    void* rawOrig = g_camTraceState.origForceCinRender.load(std::memory_order_acquire);
+    if (!rawOrig) return;
+    const auto orig = reinterpret_cast<ForceCinRenderFn>(rawOrig);
+
+    if (!g_camTraceState.shuttingDown.load(std::memory_order_acquire) &&
+        g_camTraceState.recording.load(std::memory_order_acquire)) {
+        const uintptr_t base = g_camTraceState.imageBase.load(std::memory_order_acquire);
+        const cf::CamForceFlags beforeFlags = cf::readCamForceFlagsGuarded(base);
+        kuro::CameraCallRecord rec{};
+        rec.kind          = kuro::CameraCallKind::ForceCinRender;
+        rec.arg0          = renderFlag ? 1u : 0u;
+        rec.arg1          = extraFlag ? 1u : 0u;
+        rec.missionState  = cf::readMissionStateGuarded(base);
+        rec.cutsceneState = cf::sanitizeGuardState(
+            g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
+        rec.flagsValid    = beforeFlags.valid ? 1u : 0u;
+        rec.byte3F6       = beforeFlags.byte3F6;
+        rec.byte3F7       = beforeFlags.byte3F7;
+        rec.byte3F9       = beforeFlags.byte3F9;
+        rec.returnAddress = reinterpret_cast<uint64_t>(_ReturnAddress());
+        rec.timestampMs   = GetTickCount64();
+        g_camCallRing.record(rec);
+    }
+
+    orig(renderFlag, extraFlag);
+}
+
+// Opt-in DevMode read-only pass-through observer on ACTIVATE_AUDIO_SLOWMO_MODE impl (0x04C10C20).
+void __fastcall detourAudioSlowmoAct(uint32_t modeHash) noexcept {
+    CamTraceInFlightGuard guard{};
+    void* rawOrig = g_camTraceState.origAudioSlowmoAct.load(std::memory_order_acquire);
+    if (!rawOrig) return;
+    const auto orig = reinterpret_cast<AudioSlowmoModeFn>(rawOrig);
+
+    if (!g_camTraceState.shuttingDown.load(std::memory_order_acquire) &&
+        g_camTraceState.recording.load(std::memory_order_acquire)) {
+        const uintptr_t base = g_camTraceState.imageBase.load(std::memory_order_acquire);
+        const cf::CamForceFlags beforeFlags = cf::readCamForceFlagsGuarded(base);
+        kuro::CameraCallRecord rec{};
+        rec.kind          = kuro::CameraCallKind::AudioSlowmoAct;
+        rec.argU32        = modeHash;
+        rec.missionState  = cf::readMissionStateGuarded(base);
+        rec.cutsceneState = cf::sanitizeGuardState(
+            g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
+        rec.flagsValid    = beforeFlags.valid ? 1u : 0u;
+        rec.byte3F6       = beforeFlags.byte3F6;
+        rec.byte3F7       = beforeFlags.byte3F7;
+        rec.byte3F9       = beforeFlags.byte3F9;
+        rec.returnAddress = reinterpret_cast<uint64_t>(_ReturnAddress());
+        rec.timestampMs   = GetTickCount64();
+        g_camCallRing.record(rec);
+    }
+
+    orig(modeHash);
+}
+
+// Opt-in DevMode read-only pass-through observer on DEACTIVATE_AUDIO_SLOWMO_MODE impl (0x04C0C450).
+void __fastcall detourAudioSlowmoDeact(uint32_t modeHash) noexcept {
+    CamTraceInFlightGuard guard{};
+    void* rawOrig = g_camTraceState.origAudioSlowmoDeact.load(std::memory_order_acquire);
+    if (!rawOrig) return;
+    const auto orig = reinterpret_cast<AudioSlowmoModeFn>(rawOrig);
+
+    if (!g_camTraceState.shuttingDown.load(std::memory_order_acquire) &&
+        g_camTraceState.recording.load(std::memory_order_acquire)) {
+        const uintptr_t base = g_camTraceState.imageBase.load(std::memory_order_acquire);
+        const cf::CamForceFlags beforeFlags = cf::readCamForceFlagsGuarded(base);
+        kuro::CameraCallRecord rec{};
+        rec.kind          = kuro::CameraCallKind::AudioSlowmoDeact;
+        rec.argU32        = modeHash;
+        rec.missionState  = cf::readMissionStateGuarded(base);
+        rec.cutsceneState = cf::sanitizeGuardState(
+            g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
+        rec.flagsValid    = beforeFlags.valid ? 1u : 0u;
+        rec.byte3F6       = beforeFlags.byte3F6;
+        rec.byte3F7       = beforeFlags.byte3F7;
+        rec.byte3F9       = beforeFlags.byte3F9;
+        rec.returnAddress = reinterpret_cast<uint64_t>(_ReturnAddress());
+        rec.timestampMs   = GetTickCount64();
+        g_camCallRing.record(rec);
+    }
+
+    orig(modeHash);
+}
+
+// Opt-in DevMode read-only pass-through observer on PlayBehaviourById (0x04166C40).
+uint64_t __fastcall detourPlayBehaviourById(void* camMgr,
+                                            uint32_t behaviourId,
+                                            float blend,
+                                            uint32_t mode,
+                                            uint32_t arg5) noexcept {
+    CamTraceInFlightGuard guard{};
+    void* rawOrig = g_camTraceState.origPlayBehaviourById.load(std::memory_order_acquire);
+    if (!rawOrig) return 0u;
+    const auto orig = reinterpret_cast<PlayBehaviourByIdFn>(rawOrig);
+
+    if (!g_camTraceState.shuttingDown.load(std::memory_order_acquire) &&
+        g_camTraceState.recording.load(std::memory_order_acquire)) {
+        const uintptr_t base = g_camTraceState.imageBase.load(std::memory_order_acquire);
+        const cf::CamForceFlags beforeFlags = cf::readCamForceFlagsGuarded(base);
+        uint32_t depth = 0u;
+        if (camMgr) {
+            (void)readU32Safe(reinterpret_cast<uintptr_t>(camMgr) + mm::kCamMgrOffStackDepth, depth);
+        }
+        kuro::CameraCallRecord rec{};
+        rec.kind          = kuro::CameraCallKind::PlayBehaviourById;
+        rec.camMgrPtr     = reinterpret_cast<uint64_t>(camMgr);
+        rec.argU32        = behaviourId;
+        rec.argFloat      = blend;
+        rec.argU32_2      = mode;
+        rec.argU32_3      = arg5;
+        rec.stackDepth    = depth;
+        rec.missionState  = cf::readMissionStateGuarded(base);
+        rec.cutsceneState = cf::sanitizeGuardState(
+            g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
+        rec.flagsValid    = beforeFlags.valid ? 1u : 0u;
+        rec.byte3F6       = beforeFlags.byte3F6;
+        rec.byte3F7       = beforeFlags.byte3F7;
+        rec.byte3F9       = beforeFlags.byte3F9;
+        rec.returnAddress = reinterpret_cast<uint64_t>(_ReturnAddress());
+        rec.timestampMs   = GetTickCount64();
+        g_camCallRing.record(rec);
+        g_recentCamCalls.record(rec);
+    }
+
+    return orig(camMgr, behaviourId, blend, mode, arg5);
+}
+
+// Opt-in DevMode read-only pass-through observer on PushBehaviourStack (0x05761F60).
+uint64_t __fastcall detourPushBehaviourStack(void* camMgr,
+                                             const void* behaviourRes,
+                                             float blend,
+                                             uint32_t mode,
+                                             uint32_t arg5) noexcept {
+    CamTraceInFlightGuard guard{};
+    void* rawOrig = g_camTraceState.origPushBehaviourStack.load(std::memory_order_acquire);
+    if (!rawOrig) return 0u;
+    const auto orig = reinterpret_cast<PushBehaviourStackFn>(rawOrig);
+
+    if (!g_camTraceState.shuttingDown.load(std::memory_order_acquire) &&
+        g_camTraceState.recording.load(std::memory_order_acquire)) {
+        const uintptr_t base = g_camTraceState.imageBase.load(std::memory_order_acquire);
+        const cf::CamForceFlags beforeFlags = cf::readCamForceFlagsGuarded(base);
+        uint32_t behavId = 0u;
+        if (behaviourRes) {
+            (void)readU32Safe(reinterpret_cast<uintptr_t>(behaviourRes) + 0x08u, behavId);
+        }
+        uint32_t depth = 0u;
+        if (camMgr) {
+            (void)readU32Safe(reinterpret_cast<uintptr_t>(camMgr) + mm::kCamMgrOffStackDepth, depth);
+        }
+        kuro::CameraCallRecord rec{};
+        rec.kind          = kuro::CameraCallKind::PushBehaviourStack;
+        rec.camMgrPtr     = reinterpret_cast<uint64_t>(camMgr);
+        rec.behavResPtr   = reinterpret_cast<uint64_t>(behaviourRes);
+        rec.argU32        = behavId;
+        rec.argFloat      = blend;
+        rec.argU32_2      = mode;
+        rec.argU32_3      = arg5;
+        rec.stackDepth    = depth;
+        rec.missionState  = cf::readMissionStateGuarded(base);
+        rec.cutsceneState = cf::sanitizeGuardState(
+            g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
+        rec.flagsValid    = beforeFlags.valid ? 1u : 0u;
+        rec.byte3F6       = beforeFlags.byte3F6;
+        rec.byte3F7       = beforeFlags.byte3F7;
+        rec.byte3F9       = beforeFlags.byte3F9;
+        rec.returnAddress = reinterpret_cast<uint64_t>(_ReturnAddress());
+        rec.timestampMs   = GetTickCount64();
+        g_camCallRing.record(rec);
+        g_recentCamCalls.record(rec);
+    }
+
+    return orig(camMgr, behaviourRes, blend, mode, arg5);
 }
 
 HMODULE selfModule() noexcept {
@@ -179,7 +598,8 @@ std::wstring moduleDirectory(HMODULE module) {
     if (!length) return L".";
     std::wstring path(buffer, length);
     const auto slash = path.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? L"." : path.substr(0, slash);
+    std::wstring dir = slash == std::wstring::npos ? L"." : path.substr(0, slash);
+    return kuro::resolvePluginDirectory(std::move(dir));
 }
 
 bool queryFileWriteTime(const std::wstring& path, uint64_t& mtimeOut) noexcept {
@@ -242,7 +662,10 @@ struct Runtime final : kuro::IIntegratedSubmodules {
           pcApi(raw),
           pcHost(initialCfg.playerControl, initialCfg.playerControlEnabled),
           cfBridge(raw, projectCameraTarget(targetMatch), &g_cfHookState.origVehicleSetter, &g_cfHookState.cachedCutsceneState),
-          cfController(initialCfg.cameraFix) {}
+          cfController(initialCfg.cameraFix),
+          unlockBackend(targetMatch),
+          vehDiag(raw),
+          vehReg(raw) {}
 
     const vise_host_api_v1* rawHost = nullptr;
     vise::Host              host;
@@ -253,6 +676,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     mm::TargetImageMatch    target{};
     kuro::KuroConfig        cfg{};
     kuro::KuroConfig        lastDiskCfg{};
+    std::wstring            pluginDir{};
     std::wstring            iniPath{};
     uint64_t                lastIniMtime     = 0u;
     uint64_t                lastWatchCheckMs = 0u;
@@ -270,19 +694,58 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     kuro::PlayerControlHost        pcHost;
     pc2::VehiclePriorityPublisher  pcPriority{};
 
-    // Integrated CameraFix (gated by Story Lock; one-shot atomic near-relay detour)
+    // Integrated CameraFix (gated by Story Lock; one-shot atomic near-relay detours)
     cf::ViseBridge          cfBridge;
     cf::CameraFixController cfController;
     cf::X64Detour           vehicleDetour{};
+    cf::X64Detour           contextDetour{};
     cf::X64Detour           headshotDetour{};
     std::string             detourDetail        = "Not installed";
     std::string             detourFailureReason{};
 
+    bool cameraDetoursReady() const noexcept {
+        return contextDetour.installed() && vehicleDetour.installed();
+    }
+
+    // 1.0.2.1 g_unlock_mgr + CInventory backend (gated by Story Lock on writes)
+    kuro::GameUnlockBackend    unlockBackend;
+    kuro::VehicleDiagCapture   vehDiag;
+    kuro::VehicleRegController vehReg;
+    cf::X64Detour            unlockPollDetour{};
+    bool                    pollRecordingActive = false;
+    uint64_t                pollStartMs         = 0u;
+    uint64_t                pollStopAtMs        = 0u;
+
+    // DevMode-only rolling -10s..+10s read-only camera call + state observer (zero hooks when DevMode=false)
+    cf::X64Detour                           forceCinRenderDetour{};
+    cf::X64Detour                           audioSlowmoActDetour{};
+    cf::X64Detour                           audioSlowmoDeactDetour{};
+    cf::X64Detour                           playBehaviourDetour{};
+    cf::X64Detour                           pushBehaviourDetour{};
+    bool                                    camDiagObserversArmed = false;
+    kuro::CameraRollingCapture              camRolling{};
+    kuro::CameraTraceHookStatus             camTraceHooks{};
+
+    // Async follow-up state for 2-phase Bank Account seeding (per-item tx tracking)
+    bool                    bankSeedPending     = false;
+    kuro::BankSeedTracker   bankSeedTracker{};
+    uint64_t                bankSeedDeadlineMs  = 0u;
+    uint64_t                bankSeedNextPollMs  = 0u;
+
     bool     probedLiveNatives     = false;
     bool     loggedOfflineStandby  = false;
     bool     cameraDetourAttempted = false;
-    uint64_t lastRefresh           = 0u;
-    uint64_t feedbackUntil         = 0u;
+    uint64_t    lastRefresh           = 0u;
+    uint64_t    menuOpenedAtMs        = 0u;
+    uint32_t    hitCounter            = 480u;
+    uint64_t    feedbackUntil         = 0u;
+    std::string toastText{};
+    uint64_t    toastUntil            = 0u;
+
+    void showToast(std::string text, uint64_t nowMs, uint64_t durationMs = 1800u) {
+        toastText  = std::move(text);
+        toastUntil = nowMs + durationMs;
+    }
 
     void applyCameraPolicyToControllerAndHooks(bool storyLock) {
         cf::Config next = cfController.config();
@@ -352,6 +815,24 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         return true;
     }
 
+    bool togglePlayerControlActivateMode(std::string& feedbackOut) override {
+        if (!coexistence.playerControlEligible()) {
+            feedbackOut = "PlayerControl disabled due to standalone conflict";
+            return false;
+        }
+        pc2::Config next = pcHost.config();
+        next.activateMode = (next.activateMode == pc2::ActivateMode::Hold)
+            ? pc2::ActivateMode::Toggle
+            : pc2::ActivateMode::Hold;
+        pcHost.setConfig(next);
+        cfg.playerControl.activateMode = next.activateMode;
+        syncVehiclePriority(GetTickCount64());
+        feedbackOut = (next.activateMode == pc2::ActivateMode::Toggle)
+            ? "PlayerControl activate mode: Toggle (press Mouse3 to latch ON/OFF)"
+            : "PlayerControl activate mode: Hold (default; hold Mouse3)";
+        return true;
+    }
+
     bool togglePlayerControlReleaseMode(std::string& feedbackOut) override {
         if (!coexistence.playerControlEligible()) {
             feedbackOut = "PlayerControl disabled due to standalone conflict";
@@ -370,11 +851,11 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     kuro::CameraFixView queryCameraFixView(bool storyLock, bool storyBlocked) override {
-        return kuro::buildCameraFixView(
+        kuro::CameraFixView v = kuro::buildCameraFixView(
             coexistence.cameraFixEligible(),
             coexistence.cameraFixStandaloneConflict(),
             target.cameraDetourMatched,
-            vehicleDetour.installed(),
+            cameraDetoursReady(),
             cfBridge.hasCinematicNatives(),
             cfController.config(),
             storyLock,
@@ -382,23 +863,340 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             coexistence.cameraFixReason(),
             detourDetail,
             detourFailureReason);
+        v.cameraDiagReady      = target.cameraDiagMatched;
+        v.cameraTraceRecording = camRolling.capturing();
+        v.cameraAutoGrab       = cfg.cameraAutoGrab;
+        v.cameraRollingArmed   = cfg.devMode && camDiagObserversArmed;
+        v.cameraDumpKeyLabel   = (cfg.cameraDumpKey > 0) ? hotkeyLabel(cfg.cameraDumpKey) : "";
+        if (camRolling.capturing()) {
+            v.cameraTraceRemainingSec = camRolling.remainingSec(GetTickCount64());
+        }
+        return v;
+    }
+
+    bool queryDevMode() const noexcept override {
+        return cfg.devMode;
+    }
+
+    kuro::CameraDiagSnapshot captureCameraDiagSnapshot(uint64_t nowMs) {
+        kuro::CameraDiagSnapshot snap{};
+        snap.timestampMs             = nowMs;
+        snap.devMode                 = cfg.devMode;
+        snap.storyLock               = service ? service->storyLock() : true;
+        snap.storyBlocked            = service ? service->isStoryBlocked() : true;
+        snap.cameraFixEligible       = coexistence.cameraFixEligible();
+        snap.cameraAnchorsMatched    = target.cameraDetourMatched;
+        snap.cameraDiagMatched       = target.cameraDiagMatched;
+        snap.vehicleDetourInstalled  = vehicleDetour.installed();
+        snap.contextDetourInstalled  = contextDetour.installed();
+        snap.headshotDetourInstalled = headshotDetour.installed();
+        snap.detourDetail            = detourDetail;
+        snap.detourFailureReason     = detourFailureReason;
+
+        snap.cfConfig             = cfController.config();
+        snap.cfStats              = cfController.stats();
+        snap.exitAttemptsInShot   = cfController.exitAttemptsInShot();
+        snap.wasRendering         = cfController.wasRendering();
+        snap.wasVehSuppressActive = cfController.wasVehicleSuppressActive();
+
+        snap.nativeCaps    = cfBridge.nativeCaps();
+        snap.queries       = cfBridge.queryExtendedCameraState();
+        snap.cutsceneState = cfBridge.queryCutsceneState();
+        snap.mem           = kuro::captureCameraMemoryDiag(target.coreMatched ? target.imageBase : 0u);
+        return snap;
+    }
+
+    bool dumpCameraSnapshot(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use camera diagnostics";
+            return false;
+        }
+        const uint64_t nowMs = GetTickCount64();
+        const kuro::CameraDiagSnapshot snap = captureCameraDiagSnapshot(nowMs);
+        uint32_t ignoredDropped = 0u;
+        const std::vector<kuro::CameraCallRecord> recent = g_recentCamCalls.snapshot(ignoredDropped);
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t fname[96]{};
+        std::swprintf(fname, std::size(fname),
+                      L"KuroCameraState_%04u%02u%02u_%02u%02u%02u.txt",
+                      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        const std::wstring outPath = pluginDir + L"\\" + fname;
+        std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            feedbackOut = "Camera state dump failed (could not open file next to INI)";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [CamDiag]: " + feedbackOut);
+            return false;
+        }
+        const std::string body = kuro::formatCameraStateReport(snap, recent);
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        out.close();
+
+        char narrowName[96]{};
+        std::snprintf(narrowName, sizeof(narrowName),
+                      "KuroCameraState_%04u%02u%02u_%02u%02u%02u.txt",
+                      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        feedbackOut = std::string("Saved camera state (") + narrowName + ")";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [CamDiag]: " + feedbackOut);
+        showToast("Camera state dumped", nowMs, 2000u);
+        return true;
+    }
+
+    bool hasAnyCamDiagTrampoline() const noexcept {
+        return forceCinRenderDetour.installed() || forceCinRenderDetour.hasAllocatedTrampoline() ||
+               audioSlowmoActDetour.installed() || audioSlowmoActDetour.hasAllocatedTrampoline() ||
+               audioSlowmoDeactDetour.installed() || audioSlowmoDeactDetour.hasAllocatedTrampoline() ||
+               playBehaviourDetour.installed() || playBehaviourDetour.hasAllocatedTrampoline() ||
+               pushBehaviourDetour.installed() || pushBehaviourDetour.hasAllocatedTrampoline();
+    }
+
+    void armDevCameraObservers() {
+        if (!cfg.devMode || camDiagObserversArmed) return;
+        g_camTraceState.devModeActive.store(true, std::memory_order_release);
+        if (hasAnyCamDiagTrampoline()) {
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [CamDiag]: previous observer trampoline retained; running poll-only rolling ring");
+            camDiagObserversArmed = true;
+            return;
+        }
+
+        g_camCallRing.clear();
+        camTraceHooks = {};
+        camTraceHooks.vehicleSetterObserved = vehicleDetour.installed();
+        camTraceHooks.headshotObserved      = headshotDetour.installed();
+
+        g_camTraceState.shuttingDown.store(false, std::memory_order_release);
+        g_camTraceState.origForceCinRender.store(nullptr, std::memory_order_release);
+        g_camTraceState.origAudioSlowmoAct.store(nullptr, std::memory_order_release);
+        g_camTraceState.origAudioSlowmoDeact.store(nullptr, std::memory_order_release);
+        g_camTraceState.origPlayBehaviourById.store(nullptr, std::memory_order_release);
+        g_camTraceState.origPushBehaviourStack.store(nullptr, std::memory_order_release);
+
+        if (target.cameraDiagMatched) {
+            camTraceHooks.playBehaviourByIdHooked = playBehaviourDetour.install(
+                reinterpret_cast<void*>(target.cameraDiagVa(mm::kRvaPlayBehaviourById)),
+                reinterpret_cast<void*>(&detourPlayBehaviourById),
+                mm::kBytesPlayBehaviourById,
+                mm::kPlayBehaviourByIdNearPatchLen,
+                mm::kPlayBehaviourByIdNearPatchLen,
+                &g_camTraceState.origPlayBehaviourById,
+                &camTraceHooks.playBehaviourByIdErr,
+                /*forceAbsFallback=*/false,
+                /*nearRelayOnly=*/true);
+
+            camTraceHooks.pushBehaviourStackHooked = pushBehaviourDetour.install(
+                reinterpret_cast<void*>(target.cameraDiagVa(mm::kRvaPushBehaviourStack)),
+                reinterpret_cast<void*>(&detourPushBehaviourStack),
+                mm::kBytesPushBehaviourStack,
+                mm::kPushBehaviourNearPatchLen,
+                mm::kPushBehaviourNearPatchLen,
+                &g_camTraceState.origPushBehaviourStack,
+                &camTraceHooks.pushBehaviourStackErr,
+                /*forceAbsFallback=*/false,
+                /*nearRelayOnly=*/true);
+
+            camTraceHooks.forceCinRenderHooked = forceCinRenderDetour.install(
+                reinterpret_cast<void*>(target.cameraDiagVa(mm::kRvaForceCinRenderImpl)),
+                reinterpret_cast<void*>(&detourForceCinRender),
+                mm::kBytesForceCinRenderImpl,
+                mm::kForceCinRenderNearPatchLen,
+                mm::kForceCinRenderNearPatchLen,
+                &g_camTraceState.origForceCinRender,
+                &camTraceHooks.forceCinRenderErr,
+                /*forceAbsFallback=*/false,
+                /*nearRelayOnly=*/true);
+
+            camTraceHooks.audioSlowmoActHooked = audioSlowmoActDetour.install(
+                reinterpret_cast<void*>(target.cameraDiagVa(mm::kRvaAudioSlowmoActImpl)),
+                reinterpret_cast<void*>(&detourAudioSlowmoAct),
+                mm::kBytesAudioSlowmoActImpl,
+                mm::kAudioSlowmoNearPatchLen,
+                mm::kAudioSlowmoNearPatchLen,
+                &g_camTraceState.origAudioSlowmoAct,
+                &camTraceHooks.audioSlowmoActErr,
+                /*forceAbsFallback=*/false,
+                /*nearRelayOnly=*/true);
+
+            camTraceHooks.audioSlowmoDeactHooked = audioSlowmoDeactDetour.install(
+                reinterpret_cast<void*>(target.cameraDiagVa(mm::kRvaAudioSlowmoDeactImpl)),
+                reinterpret_cast<void*>(&detourAudioSlowmoDeact),
+                mm::kBytesAudioSlowmoDeactImpl,
+                mm::kAudioSlowmoNearPatchLen,
+                mm::kAudioSlowmoNearPatchLen,
+                &g_camTraceState.origAudioSlowmoDeact,
+                &camTraceHooks.audioSlowmoDeactErr,
+                /*forceAbsFallback=*/false,
+                /*nearRelayOnly=*/true);
+        }
+
+        camDiagObserversArmed = true;
+        g_camTraceState.recording.store(true, std::memory_order_release);
+
+        char armBuf[256];
+        std::snprintf(
+            armBuf, sizeof(armBuf),
+            "Kuro MDRenu [CamDiag]: rolling -10s..+10s observer armed (autoGrab=%s, playBehav=%d, pushBehav=%d, forceCin=%d, audioAct=%d, audioDeact=%d)",
+            cfg.cameraAutoGrab ? "ON" : "OFF",
+            camTraceHooks.playBehaviourByIdHooked ? 1 : 0,
+            camTraceHooks.pushBehaviourStackHooked ? 1 : 0,
+            camTraceHooks.forceCinRenderHooked ? 1 : 0,
+            camTraceHooks.audioSlowmoActHooked ? 1 : 0,
+            camTraceHooks.audioSlowmoDeactHooked ? 1 : 0);
+        host.log(VISE_LOG_INFO, armBuf);
+    }
+
+    void disarmDevCameraObservers() {
+        g_camTraceState.recording.store(false, std::memory_order_release);
+        g_camTraceState.shuttingDown.store(true, std::memory_order_release);
+        g_camTraceState.devModeActive.store(cfg.devMode, std::memory_order_release);
+        camDiagObserversArmed = false;
+        camRolling.reset();
+
+        const bool anyActive = hasAnyCamDiagTrampoline();
+        bool allRestored = true;
+        if (playBehaviourDetour.installed())    allRestored = playBehaviourDetour.restoreTargetBytes() && allRestored;
+        if (pushBehaviourDetour.installed())    allRestored = pushBehaviourDetour.restoreTargetBytes() && allRestored;
+        if (forceCinRenderDetour.installed())   allRestored = forceCinRenderDetour.restoreTargetBytes() && allRestored;
+        if (audioSlowmoActDetour.installed())   allRestored = audioSlowmoActDetour.restoreTargetBytes() && allRestored;
+        if (audioSlowmoDeactDetour.installed()) allRestored = audioSlowmoDeactDetour.restoreTargetBytes() && allRestored;
+
+        bool drained = true;
+        if (anyActive || g_camTraceState.inFlight.load(std::memory_order_acquire) != 0u) {
+            drained = cf::drainInFlight(g_camTraceState.inFlight, 250u, 2u) &&
+                      (g_camTraceState.inFlight.load(std::memory_order_acquire) == 0u);
+        }
+
+        bool allFreed = true;
+        if (allRestored && drained) {
+            if (playBehaviourDetour.hasAllocatedTrampoline()) {
+                allFreed = playBehaviourDetour.releaseTrampoline(&g_camTraceState.origPlayBehaviourById, &g_camTraceState.inFlight) && allFreed;
+            }
+            if (pushBehaviourDetour.hasAllocatedTrampoline()) {
+                allFreed = pushBehaviourDetour.releaseTrampoline(&g_camTraceState.origPushBehaviourStack, &g_camTraceState.inFlight) && allFreed;
+            }
+            if (forceCinRenderDetour.hasAllocatedTrampoline()) {
+                allFreed = forceCinRenderDetour.releaseTrampoline(&g_camTraceState.origForceCinRender, &g_camTraceState.inFlight) && allFreed;
+            }
+            if (audioSlowmoActDetour.hasAllocatedTrampoline()) {
+                allFreed = audioSlowmoActDetour.releaseTrampoline(&g_camTraceState.origAudioSlowmoAct, &g_camTraceState.inFlight) && allFreed;
+            }
+            if (audioSlowmoDeactDetour.hasAllocatedTrampoline()) {
+                allFreed = audioSlowmoDeactDetour.releaseTrampoline(&g_camTraceState.origAudioSlowmoDeact, &g_camTraceState.inFlight) && allFreed;
+            }
+        } else {
+            allFreed = false;
+        }
+
+        if (anyActive && (!allRestored || !drained || !allFreed)) {
+            playBehaviourDetour.retainTrampolineForSafety();
+            pushBehaviourDetour.retainTrampolineForSafety();
+            forceCinRenderDetour.retainTrampolineForSafety();
+            audioSlowmoActDetour.retainTrampolineForSafety();
+            audioSlowmoDeactDetour.retainTrampolineForSafety();
+            (void)pinSelfModule();
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [CamDiag]: observer teardown drain incomplete; retained trampolines safely");
+        } else {
+            g_camTraceState.shuttingDown.store(false, std::memory_order_release);
+        }
+        camTraceHooks = {};
+    }
+
+    bool writeRollingCameraReport(const kuro::CameraRollingReportBundle& bundle, std::string& feedbackOut) {
+        camTraceHooks.vehicleSetterObserved = vehicleDetour.installed();
+        camTraceHooks.headshotObserved      = headshotDetour.installed();
+
+        uint64_t totalRingCalls = 0u;
+        const std::vector<kuro::CameraCallRecord> calls =
+            g_camCallRing.snapshotWindow(bundle.windowStartMs, bundle.windowEndMs, totalRingCalls);
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        const wchar_t* prefixW = bundle.isAuto ? L"KuroCameraAuto" : L"KuroCameraTrace";
+        const char*    prefixA = bundle.isAuto ? "KuroCameraAuto" : "KuroCameraTrace";
+        wchar_t fname[96]{};
+        std::swprintf(fname, std::size(fname),
+                      L"%ls_%04u%02u%02u_%02u%02u%02u.txt",
+                      prefixW, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        const std::wstring outPath = pluginDir + L"\\" + fname;
+        std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            feedbackOut = std::string("Camera trace finished, but failed to write ") + prefixA + "_*.txt";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [CamDiag]: " + feedbackOut);
+            return false;
+        }
+
+        const std::string body = kuro::formatCameraRollingReport(bundle, calls, totalRingCalls, camTraceHooks);
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        out.close();
+
+        char narrowName[96]{};
+        std::snprintf(narrowName, sizeof(narrowName),
+                      "%s_%04u%02u%02u_%02u%02u%02u.txt",
+                      prefixA, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        feedbackOut = std::string("Saved ") + (bundle.isAuto ? "auto " : "") + "camera trace (" + narrowName + ")";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [CamDiag]: " + feedbackOut + " [" + bundle.triggerReason + "]");
+        showToast(bundle.isAuto ? "Camera auto-trace saved" : "Camera trace saved", GetTickCount64(), 2200u);
+        return true;
+    }
+
+    bool toggleCameraAutoGrab(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use camera auto-grab";
+            return false;
+        }
+        cfg.cameraAutoGrab = !cfg.cameraAutoGrab;
+        if (cfg.cameraAutoGrab && probedLiveNatives) {
+            armDevCameraObservers();
+        }
+        feedbackOut = cfg.cameraAutoGrab
+            ? "Camera Auto-Grab ON (-10s..+10s armed; auto-writes KuroCameraAuto_*.txt on trigger)"
+            : "Camera Auto-Grab OFF (manual O key / menu capture still keeps -10s pre-roll)";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [CamDiag]: " + feedbackOut);
+        return true;
+    }
+
+    bool toggleCameraTraceRecord(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to record camera traces";
+            return false;
+        }
+        const uint64_t nowMs = GetTickCount64();
+        if (camRolling.capturing()) {
+            kuro::CameraRollingReportBundle bundle{};
+            const kuro::CameraDiagSnapshot endSnap = captureCameraDiagSnapshot(nowMs);
+            if (camRolling.forceFinishNow(endSnap, bundle)) {
+                return writeRollingCameraReport(bundle, feedbackOut);
+            }
+            feedbackOut = "No active camera capture to finish";
+            return false;
+        }
+
+        if (probedLiveNatives) {
+            armDevCameraObservers();
+        }
+        const kuro::CameraDiagSnapshot snap = captureCameraDiagSnapshot(nowMs);
+        (void)camRolling.triggerManual(snap);
+        feedbackOut = "Capturing -10s..+10s camera trace (pre-roll frozen; collecting +10s post-roll)";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [CamDiag]: " + feedbackOut);
+        showToast("Camera trace (-10s..+10s)", nowMs, 2000u);
+        return true;
     }
 
     bool toggleCameraFix(std::string& feedbackOut) override {
         if (!coexistence.cameraFixEligible()) {
             feedbackOut = coexistence.cameraFixReason().empty()
-                ? "CameraFix disabled due to standalone conflict"
+                ? "No Forced Cam disabled due to standalone conflict"
                 : coexistence.cameraFixReason();
             return false;
         }
         if (!target.cameraDetourMatched) {
-            feedbackOut = "CameraFix unavailable: detour anchors did not match";
+            feedbackOut = "No Forced Cam unavailable: detour anchors did not match";
             return false;
         }
-        if (!vehicleDetour.installed()) {
+        if (!cameraDetoursReady()) {
             feedbackOut = !detourFailureReason.empty()
-                ? ("CameraFix unavailable: vehicle detour failed (" + detourFailureReason + ")")
-                : "CameraFix unavailable: atomic near-relay vehicle detour is not installed";
+                ? ("No Forced Cam unavailable: detour install failed (" + detourFailureReason + ")")
+                : "No Forced Cam unavailable: atomic near-relay No Forced Cam detours are not installed";
             return false;
         }
         cf::Config next = cfController.config();
@@ -410,22 +1208,35 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         cfg.cameraFix.enabled = next.enabled;
         feedbackOut = next.enabled
             ? (service->isStoryBlocked()
-                   ? "CameraFix enabled (currently Blocked by Story Lock)"
-                   : "CameraFix enabled (Active)")
-            : "CameraFix disabled (Inactive; detour in pass-through)";
+                   ? "No Forced Cam enabled (currently Blocked by Story Lock)"
+                   : "No Forced Cam enabled (Active)")
+            : "No Forced Cam disabled (Inactive; detour in pass-through)";
         return true;
     }
 
     bool toggleCameraFixSuppressVehicle(std::string& feedbackOut) override {
-        cf::Config next        = cfController.config();
+        cf::Config next         = cfController.config();
         next.suppressVehicleCam = !next.suppressVehicleCam;
-        next.scope             = kuro::effectiveCameraScope(service->storyLock());
+        next.scope              = kuro::effectiveCameraScope(service->storyLock());
         cfController.setConfig(next, &cfBridge);
         syncCameraHookPolicy(next, service->storyLock());
         cfg.cameraFix.suppressVehicleCam = next.suppressVehicleCam;
         feedbackOut = next.suppressVehicleCam
-            ? "CameraFix vehicle cinematic suppression ON"
-            : "CameraFix vehicle cinematic suppression OFF";
+            ? "No Forced Cam vehicle slow-mo block ON"
+            : "No Forced Cam vehicle slow-mo block OFF";
+        return true;
+    }
+
+    bool toggleCameraFixSuppressCombat(std::string& feedbackOut) override {
+        cf::Config next        = cfController.config();
+        next.suppressCombatCam = !next.suppressCombatCam;
+        next.scope             = kuro::effectiveCameraScope(service->storyLock());
+        cfController.setConfig(next, &cfBridge);
+        syncCameraHookPolicy(next, service->storyLock());
+        cfg.cameraFix.suppressCombatCam = next.suppressCombatCam;
+        feedbackOut = next.suppressCombatCam
+            ? "No Forced Cam combat killcam block ON"
+            : "No Forced Cam combat killcam block OFF";
         return true;
     }
 
@@ -437,8 +1248,8 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         syncCameraHookPolicy(next, service->storyLock());
         cfg.cameraFix.exitActiveCinematics = next.exitActiveCinematics;
         feedbackOut = next.exitActiveCinematics
-            ? "CameraFix director exit backstop ON"
-            : "CameraFix director exit backstop OFF";
+            ? "No Forced Cam director exit backstop ON"
+            : "No Forced Cam director exit backstop OFF";
         return true;
     }
 
@@ -450,8 +1261,8 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         syncCameraHookPolicy(next, service->storyLock());
         cfg.cameraFix.diagnostics = next.diagnostics;
         feedbackOut = next.diagnostics
-            ? "CameraFix diagnostics ON"
-            : "CameraFix diagnostics OFF";
+            ? "No Forced Cam diagnostics ON"
+            : "No Forced Cam diagnostics OFF";
         return true;
     }
 
@@ -473,6 +1284,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         kuro::KuroConfig live = cfg;
         live.playerControlEnabled = pcHost.enabled();
         live.playerControl.vehicleEnabled = pcHost.config().vehicleEnabled;
+        live.playerControl.activateMode = pcHost.config().activateMode;
         live.playerControl.releaseMode = pcHost.config().releaseMode;
         live.cameraFix = cfController.config();
         cfg = kuro::mergeUnifiedConfigReload(lastDiskCfg, reloaded, live);
@@ -489,13 +1301,13 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         cfg.playerControlEnabled = nextPcEnabled;
         syncVehiclePriority(GetTickCount64());
 
-        // CameraFix update (policy only — NEVER touches detours on reload, and NEVER enables without installed vehicle detour!)
+        // CameraFix update (policy only — NEVER touches detours on reload, and NEVER enables without installed detours!)
         cf::Config nextCf = cfg.cameraFix;
         nextCf.enabled = kuro::isCameraFixAvailable(
                              coexistence.cameraFixEligible(),
                              coexistence.cameraFixStandaloneConflict(),
                              target.cameraDetourMatched,
-                             vehicleDetour.installed()) &&
+                             cameraDetoursReady()) &&
                          cfg.cameraFix.enabled;
         nextCf.scope    = kuro::effectiveCameraScope(storyLock);
         nextCf.hotkeyVk = 0;
@@ -503,14 +1315,363 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         cfController.setConfig(nextCf, &cfBridge);
         syncCameraHookPolicy(nextCf, storyLock);
 
-        char stateBuf[320];
+        // Sync DevMode observer lifecycle on reload: arm if turned ON while live; disarm & leave WIP pages if turned OFF.
+        g_camTraceState.devModeActive.store(cfg.devMode, std::memory_order_release);
+        if (!cfg.devMode) {
+            std::string ignoredFb;
+            if (pollRecordingActive) {
+                (void)stopUnlockPollCapture(/*writeReport=*/false, ignoredFb);
+            }
+            if (vehReg.isBusy()) {
+                vehReg.cancel("DevMode disabled on config reload");
+            }
+            if (camDiagObserversArmed || camRolling.capturing() || hasAnyCamDiagTrampoline()) {
+                disarmDevCameraObservers();
+            }
+            if (model.page == kuro::Page::CyberpunkWip) {
+                model.page     = kuro::Page::Home;
+                model.selected = 0;
+            }
+        } else if (probedLiveNatives && !camDiagObserversArmed) {
+            armDevCameraObservers();
+        }
+
+        char stateBuf[352];
         std::snprintf(stateBuf, sizeof(stateBuf),
-                      "Kuro MDRenu: reloaded KuroMDRenu.ini (PC=%s, CF=%s, vehicle type=%d base=%.2f vertical=%.2f, Story Lock=%s)",
+                      "Kuro MDRenu: reloaded KuroMDRenu.ini (PC=%s, CF=%s, vehicle type=%d base=%.2f vertical=%.2f, Story Lock=%s, DevMode=%s)",
                       pcHost.enabled() ? "ON" : "OFF", nextCf.enabled ? "ON" : "OFF",
                       cfg.playerControl.vehicleForceType, cfg.playerControl.vehicleBaseForce,
-                      cfg.playerControl.vehicleVertForce, storyLock ? "ON" : "OFF");
+                      cfg.playerControl.vehicleVertForce, storyLock ? "ON" : "OFF",
+                      cfg.devMode ? "ON" : "OFF");
         host.log(VISE_LOG_INFO, stateBuf);
         feedbackOut = stateBuf;
+        return true;
+    }
+
+    kuro::ToolsUnlocksView queryToolsUnlocksView(bool hotwireAvail) override {
+        kuro::ToolsUnlocksView v{};
+        v.hotwireAvailable   = hotwireAvail;
+        v.hotwireKeyLabel    = (cfg.hotwireKey > 0) ? hotkeyLabel(cfg.hotwireKey) : "";
+        v.unlockEngineDetail = target.unlockDetail;
+        const kuro::UnlockStatusSummary s = unlockBackend.queryStatus(cfg.unlocks);
+        v.unlockEngineReady   = s.engineReady;
+        v.unlockTableLoaded   = s.tableLoaded;
+        v.workshopsConfigured = s.configured;
+        v.workshopsUnlocked   = s.unlockedCount;
+
+        const kuro::BankAccountStatus bs = unlockBackend.queryBankStatus();
+        v.bankInventoryLoaded = bs.inventoryLoaded;
+        v.bankReady           = bs.ready();
+        v.bankSeeding         = bankSeedPending;
+        v.bankBalance         = bs.bankBalance;
+
+        v.pollRecording = pollRecordingActive;
+        if (pollRecordingActive) {
+            const uint64_t nowMs = GetTickCount64();
+            v.pollRemainingSec = (pollStopAtMs > nowMs)
+                ? static_cast<uint32_t>((pollStopAtMs - nowMs + 999u) / 1000u)
+                : 0u;
+        }
+        v.vehicleRegReady = target.unlockMatched && target.vehicleDiagMatched &&
+                            target.vehicleRegMatched && probedLiveNatives && host.has_natives();
+        v.vehicleRegBusy  = vehReg.isBusy();
+        return v;
+    }
+
+    bool unlockBankAccount(std::string& feedbackOut) override {
+        bankSeedTracker.reset();
+        const kuro::BankUnlockReport rep = unlockBackend.unlockBankAccountStep(cfg.unlocks.markPersist, bankSeedTracker);
+        feedbackOut = rep.detail;
+        host.log(rep.ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [Bank]: " + rep.detail);
+        const uint64_t nowMs = GetTickCount64();
+        if (rep.ok && rep.pendingFollowUp) {
+            bankSeedPending    = true;
+            bankSeedDeadlineMs = nowMs + 4000u;
+            bankSeedNextPollMs = nowMs + 150u;
+            showToast("Seeding bank account...", nowMs, 2000u);
+        } else {
+            bankSeedPending = false;
+            bankSeedTracker.reset();
+            if (rep.ok) {
+                showToast(rep.alreadyReady ? "Bank already active" : "Bank account unlocked", nowMs, 2200u);
+            }
+        }
+        return rep.ok;
+    }
+
+    bool stopUnlockPollCapture(bool writeReport, std::string& feedbackOut) {
+        const uint64_t nowMs = GetTickCount64();
+        const uint64_t durationMs = (nowMs >= pollStartMs) ? (nowMs - pollStartMs) : 0u;
+        g_pollHookState.recording.store(false, std::memory_order_release);
+        pollRecordingActive = false;
+        pollStopAtMs        = 0u;
+
+        // Safe ordered teardown: restore original 6B target bytes FIRST, drain, then free trampoline.
+        const cf::DetourTeardownResult td = unlockPollDetour.uninstallSafe(
+            g_pollHookState.shuttingDown,
+            g_pollHookState.inFlight,
+            &g_pollHookState.origUnlockIsUnlocked,
+            250u,
+            2u);
+        if (td.wasInstalled && (!td.targetRestored || !td.drained || !td.trampolineFreed)) {
+            unlockPollDetour.retainTrampolineForSafety();
+            (void)pinSelfModule();
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [Poll]: teardown drain incomplete; retained trampoline safely");
+        } else {
+            g_pollHookState.shuttingDown.store(false, std::memory_order_release);
+        }
+
+        if (!writeReport) return true;
+
+        uint32_t overflowCount = 0u;
+        std::vector<kuro::UnlockPollEntry> entries = g_pollTable.snapshot(overflowCount);
+        for (auto& e : entries) {
+            uint8_t flags = 0u;
+            if (unlockBackend.lookupUnlockFlags(e.id, flags)) {
+                e.mgrFlags    = flags;
+                e.hasMgrFlags = true;
+            }
+        }
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t fname[96]{};
+        std::swprintf(fname, std::size(fname),
+                      L"KuroUnlockPolls_%04u%02u%02u_%02u%02u%02u.txt",
+                      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        const std::wstring outPath = pluginDir + L"\\" + fname;
+        std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            feedbackOut = "Poll capture stopped, but failed to write KuroUnlockPolls_*.txt";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [Poll]: " + feedbackOut);
+            return false;
+        }
+        const std::string body = kuro::formatUnlockPollReport(std::move(entries), overflowCount, durationMs);
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        out.close();
+
+        char narrowName[96]{};
+        std::snprintf(narrowName, sizeof(narrowName),
+                      "KuroUnlockPolls_%04u%02u%02u_%02u%02u%02u.txt",
+                      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        feedbackOut = std::string("Saved unlock polls (") + narrowName + ")";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [Poll]: " + feedbackOut);
+        showToast("Unlock polls saved", nowMs, 2200u);
+        return true;
+    }
+
+    bool toggleUnlockPollRecord(std::string& feedbackOut) override {
+        if (pollRecordingActive) {
+            return stopUnlockPollCapture(/*writeReport=*/true, feedbackOut);
+        }
+        if (!target.unlockMatched) {
+            feedbackOut = "Unlock poll observer unavailable: 1.0.2.1 anchors not verified";
+            return false;
+        }
+        if (unlockPollDetour.installed() || unlockPollDetour.hasAllocatedTrampoline()) {
+            feedbackOut = "Previous poll observer trampoline still retained; restart game to record again";
+            return false;
+        }
+        g_pollTable.clear();
+        g_pollHookState.shuttingDown.store(false, std::memory_order_release);
+        g_pollHookState.origUnlockIsUnlocked.store(nullptr, std::memory_order_release);
+
+        std::string err;
+        const bool ok = unlockPollDetour.install(
+            reinterpret_cast<void*>(target.unlockVa(mm::kRvaUnlockIsUnlocked)),
+            reinterpret_cast<void*>(&detourUnlockIsUnlocked),
+            mm::kBytesUnlockIsUnlocked,
+            mm::kUnlockIsUnlockedNearPatchLen,
+            mm::kUnlockIsUnlockedNearPatchLen,
+            &g_pollHookState.origUnlockIsUnlocked,
+            &err,
+            /*forceAbsFallback=*/false,
+            /*nearRelayOnly=*/true);
+        if (!ok) {
+            feedbackOut = "Poll observer failed closed (" + (err.empty() ? std::string("near-relay unavailable") : err) + ")";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [Poll]: " + feedbackOut);
+            return false;
+        }
+
+        const uint64_t nowMs = GetTickCount64();
+        pollStartMs         = nowMs;
+        pollStopAtMs        = nowMs + 15000u;
+        pollRecordingActive = true;
+        g_pollHookState.recording.store(true, std::memory_order_release);
+        feedbackOut = "Recording UNLOCK_IS_UNLOCKED polls for 15s (open map / approach workshop)";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [Poll]: " + feedbackOut);
+        showToast("Recording polls (15s)", nowMs, 2000u);
+        return true;
+    }
+
+    bool unlockWorkshops(std::string& feedbackOut) override {
+        const kuro::UnlockApplyReport rep = unlockBackend.applyUnlocks(cfg.unlocks);
+        feedbackOut = rep.detail;
+        host.log(rep.ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [Unlocks]: " + rep.detail);
+        if (rep.ok) {
+            showToast("Workshops unlocked", GetTickCount64(), 2200u);
+        }
+        return rep.ok;
+    }
+
+    bool dumpUnlockSnapshot(std::string& feedbackOut) override {
+        std::vector<kuro::UnlockSnapshotEntry> entries;
+        uint32_t bucketCap = 0u;
+        uint32_t entryCnt  = 0u;
+        uint8_t  mgrState  = 0u;
+        std::string detail;
+        if (!unlockBackend.captureSnapshot(entries, bucketCap, entryCnt, mgrState, detail)) {
+            feedbackOut = "Snapshot failed: " + detail;
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [Unlocks]: " + feedbackOut);
+            return false;
+        }
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t fname[96]{};
+        std::swprintf(fname, std::size(fname),
+                      L"KuroUnlockSnapshot_%04u%02u%02u_%02u%02u%02u.txt",
+                      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        const std::wstring outPath = pluginDir + L"\\" + fname;
+        std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            feedbackOut = "Snapshot write failed (could not open file next to INI)";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [Unlocks]: " + feedbackOut);
+            return false;
+        }
+        const std::string body = kuro::formatUnlockSnapshot(entries, bucketCap, entryCnt, mgrState);
+        out.write(body.data(), static_cast<std::streamsize>(body.size()));
+        out.close();
+
+        char narrowName[96]{};
+        std::snprintf(narrowName, sizeof(narrowName),
+                      "KuroUnlockSnapshot_%04u%02u%02u_%02u%02u%02u.txt",
+                      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+        // Also dump the read-only local player inventory tree alongside the unlock snapshot.
+        std::vector<kuro::InventorySnapshotNode> invNodes;
+        std::string invDetail;
+        std::string invSummary = " | inv: skipped";
+        if (unlockBackend.captureInventorySnapshot(invNodes, invDetail)) {
+            wchar_t invFname[96]{};
+            std::swprintf(invFname, std::size(invFname),
+                          L"KuroInventorySnapshot_%04u%02u%02u_%02u%02u%02u.txt",
+                          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+            const std::wstring invOutPath = pluginDir + L"\\" + invFname;
+            std::ofstream invOut(invOutPath, std::ios::binary | std::ios::trunc);
+            if (invOut) {
+                const std::string invBody = kuro::formatInventorySnapshot(invNodes);
+                invOut.write(invBody.data(), static_cast<std::streamsize>(invBody.size()));
+                invOut.close();
+                invSummary = " + " + std::to_string(invNodes.size()) + " inv items";
+            }
+        } else if (!invDetail.empty()) {
+            invSummary = " | inv: " + invDetail;
+        }
+
+        // Also capture read-only Bank pathset + Shop/Service diagnostics alongside the snapshots.
+        std::string diagBody;
+        std::string diagDetail;
+        std::string diagSummary;
+        if (unlockBackend.captureRuntimeDiagnostics(diagBody, diagDetail) && !diagBody.empty()) {
+            wchar_t diagFname[96]{};
+            std::swprintf(diagFname, std::size(diagFname),
+                          L"KuroDiagnostics_%04u%02u%02u_%02u%02u%02u.txt",
+                          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+            const std::wstring diagOutPath = pluginDir + L"\\" + diagFname;
+            std::ofstream diagOut(diagOutPath, std::ios::binary | std::ios::trunc);
+            if (diagOut) {
+                diagOut.write(diagBody.data(), static_cast<std::streamsize>(diagBody.size()));
+                diagOut.close();
+                diagSummary = " + diag";
+            }
+        }
+
+        feedbackOut = "Saved " + std::to_string(entries.size()) + " unlocks" + invSummary + diagSummary + " (" + narrowName + ")";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [Unlocks]: " + feedbackOut);
+        showToast("Snapshots saved", GetTickCount64(), 2000u);
+        return true;
+    }
+
+    kuro::VehicleInfoSnapshot captureVehicleDiagSnapNow() {
+        kuro::StoryState story{};
+        if (game) {
+            (void)game->readStory(story);
+        }
+        std::vector<kuro::InventorySnapshotNode> invNodes;
+        std::string invDetail;
+        const bool invLoaded = unlockBackend.captureInventorySnapshot(invNodes, invDetail);
+        const bool storyLock = service ? service->storyLock() : true;
+        return vehDiag.capture(target, storyLock, story, invNodes, invLoaded);
+    }
+
+    void finalizeVehicleRegReport(bool ok, const std::string& rawFb, uint64_t nowMs, std::string& feedbackOut) {
+        if (vehReg.session().hasBeforeSnap) {
+            vehReg.attachAfterSnapshot(captureVehicleDiagSnapNow());
+            std::string filename;
+            if (kuro::writeVehicleRegFile(std::filesystem::path(pluginDir), vehReg.session(), filename)) {
+                feedbackOut = rawFb + " (" + filename + ")";
+            } else {
+                feedbackOut = rawFb + " (report write failed)";
+            }
+        } else {
+            feedbackOut = rawFb;
+        }
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [VehicleReg]: " + feedbackOut);
+        showToast(ok ? "Car registered (Exp)" : "Car register failed", nowMs, 2400u);
+    }
+
+    bool dumpVehicleInfo(std::string& feedbackOut) override {
+        const kuro::VehicleInfoSnapshot snap = captureVehicleDiagSnapNow();
+        std::string filename;
+        if (!kuro::writeVehicleInfoFile(std::filesystem::path(pluginDir), snap, filename)) {
+            feedbackOut = "Vehicle dump failed (could not write file next to INI)";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [VehicleDiag]: " + feedbackOut);
+            return false;
+        }
+
+        char summary[256]{};
+        if (snap.targetVeh.valid()) {
+            std::snprintf(summary, sizeof(summary),
+                          "Saved %s (src=%s owned=%s stolen=%s stored=%u invVeh=%zu)",
+                          filename.c_str(),
+                          snap.targetSource.c_str(),
+                          snap.structs.hasCVeh ? (snap.structs.ownedByPlayer() ? "1" : "0") : "?",
+                          snap.hasIsStolen ? (snap.isStolen ? "1" : "0") : "?",
+                          snap.storedRegistryCount,
+                          snap.vehicleStorageNodes.size());
+        } else {
+            std::snprintf(summary, sizeof(summary),
+                          "Saved %s (no vehicle nearby; stored=%u invVeh=%zu)",
+                          filename.c_str(),
+                          snap.storedRegistryCount,
+                          snap.vehicleStorageNodes.size());
+        }
+        feedbackOut = summary;
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [VehicleDiag]: " + feedbackOut);
+        showToast("Vehicle info saved", GetTickCount64(), 2000u);
+        return true;
+    }
+
+    bool registerCurrentVehicle(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use experimental car registration";
+            return false;
+        }
+        if (service && service->isStoryBlocked()) {
+            feedbackOut = "Story Lock blocked Register Current Car: mission/cutscene active or state unknown";
+            return false;
+        }
+        const uint64_t nowMs = GetTickCount64();
+        const kuro::VehicleInfoSnapshot beforeSnap = captureVehicleDiagSnapNow();
+        std::string rawFb;
+        const bool accepted = vehReg.beginRegistration(target, beforeSnap, nowMs, rawFb);
+        if (!vehReg.isBusy()) {
+            finalizeVehicleRegReport(accepted, rawFb, nowMs, feedbackOut);
+            return accepted;
+        }
+        feedbackOut = rawFb;
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [VehicleReg]: " + feedbackOut);
+        showToast("Registering car (Exp)...", nowMs, 2000u);
         return true;
     }
 };
@@ -533,15 +1694,18 @@ ShutdownSummary teardownCameraDetoursSafely(Runtime& rt, uint32_t timeoutMs) noe
     g_cfHookState.shuttingDown.store(true, std::memory_order_release);
 
     const bool hsWasActive  = rt.headshotDetour.installed() || rt.headshotDetour.hasAllocatedTrampoline();
+    const bool ctxWasActive = rt.contextDetour.installed() || rt.contextDetour.hasAllocatedTrampoline();
     const bool vehWasActive = rt.vehicleDetour.installed() || rt.vehicleDetour.hasAllocatedTrampoline();
-    sum.hadInstalledDetour  = hsWasActive || vehWasActive;
+    sum.hadInstalledDetour  = hsWasActive || ctxWasActive || vehWasActive;
 
     // Phase 2a: Restore original target bytes FIRST so zero new callers can enter relays/detours.
     bool hsRestored  = true;
+    bool ctxRestored = true;
     bool vehRestored = true;
-    if (rt.headshotDetour.installed()) hsRestored = rt.headshotDetour.restoreTargetBytes();
+    if (rt.headshotDetour.installed()) hsRestored  = rt.headshotDetour.restoreTargetBytes();
+    if (rt.contextDetour.installed())  ctxRestored = rt.contextDetour.restoreTargetBytes();
     if (rt.vehicleDetour.installed())  vehRestored = rt.vehicleDetour.restoreTargetBytes();
-    sum.allTargetsRestored = hsRestored && vehRestored;
+    sum.allTargetsRestored = hsRestored && ctxRestored && vehRestored;
 
     // Phase 2b: Drain in-flight callbacks AFTER target bytes are restored.
     if (sum.hadInstalledDetour || g_cfHookState.inFlight.load(std::memory_order_acquire) != 0u) {
@@ -553,14 +1717,18 @@ ShutdownSummary teardownCameraDetoursSafely(Runtime& rt, uint32_t timeoutMs) noe
     // Phase 2c: ONLY if target bytes are restored AND inFlight == 0, null orig* and free trampolines.
     if (sum.allTargetsRestored && sum.drained) {
         bool hsFreed  = true;
+        bool ctxFreed = true;
         bool vehFreed = true;
         if (rt.headshotDetour.hasAllocatedTrampoline()) {
             hsFreed = rt.headshotDetour.releaseTrampoline(&g_cfHookState.origHeadshotRegister, &g_cfHookState.inFlight);
         }
+        if (rt.contextDetour.hasAllocatedTrampoline()) {
+            ctxFreed = rt.contextDetour.releaseTrampoline(&g_cfHookState.origContextUpdate, &g_cfHookState.inFlight);
+        }
         if (rt.vehicleDetour.hasAllocatedTrampoline()) {
             vehFreed = rt.vehicleDetour.releaseTrampoline(&g_cfHookState.origVehicleSetter, &g_cfHookState.inFlight);
         }
-        sum.allTrampolinesFreed = hsFreed && vehFreed;
+        sum.allTrampolinesFreed = hsFreed && ctxFreed && vehFreed;
         if (!sum.allTrampolinesFreed) {
             sum.remainingInFlight = g_cfHookState.inFlight.load(std::memory_order_acquire);
             sum.drained           = false;
@@ -572,6 +1740,7 @@ ShutdownSummary teardownCameraDetoursSafely(Runtime& rt, uint32_t timeoutMs) noe
     // Safety fallback: never UAF a live caller — retain trampoline & pin module if teardown is incomplete.
     if (!sum.allTargetsRestored || !sum.drained || !sum.allTrampolinesFreed) {
         rt.headshotDetour.retainTrampolineForSafety();
+        rt.contextDetour.retainTrampolineForSafety();
         rt.vehicleDetour.retainTrampolineForSafety();
         sum.modulePinned = pinSelfModule();
     } else {
@@ -596,6 +1765,21 @@ void installCameraDetoursOnce(Runtime& rt) {
     }
 
     // Strict live-tick safety: <=8-byte atomic near-relay patch ONLY (nearRelayOnly = true); fail closed otherwise.
+    auto failClosedCameraFix = [&](const std::string& reason) {
+        rt.detourDetail        = "Failed closed";
+        rt.detourFailureReason = reason.empty() ? "atomic near-relay patch unavailable" : reason;
+        cf::Config disabledCf    = rt.cfController.config();
+        disabledCf.enabled       = false;
+        disabledCf.scope         = kuro::effectiveCameraScope(rt.service->storyLock());
+        disabledCf.hotkeyVk      = 0;
+        rt.cfg.cameraFix.enabled = false;
+        rt.cfController.setConfig(disabledCf, &rt.cfBridge);
+        syncCameraHookPolicy(disabledCf, rt.service->storyLock());
+        rt.host.log(VISE_LOG_ERROR,
+                    "Kuro MDRenu [CameraFix]: detour FAILED closed (" + rt.detourFailureReason +
+                        "); CameraFix forced OFF and headshot observer skipped");
+    };
+
     std::string vehErr;
     const bool vehOk = rt.vehicleDetour.install(
         reinterpret_cast<void*>(rt.target.cameraVa(mm::kRvaVehicleCamSetter)),
@@ -608,30 +1792,47 @@ void installCameraDetoursOnce(Runtime& rt) {
         /*forceAbsFallback=*/false,
         /*nearRelayOnly=*/true);
 
-    if (vehOk) {
-        rt.detourDetail = "Near-Relay 7B";
-        rt.detourFailureReason.clear();
+    if (!vehOk) {
+        failClosedCameraFix("vehicle setter: " + vehErr);
+        return;
+    }
+
+    std::string ctxErr;
+    const bool ctxOk = rt.contextDetour.install(
+        reinterpret_cast<void*>(rt.target.cameraVa(mm::kRvaCamContextUpdate)),
+        reinterpret_cast<void*>(&detourCamContextUpdate),
+        cf::kBytesCamContextUpdate,
+        cf::kCamContextUpdateNearPatchLen,
+        cf::kCamContextUpdateAbsPatchLen,
+        &g_cfHookState.origContextUpdate,
+        &ctxErr,
+        /*forceAbsFallback=*/false,
+        /*nearRelayOnly=*/true);
+
+    if (!ctxOk) {
+        // Roll back vehicle detour cleanly so CameraFix never stays half-installed.
+        const bool restored = rt.vehicleDetour.restoreTargetBytes();
+        const bool drained  = cf::drainInFlight(g_cfHookState.inFlight, 50u, 1u);
+        if (restored && drained && g_cfHookState.inFlight.load(std::memory_order_acquire) == 0u) {
+            (void)rt.vehicleDetour.releaseTrampoline(&g_cfHookState.origVehicleSetter, &g_cfHookState.inFlight);
+        } else {
+            rt.vehicleDetour.retainTrampolineForSafety();
+        }
+        failClosedCameraFix("context gate (0x05069930): " + ctxErr);
+        return;
+    }
+
+    rt.detourDetail = "Near-Relay 8B+7B";
+    rt.detourFailureReason.clear();
+    {
         char buf[256];
         std::snprintf(buf, sizeof(buf),
-                      "Kuro MDRenu [CameraFix]: vehicle detour installed (mode=%s, patchLen=%zu)",
+                      "Kuro MDRenu [CameraFix]: detours installed (contextGate=%s/%zuB, vehicleSetter=%s/%zuB)",
+                      cf::detourModeName(rt.contextDetour.mode()),
+                      rt.contextDetour.patchLen(),
                       cf::detourModeName(rt.vehicleDetour.mode()),
                       rt.vehicleDetour.patchLen());
         rt.host.log(VISE_LOG_INFO, buf);
-    } else {
-        rt.detourDetail        = "Failed closed";
-        rt.detourFailureReason = vehErr.empty() ? "atomic near-relay patch unavailable" : vehErr;
-        // Force integrated CameraFix OFF, skip optional headshot observer, and never run director actions.
-        cf::Config disabledCf    = rt.cfController.config();
-        disabledCf.enabled       = false;
-        disabledCf.scope         = kuro::effectiveCameraScope(rt.service->storyLock());
-        disabledCf.hotkeyVk      = 0;
-        rt.cfg.cameraFix.enabled = false;
-        rt.cfController.setConfig(disabledCf, &rt.cfBridge);
-        syncCameraHookPolicy(disabledCf, rt.service->storyLock());
-        rt.host.log(VISE_LOG_ERROR,
-                    "Kuro MDRenu [CameraFix]: vehicle detour FAILED closed (" + rt.detourFailureReason +
-                        "); CameraFix forced OFF and headshot observer skipped");
-        return;
     }
 
     if (rt.cfg.cameraFix.observeHeadshotRegister) {
@@ -654,17 +1855,25 @@ void installCameraDetoursOnce(Runtime& rt) {
     }
 }
 
-void refreshOverlay(Runtime& rt) {
+void refreshOverlay(Runtime& rt, uint64_t nowMs) {
     const kuro::FeatureView view = rt.service->snapshot();
     rt.model.rebuild(view);
     kuro::OverlaySnapshot snap;
-    snap.open        = rt.model.open;
-    snap.page        = rt.model.page;
-    snap.selected    = rt.model.selected;
-    snap.rows        = rt.model.rows;
-    snap.feedback    = rt.model.feedback;
-    snap.hotkeyLabel = hotkeyLabel(rt.cfg.hotkey);
-    snap.status      = view.status;
+    snap.open         = rt.model.open;
+    snap.devMode      = view.devMode;
+    snap.storyLock    = view.storyLock;
+    snap.storyBlocked = view.storyBlocked;
+    snap.focusActive  = view.focusAvailable && view.focusEnabled;
+    snap.page         = rt.model.page;
+    snap.selected     = rt.model.selected;
+    const uint64_t openElapsed = (rt.model.open && nowMs >= rt.menuOpenedAtMs) ? (nowMs - rt.menuOpenedAtMs) : 0u;
+    snap.emoteIndex   = kuro::computeBannerEmoteIndex(openElapsed, static_cast<uint32_t>(rt.model.page));
+    snap.hitCounter   = rt.hitCounter;
+    snap.rows         = rt.model.rows;
+    snap.feedback     = rt.model.feedback;
+    snap.hotkeyLabel  = hotkeyLabel(rt.cfg.hotkey);
+    snap.status       = view.status;
+    snap.toast        = rt.toastText;
     rt.overlay.update(snap);
 }
 
@@ -703,6 +1912,24 @@ void VISE_CALL onScriptTick(void* user, double) {
                 rt.pcApi.probeCapabilities();
                 logPlayerCapabilities(rt.pcApi);
                 rt.cfBridge.probeNatives();
+                {
+                    const auto& c = rt.cfBridge.nativeCaps();
+                    char cfCapBuf[256];
+                    std::snprintf(
+                        cfCapBuf, sizeof(cfCapBuf),
+                        "Kuro MDRenu [CameraFix]: natives probed [isCinRender=%d triggerExit=%d isCutscene=%d forceVeh=%d idleCin=%d gameplay=%d hint=%d vehRender=%d gpFov=%d finalFov=%d]",
+                        c.isCinematicCamRendering ? 1 : 0,
+                        c.triggerCinematicCamExit ? 1 : 0,
+                        c.isCutscenePlaying ? 1 : 0,
+                        c.forceCinematicVehicleCam ? 1 : 0,
+                        c.isCinematicIdleCamRendering ? 1 : 0,
+                        c.isGameplayCamRendering ? 1 : 0,
+                        c.isGameplayHintActive ? 1 : 0,
+                        c.isVehicleCamRendering ? 1 : 0,
+                        c.getGameplayCamFov ? 1 : 0,
+                        c.getFinalRenderedCamFov ? 1 : 0);
+                    rt.host.log(VISE_LOG_INFO, cfCapBuf);
+                }
 
                 // Recover any leftover PlayerControl reload handoff once live natives are ready.
                 if (rt.coexistence.playerControlEligible()) {
@@ -716,10 +1943,15 @@ void VISE_CALL onScriptTick(void* user, double) {
                 installCameraDetoursOnce(rt);
                 rt.applyCameraPolicyToControllerAndHooks(rt.service->storyLock());
 
-                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.0: live VISE natives probed and submodules initialized");
+                // Arm DevMode rolling -10s..+10s observer automatically when DevMode = true.
+                if (rt.cfg.devMode) {
+                    rt.armDevCameraObservers();
+                }
+
+                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1: live VISE natives probed and submodules initialized");
             } else if (!rt.loggedOfflineStandby) {
                 rt.loggedOfflineStandby = true;
-                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.0: natives capability inactive (offline/standby mode; failing closed)");
+                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1: natives capability inactive (offline/standby mode; failing closed)");
             }
         }
 
@@ -737,13 +1969,24 @@ void VISE_CALL onScriptTick(void* user, double) {
         } else if (action.type != kuro::ActionType::None) {
             rt.service->apply(action, rt.model);
             rt.feedbackUntil = nowMs + 4000u;
+            ++rt.hitCounter;
         }
         if (rt.feedbackUntil && nowMs >= rt.feedbackUntil) {
             rt.model.feedback.clear();
             rt.feedbackUntil = 0u;
         }
+        bool toastChanged = false;
+        if (rt.toastUntil && nowMs >= rt.toastUntil) {
+            rt.toastText.clear();
+            rt.toastUntil = 0u;
+            toastChanged = true;
+        }
 
         const bool openNow = rt.model.open;
+        if (!wasOpen && openNow) {
+            rt.menuOpenedAtMs = nowMs;
+            ++rt.hitCounter;
+        }
         rt.inputGuard.update(openNow, rt.cfg.hotkey, nowMs, wasOpen && !openNow && menuIn.closeEsc);
 
         // Unified KuroMDRenu.ini auto-reload check (every 1000 ms; malformed reload fails closed).
@@ -762,6 +2005,45 @@ void VISE_CALL onScriptTick(void* user, double) {
         }
 
         if (rt.probedLiveNatives) {
+            // Direct vehicle hotwire bypass hotkey (default 'L'; foreground gameplay only while menu is closed).
+            if (rt.cfg.hotwireKey > 0 && rt.input.pollActionKey(rt.cfg.hotwireKey, openNow)) {
+                bool inVehicle = false;
+                if (rt.game->bypassVehicleHotwire(inVehicle)) {
+                    rt.host.log(VISE_LOG_INFO, "Kuro MDRenu [Hotwire]: vehicle unlocked & hotwire bypassed via hotkey " +
+                                                   hotkeyLabel(rt.cfg.hotwireKey));
+                    rt.showToast("Vehicle hotwired", nowMs, 1800u);
+                    toastChanged = true;
+                }
+            }
+
+            // DevMode-only camera state dump + manual -10s..+10s trace hotkey (default 'O'; menu closed).
+            if (rt.cfg.devMode && rt.cfg.cameraDumpKey > 0 && rt.input.pollCameraDumpKey(rt.cfg.cameraDumpKey, openNow)) {
+                if (!rt.camRolling.capturing()) {
+                    std::string dumpFb;
+                    std::string traceFb;
+                    const bool dumped  = rt.dumpCameraSnapshot(dumpFb);
+                    const bool tracing = rt.toggleCameraTraceRecord(traceFb);
+                    if (dumped && tracing) {
+                        rt.model.setFeedback(dumpFb + " | " + traceFb);
+                        rt.showToast("Camera dump + -10s..+10s trace", nowMs, 2200u);
+                    } else if (!traceFb.empty()) {
+                        rt.model.setFeedback(traceFb);
+                    } else if (!dumpFb.empty()) {
+                        rt.model.setFeedback(dumpFb);
+                    }
+                    rt.feedbackUntil = nowMs + 4000u;
+                    toastChanged     = true;
+                } else {
+                    std::string stopFb;
+                    (void)rt.toggleCameraTraceRecord(stopFb);
+                    if (!stopFb.empty()) {
+                        rt.model.setFeedback(std::move(stopFb));
+                        rt.feedbackUntil = nowMs + 4000u;
+                    }
+                    toastChanged = true;
+                }
+            }
+
             // Core Kuro service: Focus (independent of Story Lock; keeps IS_SPECIAL_ABILITY_ENABLED)
             // + Criminal Profile locks (gated by Story Lock).
             rt.service->tick(static_cast<double>(nowMs) / 1000.0);
@@ -779,16 +2061,99 @@ void VISE_CALL onScriptTick(void* user, double) {
                 rt.coexistence.pcGuard().publishHandoff(rt.pcHost.controller().buildHandoff());
             }
 
-            // Integrated CameraFix (gated by Story Lock; requires installed vehicle detour).
-            if (rt.coexistence.cameraFixEligible() && rt.vehicleDetour.installed()) {
+            // Integrated CameraFix (gated by Story Lock; requires installed context + vehicle detours).
+            if (rt.coexistence.cameraFixEligible() && rt.cameraDetoursReady()) {
                 syncCameraHookPolicy(rt.cfController.config(), rt.service->storyLock());
                 rt.cfController.tick(rt.cfBridge, g_cfEventRing, nowMs);
             }
+
+            // Async 2-phase Bank Account seeding follow-up (per-item retry tracking; never duplicates accepted txs).
+            if (rt.bankSeedPending && nowMs >= rt.bankSeedNextPollMs) {
+                rt.bankSeedNextPollMs = nowMs + 150u;
+                if (rt.service->isStoryBlocked()) {
+                    rt.bankSeedPending = false;
+                    rt.bankSeedTracker.reset();
+                } else {
+                    const kuro::BankUnlockReport follow = rt.unlockBackend.unlockBankAccountStep(
+                        rt.cfg.unlocks.markPersist, rt.bankSeedTracker);
+                    if (follow.ok && !follow.pendingFollowUp) {
+                        rt.bankSeedPending = false;
+                        rt.bankSeedTracker.reset();
+                        rt.model.setFeedback(follow.detail);
+                        rt.feedbackUntil = nowMs + 4000u;
+                        rt.host.log(VISE_LOG_INFO, "Kuro MDRenu [Bank]: " + follow.detail);
+                        rt.showToast("Bank account unlocked", nowMs, 2200u);
+                        toastChanged = true;
+                    } else if (nowMs >= rt.bankSeedDeadlineMs) {
+                        rt.bankSeedPending = false;
+                        rt.bankSeedTracker.reset();
+                        const kuro::BankAccountStatus bs = rt.unlockBackend.queryBankStatus();
+                        char endBuf[192];
+                        std::snprintf(endBuf, sizeof(endBuf),
+                                      "Bank seed timeout (accounts=%u, cashNodes=%u, balance=$%lld)",
+                                      bs.accountsPresent, bs.cashNodesPresent, static_cast<long long>(bs.bankBalance));
+                        rt.model.setFeedback(endBuf);
+                        rt.feedbackUntil = nowMs + 4000u;
+                        rt.host.log(VISE_LOG_WARN, std::string("Kuro MDRenu [Bank]: ") + endBuf);
+                        rt.showToast(bs.ready() ? "Bank account unlocked" : "Bank seed timed out", nowMs, 2200u);
+                        toastChanged = true;
+                    }
+                }
+            }
+
+            // DevMode experimental multi-phase CInventory vehicle registration follow-up.
+            if (rt.vehReg.isBusy()) {
+                bool regOk = false;
+                std::string regFb;
+                if (rt.vehReg.tickFollowUp(rt.target, nowMs, rt.service->isStoryBlocked(), regOk, regFb)) {
+                    std::string finalFb;
+                    rt.finalizeVehicleRegReport(regOk, regFb, nowMs, finalFb);
+                    rt.model.setFeedback(std::move(finalFb));
+                    rt.feedbackUntil = nowMs + 5000u;
+                    toastChanged     = true;
+                }
+            }
+
+            // Opt-in 15s read-only UNLOCK_IS_UNLOCKED poll capture auto-stop.
+            if (rt.pollRecordingActive && nowMs >= rt.pollStopAtMs) {
+                std::string pollFb;
+                (void)rt.stopUnlockPollCapture(/*writeReport=*/true, pollFb);
+                if (!pollFb.empty()) {
+                    rt.model.setFeedback(std::move(pollFb));
+                    rt.feedbackUntil = nowMs + 4000u;
+                }
+                toastChanged = true;
+            }
+
+            // DevMode-only rolling -10s..+10s camera pre-roll & auto-grab sampler.
+            if (rt.cfg.devMode) {
+                if (!rt.camDiagObserversArmed) {
+                    rt.armDevCameraObservers();
+                }
+                const kuro::CameraDiagSnapshot curSnap = rt.captureCameraDiagSnapshot(nowMs);
+                const kuro::CameraRollingEvent ev = rt.camRolling.pushTick(curSnap, rt.cfg.cameraAutoGrab);
+                if (ev == kuro::CameraRollingEvent::AutoTriggered) {
+                    rt.host.log(VISE_LOG_INFO, "Kuro MDRenu [CamDiag]: auto-grab triggered (" + rt.camRolling.triggerReason() + ")");
+                    rt.showToast("Auto-capturing camera (+10s)", nowMs, 2200u);
+                    toastChanged = true;
+                } else if (ev == kuro::CameraRollingEvent::ReadyToFlush) {
+                    kuro::CameraRollingReportBundle bundle{};
+                    if (rt.camRolling.takeReadyReport(bundle)) {
+                        std::string traceFb;
+                        (void)rt.writeRollingCameraReport(bundle, traceFb);
+                        if (!traceFb.empty()) {
+                            rt.model.setFeedback(std::move(traceFb));
+                            rt.feedbackUntil = nowMs + 4000u;
+                        }
+                        toastChanged = true;
+                    }
+                }
+            }
         }
 
-        if (action.type != kuro::ActionType::None || wasOpen != openNow || (nowMs - rt.lastRefresh) >= 250u) {
+        if (action.type != kuro::ActionType::None || wasOpen != openNow || toastChanged || (nowMs - rt.lastRefresh) >= 250u) {
             rt.lastRefresh = nowMs;
-            refreshOverlay(rt);
+            refreshOverlay(rt, nowMs);
         }
     } catch (...) {
         // Never allow C++ exceptions to cross the VISE C ABI boundary.
@@ -827,6 +2192,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
 
         auto rt = std::make_unique<Runtime>(host, target, cfg);
         rt->lastDiskCfg      = cfg;
+        rt->pluginDir        = dir;
         rt->iniPath          = ini;
         rt->lastWatchCheckMs = GetTickCount64();
         (void)queryFileWriteTime(ini, rt->lastIniMtime);
@@ -864,6 +2230,19 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         g_cfHookState.imageBase.store(target.cameraDetourMatched ? target.imageBase : 0u, std::memory_order_release);
         syncCameraHookPolicy(rt->cfController.config(), /*storyLock=*/true);
 
+        // Reset opt-in DevMode camera trace observer state (zero hooks installed at boot).
+        g_camCallRing.clear();
+        g_recentCamCalls.clear();
+        g_camTraceState.devModeActive.store(cfg.devMode, std::memory_order_release);
+        g_camTraceState.shuttingDown.store(false, std::memory_order_release);
+        g_camTraceState.recording.store(false, std::memory_order_release);
+        g_camTraceState.origForceCinRender.store(nullptr, std::memory_order_release);
+        g_camTraceState.origAudioSlowmoAct.store(nullptr, std::memory_order_release);
+        g_camTraceState.origAudioSlowmoDeact.store(nullptr, std::memory_order_release);
+        g_camTraceState.origPlayBehaviourById.store(nullptr, std::memory_order_release);
+        g_camTraceState.origPushBehaviourStack.store(nullptr, std::memory_order_release);
+        g_camTraceState.imageBase.store(target.coreMatched ? target.imageBase : 0u, std::memory_order_release);
+
         // Lazy native bridge (does NOT probe natives during VISE_PLUGIN_ENTRY).
         rt->game    = kuro::makeViseGameBridge(host, target);
         rt->service = std::make_unique<kuro::FeatureService>(*rt->game, rt.get());
@@ -875,8 +2254,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return status;
         }
 
-        api.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.0 loaded: " + hotkeyLabel(cfg.hotkey) +
-                                   " opens menu | Story Lock ON | target=" + target.detail);
+        api.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1 loaded: " + hotkeyLabel(cfg.hotkey) +
+                                   " opens menu | hotwire=" + (cfg.hotwireKey > 0 ? hotkeyLabel(cfg.hotwireKey) : std::string("OFF")) +
+                                   " | DevMode=" + (cfg.devMode ? std::string("ON") : std::string("OFF")) +
+                                   " | Story Lock ON | target=" + target.detail + " | unlocks=" + target.unlockDetail +
+                                   " | camDiag=" + target.cameraDiagDetail + " | vehReg=" + target.vehicleRegDetail);
+        if (cfg.devMode) {
+            api.log(VISE_LOG_WARN,
+                    "Kuro MDRenu: DevMode is ON (cameraDumpKey=" +
+                        (cfg.cameraDumpKey > 0 ? hotkeyLabel(cfg.cameraDumpKey) : std::string("OFF")) +
+                        ") -- Don't report issues with this on unless told to do so.");
+        }
         if (target.coreMatched && !target.cameraDetourMatched) {
             api.log(VISE_LOG_WARN, "Kuro MDRenu: " + target.cameraDetail);
         }
@@ -902,6 +2290,18 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         rt->inputGuard.shutdown();
         rt->overlay.stop();
 
+        // Tear down optional read-only unlock poll and DevMode camera trace observers if active before unloading.
+        if (rt->vehReg.isBusy()) {
+            rt->vehReg.cancel("Plugin unloading");
+        }
+        if (rt->pollRecordingActive || rt->unlockPollDetour.installed() || rt->unlockPollDetour.hasAllocatedTrampoline()) {
+            std::string ignoredFb;
+            (void)rt->stopUnlockPollCapture(/*writeReport=*/false, ignoredFb);
+        }
+        if (rt->camDiagObserversArmed || rt->camRolling.capturing() || rt->hasAnyCamDiagTrampoline()) {
+            rt->disarmDevCameraObservers();
+        }
+
         // Two-phase CameraFix detour teardown: restore target bytes FIRST, drain, then free trampolines.
         const ShutdownSummary sum = teardownCameraDetoursSafely(*rt, 250u);
 
@@ -917,12 +2317,12 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
 
         if (active) {
             if (sum.allTargetsRestored && sum.drained && sum.allTrampolinesFreed) {
-                vise::Host(active).log(VISE_LOG_INFO, "Kuro MDRenu v0.2.0 unloaded cleanly");
+                vise::Host(active).log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1 unloaded cleanly");
             } else {
                 char warnBuf[256];
                 std::snprintf(
                     warnBuf, sizeof(warnBuf),
-                    "Kuro MDRenu v0.2.0: shutdown detour drain incomplete (targetsRestored=%d, drained=%d, remainingInFlight=%u, trampolinesFreed=%d, modulePinned=%d); retained trampolines to prevent UAF",
+                    "Kuro MDRenu v0.2.1: shutdown detour drain incomplete (targetsRestored=%d, drained=%d, remainingInFlight=%u, trampolinesFreed=%d, modulePinned=%d); retained trampolines to prevent UAF",
                     sum.allTargetsRestored ? 1 : 0,
                     sum.drained ? 1 : 0,
                     sum.remainingInFlight,

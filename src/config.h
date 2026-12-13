@@ -6,14 +6,20 @@
 
 #include "cf/config.h"
 #include "pc2/config.h"
+#include "unlocks.h"
 
 namespace kuro {
 
 struct KuroConfig {
     int hotkey = 0x75;                 // VK_F6
+    int hotwireKey = 'L';              // VK 'L' (0 = disabled); vehicle hotwire bypass hotkey
+    bool devMode = false;              // Default OFF; gates diagnostic dumps/observers and WIP features
+    int cameraDumpKey = 'O';           // VK 'O' (0 = disabled); DevMode-only camera dump + -10s..+10s trace hotkey
+    bool cameraAutoGrab = true;        // DevMode only: auto-capture -10s..+10s rolling trace when cinematic/slow-mo triggers
     bool playerControlEnabled = true;  // Default ON
     pc2::Config playerControl{};
     cf::Config cameraFix{};
+    UnlockConfig unlocks{};
 
     KuroConfig() noexcept {
         // Retire dead F10 HUD, standalone F9 reload, standalone CameraFix hotkey, and redundant Scope.
@@ -48,5 +54,11 @@ bool loadUnifiedConfigFile(const std::filesystem::path& iniPath,
 KuroConfig mergeUnifiedConfigReload(const KuroConfig& lastDisk,
                                     const KuroConfig& reloaded,
                                     const KuroConfig& live);
+
+// Resolves the canonical plugins\ directory from a loaded module's directory.
+// Under VISE v0.4.0+ hot-reload (enable_plugin_watch = true), modules load from
+// plugins\.vise-hot\<name>.<gen>.<pid>.asi; strip trailing ".vise-hot" so INI,
+// assets, and diagnostic dumps always stay in plugins\.
+std::wstring resolvePluginDirectory(std::wstring moduleDir);
 
 } // namespace kuro

@@ -1,8 +1,48 @@
 #include "overlay_policy.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
 
 namespace kuro {
+namespace {
+
+// Classic 4x4 Bayer ordered dithering threshold matrix (0..15).
+constexpr uint8_t kBayer4x4[4][4] = {
+    { 0u,  8u,  2u, 10u},
+    {12u,  4u, 14u,  6u},
+    { 3u, 11u,  1u,  9u},
+    {15u,  7u, 13u,  5u},
+};
+
+uint8_t quantizeChannelBayer(float value01, float threshold01) noexcept {
+    // 6-level Web-safe / Win98 256-color channel quantization (0, 51, 102, 153, 204, 255)
+    // yields unmistakable crisp retro pixel-art dithering without muddy gradients.
+    constexpr int kLevels = 5;
+    const float clamped = std::clamp(value01, 0.0f, 1.0f) * static_cast<float>(kLevels);
+    int base = static_cast<int>(std::floor(clamped));
+    const float frac = clamped - static_cast<float>(base);
+    if (frac > threshold01) {
+        ++base;
+    }
+    base = std::clamp(base, 0, kLevels);
+    return static_cast<uint8_t>((base * 255) / kLevels);
+}
+
+constexpr const char* kEmoteCaptions[kKuroEmoteCount] = {
+    "keyboard gremlin",
+    "rage-typing @ 3am",
+    "cheering 4 u <3",
+    "win98 pop-up queen",
+    "flip phone check",
+    "smug approval",
+    "say that again?!",
+    "kernel panic!!",
+    "i want it all~",
+};
+
+} // namespace
 
 OverlayPoint computeOverlayPosition(const OverlayRect& gameRc,
                                     const OverlayRect& monitorBounds,
@@ -14,6 +54,23 @@ OverlayPoint computeOverlayPosition(const OverlayRect& gameRc,
 
     const int maxX = std::max(monitorBounds.left, monitorBounds.right - panelWidth);
     const int maxY = std::max(monitorBounds.top, monitorBounds.bottom - panelHeight);
+
+    x = std::clamp(x, monitorBounds.left, maxX);
+    y = std::clamp(y, monitorBounds.top, maxY);
+    return {x, y};
+}
+
+OverlayPoint computeToastPosition(const OverlayRect& gameRc,
+                                  const OverlayRect& monitorBounds,
+                                  int toastWidth,
+                                  int toastHeight,
+                                  int bottomMargin) noexcept {
+    const int gameWidth = std::max(0, gameRc.right - gameRc.left);
+    int x = gameRc.left + (gameWidth - toastWidth) / 2;
+    int y = gameRc.bottom - bottomMargin - toastHeight;
+
+    const int maxX = std::max(monitorBounds.left, monitorBounds.right - toastWidth);
+    const int maxY = std::max(monitorBounds.top, monitorBounds.bottom - toastHeight);
 
     x = std::clamp(x, monitorBounds.left, maxX);
     y = std::clamp(y, monitorBounds.top, maxY);
@@ -67,6 +124,130 @@ bool OverlaySnapshotTracker::submit(const OverlaySnapshot& next) {
     hasValue_ = true;
     ++generation_;
     return true;
+}
+
+uint32_t computeBannerEmoteIndex(uint64_t openElapsedMs, uint32_t pageOrdinal) noexcept {
+    const uint64_t step = openElapsedMs / kKuroEmoteRotateIntervalMs;
+    return static_cast<uint32_t>((step + static_cast<uint64_t>(pageOrdinal)) % kKuroEmoteCount);
+}
+
+const char* lookupKuroEmoteCaption(uint32_t emoteIndex) noexcept {
+    return kEmoteCaptions[emoteIndex % kKuroEmoteCount];
+}
+
+uint32_t computePostTripcodeHash(const std::string& key) noexcept {
+    uint32_t h = 2166136261u;
+    for (unsigned char c : key) {
+        h ^= static_cast<uint32_t>(c);
+        h *= 16777619u;
+    }
+    return h;
+}
+
+std::string formatPostTripcode(const std::string& key) {
+    static constexpr char kDigits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    uint32_t v = computePostTripcodeHash(key);
+    std::string out(6u, '0');
+    for (int i = 5; i >= 0; --i) {
+        out[static_cast<std::size_t>(i)] = kDigits[v % 36u];
+        v /= 36u;
+    }
+    return "!" + out;
+}
+
+std::string formatPostTimestamp(const std::string& key, int pageOrdinal, int rowIndex) {
+    const std::string seed = key + ":" + std::to_string(pageOrdinal) + ":" + std::to_string(rowIndex);
+    const uint32_t h = computePostTripcodeHash(seed);
+    const uint32_t totalMins = (2u * 60u + (h % 1440u)) % 1440u;
+    const uint32_t hh = totalMins / 60u;
+    const uint32_t mm = totalMins % 60u;
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "12/12 %02u:%02u", hh, mm);
+    return buf;
+}
+
+std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::string& fallback) {
+    if (page == Page::Home) {
+        if (label == "Criminal Profile") return "your rap sheet, edited. don't @ me.";
+        if (label == "Focus")            return "keep the bar full. pretend it's skill.";
+        if (label == "PlayerControl")    return "ragdoll goes brrr. hold mouse3.";
+        if (label == "No Forced Cam")    return "the camera is drunk. i fix it.";
+        if (label == "Tools & Unlocks")  return "things the game charges you for. now free.";
+        if (label == "Cyberpunk (WIP)")  return "dev sandbox. touch nothing (jk).";
+        if (label == "Story Lock")       return "don't break the story. i will anyway.";
+        if (label == "Reload Config")    return "edit the ini. i'll read it. probably.";
+    } else if (page == Page::Criminal) {
+        if (label.find("Profile") != std::string::npos && label.find("Lock") == std::string::npos) {
+            return "nice guy mode, or the other one.";
+        }
+        if (label.find("Score") != std::string::npos) {
+            return "-100 (psycho) to +10 (professional).";
+        }
+        if (label.find("Lock") != std::string::npos) {
+            return "lock it so the game can't take it back.";
+        }
+    } else if (page == Page::Focus) {
+        if (label == "Unlimited Focus") return "infinite focus. i do my best work distracted.";
+        if (label == "Refill Focus")    return "empty meter? hold my flip phone.";
+        if (label == "Current Focus")   return "live focus meter reading.";
+    } else if (page == Page::PlayerControl) {
+        if (label == "Enable PlayerControl") return "one switch. all the chaos.";
+        if (label == "Status")               return "phase: idle. like me at 3am.";
+        if (label == "Vehicle Control")      return "steering is a suggestion.";
+        if (label == "Activate Mode")        return "hold it or toggle it. pick a lane.";
+        if (label == "Release Mode")         return "hand it back gently. or don't.";
+        if (label.find("Controls") != std::string::npos) return "keys, not touchscreens. as intended.";
+    } else if (page == Page::CameraFix) {
+        if (label == "Enable No Forced Cam")   return "default off. zero forced cutaways.";
+        if (label == "Status")                 return "waiting for a cinematic. story of my life.";
+        if (label == "Suppress Vehicle Cam")   return "skip the slow-mo ad. it is an ad.";
+        if (label == "Suppress Combat Killcam") return "no, i don't want the replay.";
+        if (label == "Exit Active Cinematics") return "nope out of a forced cam cleanly.";
+        if (label == "Diagnostics")            return "log the camera noise for the nerds.";
+        if (label == "Dump Camera State")      return "snapshot every cam flag + fov right now.";
+        if (label == "Camera Auto-Grab")       return "rolling -10s..+10s black box armed.";
+        if (label == "Record Camera Trace")    return "freeze -10s pre-roll + collect +10s.";
+        if (label == "Detour & Guard")         return "atomic near-relay. clean teardown.";
+    } else if (page == Page::ToolsUnlocks) {
+        if (label == "Bypass Vehicle Hotwire")     return "steal cars without the minigame. skill issue.";
+        if (label == "Unlock Bank Account")        return "buckme checking unlocked. zero effort.";
+        if (label == "Unlock Workshops")           return "all configured shops open on demand.";
+        if (label == "Record Unlock Polls")        return "15s read-only observer on unlock polls.";
+        if (label == "Dump Unlock Snapshot")       return "read-only unlock + inventory tree dump.";
+        if (label == "Dump Vehicle Info")          return "read-only car flags + storage dump.";
+        if (label == "Register Current Car (Exp)") return "dev exp: write road car into slot 0 (backup save!).";
+        if (label == "Unlock Engine")              return "18/18 anchors verified. i counted.";
+        if (label == "Reload Config")              return "same ini, again. love that for us.";
+    } else if (page == Page::CyberpunkWip) {
+        if (label == "Warning")           return "congrats!! 1,000,000th tester! backup saves only.";
+        if (label == "QuickHack (WIP)")   return "foundation staged offline. zero hooks.";
+        if (label == "Sandevistan (WIP)") return "time-dilation foundation staged offline.";
+    }
+    return fallback;
+}
+
+std::string formatHitCounterDigits(uint32_t count) {
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%06u", count % 1000000u);
+    return buf;
+}
+
+RgbColor sampleBayerDitheredGradient(int x, int y, RgbColor c0, RgbColor c1, float t, int pixelScale) noexcept {
+    const float u = std::clamp(t, 0.0f, 1.0f);
+    const int scale = std::max(1, pixelScale);
+    const int bx = ((x / scale) % 4 + 4) % 4;
+    const int by = ((y / scale) % 4 + 4) % 4;
+    const float threshold = (static_cast<float>(kBayer4x4[by][bx]) + 0.5f) / 16.0f;
+
+    const float r = (static_cast<float>(c0.r) + (static_cast<float>(c1.r) - static_cast<float>(c0.r)) * u) / 255.0f;
+    const float g = (static_cast<float>(c0.g) + (static_cast<float>(c1.g) - static_cast<float>(c0.g)) * u) / 255.0f;
+    const float b = (static_cast<float>(c0.b) + (static_cast<float>(c1.b) - static_cast<float>(c0.b)) * u) / 255.0f;
+
+    return {
+        quantizeChannelBayer(r, threshold),
+        quantizeChannelBayer(g, threshold),
+        quantizeChannelBayer(b, threshold),
+    };
 }
 
 } // namespace kuro

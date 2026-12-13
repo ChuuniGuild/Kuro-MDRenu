@@ -38,6 +38,47 @@ VehicleHookResult evaluateVehicleHook(const Config& cfg,
     return {false, VehicleHookAction::PassedFalseWhileBlock};
 }
 
+ContextGateResult evaluateContextGate(const Config& cfg,
+                                      uint32_t behavHash,
+                                      bool hashValid,
+                                      uint8_t preFlags,
+                                      uint8_t postFlags,
+                                      GuardState missionState,
+                                      GuardState cutsceneState,
+                                      const CamForceFlags& camFlags) noexcept {
+    if (!isSuppressionPermitted(cfg, missionState, cutsceneState)) {
+        return {false, ContextGateAction::PassThroughDisabled};
+    }
+    if (!hashValid) {
+        return {false, ContextGateAction::PassThroughHash};
+    }
+
+    const bool isVehTarget    = (behavHash == kCamBehavHashVehicle) && cfg.suppressVehicleCam;
+    const bool isCombatTarget = (behavHash == kCamBehavHashCombat) && cfg.suppressCombatCam;
+    if (!isVehTarget && !isCombatTarget) {
+        return {false, ContextGateAction::PassThroughHash};
+    }
+
+    if ((postFlags & kCamCtxFlagActiveBit0) == 0u) {
+        return {false, ContextGateAction::PassThroughInactive};
+    }
+
+    // Fail closed if camera manager flags cannot be read or any script force bit is set.
+    if (!camFlags.valid || camFlags.anyScriptForceSet()) {
+        return {false, ContextGateAction::PassThroughForce};
+    }
+
+    // Mid-shot toggle-ON safety: if the shot was ALREADY active on entry (preBit0 == 1),
+    // do not yank bit 0 without allowing its normal falling-edge stop (provider->vtbl+8).
+    // Any shot starting while CameraFix is active enters with preBit0 == 0 and stays 0 on
+    // every subsequent frame by induction, so CamActivate(START) never runs.
+    if ((preFlags & kCamCtxFlagActiveBit0) != 0u) {
+        return {false, ContextGateAction::PassThroughInFlight};
+    }
+
+    return {true, isVehTarget ? ContextGateAction::SuppressedVehicle : ContextGateAction::SuppressedCombat};
+}
+
 CameraFixController::CameraFixController(const Config& initial) noexcept
     : cfg_(initial) {}
 
@@ -48,12 +89,13 @@ void CameraFixController::setConfig(const Config& next, IGameBridge* bridge) {
     if (bridge && cfg_.diagnostics && (prev != next)) {
         char buf[256];
         std::snprintf(buf, sizeof(buf),
-                      "CameraFix: config updated (enabled=%s->%s, scope=%s->%s, veh=%d, exit=%d, diag=%d, retryMs=%u, maxExit=%u)",
+                      "CameraFix: config updated (enabled=%s->%s, scope=%s->%s, veh=%d, combat=%d, exit=%d, diag=%d, retryMs=%u, maxExit=%u)",
                       prev.enabled ? "true" : "false",
                       next.enabled ? "true" : "false",
                       scopeName(prev.scope),
                       scopeName(next.scope),
                       next.suppressVehicleCam ? 1 : 0,
+                      next.suppressCombatCam ? 1 : 0,
                       next.exitActiveCinematics ? 1 : 0,
                       next.diagnostics ? 1 : 0,
                       next.exitRetryMs,
@@ -133,11 +175,12 @@ void CameraFixController::runDirectorBackstop(IGameBridge& bridge,
 
     const bool canRunExit = suppressionPermitted && cfg_.exitActiveCinematics;
     if (!canRunExit && !cfg_.diagnostics) {
-        prevRendering_         = false;
-        prevForceGuardBlocked_ = false;
-        loggedAttemptCap_      = false;
-        exitAttemptsInShot_    = 0u;
-        hasAttemptedInShot_    = false;
+        prevRendering_          = false;
+        prevForceGuardBlocked_  = false;
+        prevOnFootGuardBlocked_ = false;
+        loggedAttemptCap_       = false;
+        exitAttemptsInShot_     = 0u;
+        hasAttemptedInShot_     = false;
         return;
     }
 
@@ -160,10 +203,11 @@ void CameraFixController::runDirectorBackstop(IGameBridge& bridge,
         }
         prevRendering_ = rendering;
         if (!rendering) {
-            exitAttemptsInShot_    = 0u;
-            hasAttemptedInShot_    = false;
-            prevForceGuardBlocked_ = false;
-            loggedAttemptCap_      = false;
+            exitAttemptsInShot_     = 0u;
+            hasAttemptedInShot_     = false;
+            prevForceGuardBlocked_  = false;
+            prevOnFootGuardBlocked_ = false;
+            loggedAttemptCap_       = false;
         }
     }
 
@@ -191,6 +235,22 @@ void CameraFixController::runDirectorBackstop(IGameBridge& bridge,
         return;
     }
     prevForceGuardBlocked_ = false;
+
+    // SM2 (0x04167F30) ONLY consumes the _TRIGGER_CINEMATIC_CAM_EXIT bit (+0x3F7 bit 2)
+    // when in-vehicle (+0x3F7 bit 3 = 0x08). Skipping on foot avoids leaving a stale bit 2.
+    if (!flags.inVehicleBit()) {
+        ++stats_.exitGuardedByOnFoot;
+        if (cfg_.diagnostics && !prevOnFootGuardBlocked_) {
+            char buf[192];
+            std::snprintf(buf, sizeof(buf),
+                          "CameraFix: director exit skipped on foot (3F7=0x%02X, inVehB3=0; SM2 ignores exit bit off-vehicle)",
+                          static_cast<unsigned>(flags.byte3F7));
+            bridge.log(buf);
+        }
+        prevOnFootGuardBlocked_ = true;
+        return;
+    }
+    prevOnFootGuardBlocked_ = false;
 
     // Bounded attempt count per rendering burst until rendering transitions false.
     if (exitAttemptsInShot_ >= cfg_.maxExitAttempts) {
@@ -318,6 +378,19 @@ void CameraFixController::drainHookEvents(IGameBridge& bridge,
                           static_cast<unsigned long long>(ev.entityHi),
                           static_cast<unsigned>(ev.arg2),
                           static_cast<unsigned>(ev.arg3),
+                          static_cast<unsigned long long>(ev.returnAddress),
+                          guardStateName(ev.missionState),
+                          guardStateName(ev.cutsceneState));
+            bridge.log(buf);
+            ++logsInWindow_;
+            ++stats_.loggedHookEvents;
+        } else if (ev.kind == HookEventKind::ContextGate) {
+            std::snprintf(buf, sizeof(buf),
+                          "CameraFix: contextGate hash=0x%08X action=%s pre=0x%02X post=0x%02X ret=0x%llX mission=%s cutscene=%s",
+                          ev.behavHash,
+                          contextGateActionName(ev.contextAction),
+                          static_cast<unsigned>(ev.preFlags),
+                          static_cast<unsigned>(ev.postFlags),
                           static_cast<unsigned long long>(ev.returnAddress),
                           guardStateName(ev.missionState),
                           guardStateName(ev.cutsceneState));

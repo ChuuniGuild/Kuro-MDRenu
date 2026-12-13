@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""Verify all 36 unique native IDs (+ VISE::_SHOW_HINT), 13 unique anchors, PE identity, and forbidden patterns."""
+"""Verify all 69 unique native IDs (+ VISE::_SHOW_HINT), 45 unique anchors, PE identity, and forbidden patterns."""
 import hashlib
 import json
+import os
 import re
 import struct
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAP = Path(r"C:\MyGirls\Burgundy\Rin\vise-0.3.2-ref\repo\profiles\natives.1.0.2.1.json")
-BIN_DIR = Path(r"C:\Stuff\Americas\Bin")
 EXPECTED_EXE_SHA256 = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"
 
-# 36 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), and CameraFix (+3)
+# 69 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+16), and VehicleReg (+7)
 EXPECTED_NATIVES = {
     # Kuro core (11)
     "PLAYER::PLAYER_PED_ID": 0x6471F11FF69D8A77,
@@ -49,13 +48,49 @@ EXPECTED_NATIVES = {
     "ENTITY::IS_ENTITY_IN_AIR": 0xB68DFF497791C813,
     "ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND": 0x5F709C16F2C4A451,
     "PHYSICS::ACTIVATE_PHYSICS": 0x0F1DF8CF8EFCEE52,
-    # CameraFix (+3 unique)
+    # CameraFix & read-only Camera Diagnostics (+9 unique)
     "CAMERA::_FORCE_CINEMATIC_VEHICLE_CAM": 0x3D071693B6654C41,
     "CAMERA::IS_CINEMATIC_CAM_RENDERING": 0xCE552407408387F8,
     "CAMERA::_TRIGGER_CINEMATIC_CAM_EXIT": 0x2C3F3E766539A5C9,
+    "CAMERA::IS_CINEMATIC_IDLE_CAM_RENDERING": 0x7A1B32DF74B52D9A,
+    "CAMERA::IS_GAMEPLAY_CAM_RENDERING": 0xB7CB1BED799F158E,
+    "CAMERA::IS_GAMEPLAY_HINT_ACTIVE": 0xFDDC69CD2E8ECC64,
+    "CAMERA::_IS_VEHICLE_CAM_RENDERING": 0x7989721DEFD1FBB7,
+    "CAMERA::GET_GAMEPLAY_CAM_FOV": 0x311391AF095691A5,
+    "CAMERA::GET_FINAL_RENDERED_CAM_FOV": 0xE1AF7095FB508868,
+    # Vehicle Hotwire Bypass (+4 unique; verified 1.0.2.1 hashes from MIT letilav0/VISE stock menu)
+    "VEHICLE::SET_VEHICLE_DOORS_LOCKED": 0xF8A2AA2669087595,
+    "VEHICLE::_SET_VEHICLE_NEEDS_KEYS": 0xE0EF4FFB6A7C23C7,
+    "VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS": 0xEF7185CF3B34C7C6,
+    "VEHICLE::SET_VEHICLE_ENGINE_ON": 0x3465D18749B305EB,
+    # Vehicle Diagnostics read-only dump (+16 unique; verified 1.0.2.1 hashes)
+    "PED::_GET_LAST_VEHICLE_PED_WAS_USING": 0x1BAF6545A8D34CFD,
+    "PLAYER::GET_PLAYERS_LAST_VEHICLE": 0xF4F4E615D069188D,
+    "VEHICLE::GET_CLOSEST_VEHICLE": 0xC9BAE7E4AD0BA2FC,
+    "ENTITY::GET_ENTITY_COORDS": 0x6C660BB25792A0F9,
+    "VEHICLE::IS_VEHICLE_STOLEN": 0x14E9193CDDCCA2CF,
+    "VEHICLE::GET_VEHICLE_CLASS": 0xB9A1D69F41F0839E,
+    "VEHICLE::IS_VEHICLE_DRIVEABLE": 0xF09D8C864792D64E,
+    "VEHICLE::GET_VEHICLE_ENGINE_HEALTH": 0xBC4DDF7E6F240053,
+    "VEHICLE::GET_VEHICLE_BODY_HEALTH": 0x81CC3E91BDEEC47A,
+    "VEHICLE::_VEHICLE_IS_KEY_LOCKED": 0x4ED3FB8C7EAA94AF,
+    "VEHICLE::_SUPPORTS_VEHICLE_KEYS": 0xD7975CEE62DF45D9,
+    "VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS": 0xB0DB962C379802EB,
+    "VEHICLE::GET_VEHICLE_PLATE_TYPE": 0x326D86CE4371B078,
+    "VEHICLE::_IS_VEHICLE_TREATED_AS_MISSION": 0x12AA8DACC19C47DC,
+    "ENTITY::IS_ENTITY_A_MISSION_ENTITY": 0xB24B442EEC7E6F09,
+    "PED::_IS_PED_OPERATING_STOLEN_VEHICLE": 0xEC62D94C3159124C,
+    # DevMode experimental Vehicle Registration (+7 unique; verified 1.0.2.1 hashes)
+    "VEHICLE::SET_VEHICLE_IS_STOLEN": 0x200DA36593CD037E,
+    "VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER": 0x12C6863A44A5C057,
+    "ENTITY::SET_ENTITY_AS_MISSION_ENTITY": 0xF7D1A79123E63D77,
+    "VEHICLE::_ADD_VEHICLE_TO_STORED_STATES": 0xB06B500DCD937238,
+    "VEHICLE::_GET_VEHICLE_MODEL_FROM_ITEM": 0x745232A5EAF4CDBF,
+    "VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT": 0xAC7E989CA0303B7A,
+    "VEHICLE::_GET_CURRENT_VEHICLE_ITEM": 0xDE8970004F3DF5DE,
 }
 
-# 13 unique anchors: 8 core tier + 5 CameraFix detour tier
+# 45 unique anchors: 8 core + 6 CameraFix + 18 Unlock/BankTx/Poll + 5 CameraDiag + 5 VehicleDiag + 3 VehicleReg tier
 EXPECTED_ANCHORS = [
     # Core tier (8)
     ("kRvaTempResolver",      0x01B36C20, "kBytesTempResolver",     24),
@@ -66,12 +101,48 @@ EXPECTED_ANCHORS = [
     ("kRvaFindRecByPedPool",  0x051CCB77, "kBytesFindRecByPedPool", 15),
     ("kRvaMissionFlagSetter", 0x03E95DE0, "kBytesMissionSetter",    15),
     ("kRvaCutscenePredicate", 0x01D7B350, "kBytesCutscenePred",     14),
-    # CameraFix detour tier (5)
+    # CameraFix detour tier (6)
     ("kRvaVehicleCamSetter",  0x03CE3340, "kBytesVehicleSetter",    38),
     ("kRvaCamMgrGetter",      0x04E761D0, "kBytesCamMgrGetter",      8),
     ("kRvaHeadshotRegister",  0x03CDF8F0, "kBytesHeadshotReg",      15),
     ("kRvaVehicleNativeHash", 0x03CD092D, "kBytesVehNativeHash",    10),
     ("kRvaTimeScaleImpl",     0x03E957B0, "kBytesTimeScaleImpl",    16),
+    ("kRvaCamContextUpdate",  0x05069930, "kBytesCamContextUpdate", 16),
+    # UnlockMgr tier (6 call-only code anchors; zero inline patches)
+    ("kRvaUnlockLookupPtr",      0x0093E950, "kBytesUnlockLookupPtr",      11),
+    ("kRvaUnlockReadFlags",      0x0093E920, "kBytesUnlockReadFlags",      11),
+    ("kRvaUnlockEnsureEntry",    0x02B24F80, "kBytesUnlockEnsureEntry",    14),
+    ("kRvaUnlockSetFlags",       0x02B25A80, "kBytesUnlockSetFlags",       13),
+    ("kRvaUnlockWriteFlagsByte", 0x02B25AE0, "kBytesUnlockWriteFlagsByte", 13),
+    ("kRvaUnlockMarkPersist",    0x02B25F00, "kBytesUnlockMarkPersist",    12),
+    ("kRvaLocalPlayerInventory", 0x02EDE700, "kBytesLocalPlayerInventory", 12),
+    ("kRvaItemDefLookup",        0x03338D40, "kBytesItemDefLookup",        12),
+    ("kRvaPathsetStepLookup",    0x03338DB0, "kBytesPathsetStepLookup",    12),
+    ("kRvaBankBalance",          0x00B7C940, "kBytesBankBalance",          16),
+    ("kRvaTotalMoney",           0x00B7CAA0, "kBytesTotalMoney",           16),
+    ("kRvaUnlockDispatcherBulk", 0x02AD1BD0, "kBytesUnlockDispatcherBulk", 14),
+    ("kRvaInvTxBegin",           0x02EC2410, "kBytesInvTxBegin",           16),
+    ("kRvaInvAddItemOpInit",     0x02EBA520, "kBytesInvAddItemOpInit",     16),
+    ("kRvaInvAddItemOpAppend",   0x015A4F20, "kBytesInvAddItemOpAppend",   16),
+    ("kRvaInvAddItemOpDtor",     0x00BFE920, "kBytesInvAddItemOpDtor",     16),
+    ("kRvaInvTxSubmit",          0x00DAABA0, "kBytesInvTxSubmit",          16),
+    ("kRvaUnlockIsUnlocked",     0x01500390, "kBytesUnlockIsUnlocked",     16),
+    # Camera Diagnostics observer tier (5 opt-in DevMode-only anchors; zero patches when DevMode=false)
+    ("kRvaForceCinRenderImpl",   0x03CE3370, "kBytesForceCinRenderImpl",   16),
+    ("kRvaAudioSlowmoActImpl",   0x04C10C20, "kBytesAudioSlowmoActImpl",   16),
+    ("kRvaAudioSlowmoDeactImpl", 0x04C0C450, "kBytesAudioSlowmoDeactImpl", 16),
+    ("kRvaPlayBehaviourById",    0x04166C40, "kBytesPlayBehaviourById",    16),
+    ("kRvaPushBehaviourStack",   0x05761F60, "kBytesPushBehaviourStack",   16),
+    # Vehicle Diagnostics read-only tier (5 call/read anchors; zero inline patches)
+    ("kRvaVehHandleToEntity",    0x00D35050, "kBytesVehHandleToEntity",    16),
+    ("kRvaVehIdToCVehicle",      0x04FC0920, "kBytesVehIdToCVehicle",      16),
+    ("kRvaVehIdToKeysObj",       0x050572A0, "kBytesVehIdToKeysObj",       32),
+    ("kRvaVehIdToEventsObj",     0x008A1820, "kBytesVehIdToEventsObj",     32),
+    ("kRvaStoredVehDetailed",    0x01B67140, "kBytesStoredVehDetailed",    16),
+    # DevMode experimental Vehicle Registration tier (3 call-only 32B anchors; zero inline patches)
+    ("kRvaVehIdToInvComp",       0x04E68150, "kBytesVehIdToInvComp",       32),
+    ("kRvaModelItemKeysImpl",    0x04AAFC20, "kBytesModelItemKeysImpl",    32),
+    ("kRvaInvRemoveItem",        0x02EC0D10, "kBytesInvRemoveItem",        32),
 ]
 
 FORBIDDEN_PATTERNS = [
@@ -103,19 +174,27 @@ def parse_byte_array(text: str, symbol: str) -> bytes:
     return bytes(vals)
 
 
-def locate_target_exe_by_sha256(bin_dir: Path, expected_sha256: str) -> bytes:
-    for cand in sorted(bin_dir.glob("*.exe")):
-        raw = cand.read_bytes()
+def locate_target_exe_by_sha256(target_path: Path, expected_sha256: str) -> bytes:
+    if target_path.is_file():
+        raw = target_path.read_bytes()
         if hashlib.sha256(raw).hexdigest().lower() == expected_sha256.lower():
             return raw
-    raise FileNotFoundError(f"no executable in {bin_dir} matched pinned SHA-256 {expected_sha256}")
+        raise ValueError(f"target executable {target_path} did not match pinned SHA-256 {expected_sha256}")
+    if target_path.is_dir():
+        for cand in sorted(target_path.glob("*.exe")):
+            raw = cand.read_bytes()
+            if hashlib.sha256(raw).hexdigest().lower() == expected_sha256.lower():
+                return raw
+        raise FileNotFoundError(f"no executable in {target_path} matched pinned SHA-256 {expected_sha256}")
+    raise FileNotFoundError(f"KURO_TARGET_EXE path not found: {target_path}")
 
 
 def main() -> int:
-    assert len(EXPECTED_NATIVES) == 36, f"expected 36 unique natives, got {len(EXPECTED_NATIVES)}"
-    assert len(EXPECTED_ANCHORS) == 13, f"expected 13 unique anchors, got {len(EXPECTED_ANCHORS)}"
+    assert len(EXPECTED_NATIVES) == 69, f"expected 69 unique natives, got {len(EXPECTED_NATIVES)}"
+    assert len(EXPECTED_ANCHORS) == 45, f"expected 45 unique anchors, got {len(EXPECTED_ANCHORS)}"
 
     failures = []
+    skipped = []
     passed = 0
 
     def check(cond: bool, msg: str) -> None:
@@ -125,29 +204,39 @@ def main() -> int:
         else:
             failures.append(msg)
 
-    # 1. Verify all 36 native IDs against VISE 1.0.2.1 catalog
-    data = json.loads(MAP.read_text(encoding="utf-8"))
-    natives = data["natives"]
-    for name, expected in EXPECTED_NATIVES.items():
-        matches = [n for n in natives if n["name"] == name]
-        if len(matches) != 1:
-            failures.append(f"{name}: expected 1 map entry, found {len(matches)}")
-            continue
-        entry = matches[0]
-        actual = int(entry["hash"], 16)
-        if actual != expected:
-            failures.append(f"{name}: hash {actual:#018x} != {expected:#018x}")
-        elif not entry.get("rva"):
-            failures.append(f"{name}: missing verified handler RVA")
+    # 1. Optional VISE 1.0.2.1 native catalog verification (set KURO_NATIVE_MAP to enable)
+    map_env = os.environ.get("KURO_NATIVE_MAP", "").strip()
+    if map_env:
+        map_path = Path(map_env)
+        if not map_path.is_file():
+            failures.append(f"KURO_NATIVE_MAP not found: {map_path}")
         else:
-            passed += 1
+            data = json.loads(map_path.read_text(encoding="utf-8"))
+            natives = data["natives"]
+            for name, expected in EXPECTED_NATIVES.items():
+                matches = [n for n in natives if n["name"] == name]
+                if len(matches) != 1:
+                    failures.append(f"{name}: expected 1 map entry, found {len(matches)}")
+                    continue
+                entry = matches[0]
+                actual = int(entry["hash"], 16)
+                if actual != expected:
+                    failures.append(f"{name}: hash {actual:#018x} != {expected:#018x}")
+                elif not entry.get("rva"):
+                    failures.append(f"{name}: missing verified handler RVA")
+                else:
+                    passed += 1
+    else:
+        skipped.append("native catalog (set KURO_NATIVE_MAP)")
 
-    # Verify all 36 constants + VISE::_SHOW_HINT exist in merged source files
+    # Verify all 69 constants + VISE::_SHOW_HINT exist in merged source files
     combined_src = "\n".join([
         (ROOT / "src" / "vise_game.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "pc2" / "vise_game_api.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "cf" / "types.h").read_text(encoding="utf-8"),
         (ROOT / "src" / "cf" / "vise_bridge.cpp").read_text(encoding="utf-8"),
+        (ROOT / "src" / "vehicle_diag.h").read_text(encoding="utf-8"),
+        (ROOT / "src" / "vehicle_reg.h").read_text(encoding="utf-8"),
     ])
     for name, expected in EXPECTED_NATIVES.items():
         check(f"{expected:016X}ull" in combined_src, f"source missing constant {name} ({expected:#018x})")
@@ -161,32 +250,42 @@ def main() -> int:
         for label, pat in FORBIDDEN_PATTERNS:
             check(pat.search(text) is None, f"{src_file.relative_to(ROOT)} contains forbidden {label}")
 
-    # 3. Verify PE identity & all 13 unique byte anchors against target executable (located by pinned SHA-256)
+    # 3. Verify all 45 unique anchor definitions in src/types.h, and optionally verify PE identity + bytes against target executable
     types_src = (ROOT / "src" / "types.h").read_text(encoding="utf-8")
-    exe_bytes = locate_target_exe_by_sha256(BIN_DIR, EXPECTED_EXE_SHA256)
-    sha = hashlib.sha256(exe_bytes).hexdigest()
-    check(sha == EXPECTED_EXE_SHA256, "target exe SHA-256 mismatch")
-    pe_off = struct.unpack_from("<I", exe_bytes, 0x3C)[0]
-    stamp = struct.unpack_from("<I", exe_bytes, pe_off + 8)[0]
-    img_sz = struct.unpack_from("<I", exe_bytes, pe_off + 24 + 56)[0]
-    check(stamp == 0x6AF783D4, f"COFF stamp {hex(stamp)} != 0x6AF783D4")
-    check(img_sz == 184995840, f"SizeOfImage {img_sz} != 184995840")
+    exe_env = os.environ.get("KURO_TARGET_EXE", "").strip()
+    exe_bytes = None
+    if exe_env:
+        try:
+            exe_bytes = locate_target_exe_by_sha256(Path(exe_env), EXPECTED_EXE_SHA256)
+            sha = hashlib.sha256(exe_bytes).hexdigest()
+            check(sha == EXPECTED_EXE_SHA256, "target exe SHA-256 mismatch")
+            pe_off = struct.unpack_from("<I", exe_bytes, 0x3C)[0]
+            stamp = struct.unpack_from("<I", exe_bytes, pe_off + 8)[0]
+            img_sz = struct.unpack_from("<I", exe_bytes, pe_off + 24 + 56)[0]
+            check(stamp == 0x6AF783D4, f"COFF stamp {hex(stamp)} != 0x6AF783D4")
+            check(img_sz == 184995840, f"SizeOfImage {img_sz} != 184995840")
+        except Exception as exc:
+            failures.append(str(exc))
+    else:
+        skipped.append("PE/anchor binary bytes (set KURO_TARGET_EXE)")
 
     for rva_sym, expected_rva, bytes_sym, expected_len in EXPECTED_ANCHORS:
         m = re.search(rf"{rva_sym}\s*=\s*(0x[0-9A-Fa-f]+)u?", types_src)
         check(m is not None and int(m.group(1), 16) == expected_rva, f"types.h RVA mismatch for {rva_sym}")
         arr = parse_byte_array(types_src, bytes_sym)
         check(len(arr) == expected_len, f"{bytes_sym} length {len(arr)} != {expected_len}")
-        file_off = rva_to_file_offset(exe_bytes, expected_rva)
-        actual_bytes = exe_bytes[file_off:file_off + expected_len]
-        check(actual_bytes == arr, f"anchor bytes mismatch in exe for {bytes_sym} at RVA {expected_rva:#x}")
+        if exe_bytes is not None:
+            file_off = rva_to_file_offset(exe_bytes, expected_rva)
+            actual_bytes = exe_bytes[file_off:file_off + expected_len]
+            check(actual_bytes == arr, f"anchor bytes mismatch in exe for {bytes_sym} at RVA {expected_rva:#x}")
 
     if failures:
         print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
         print(f"Summary: {passed} passed, {len(failures)} failed", file=sys.stderr)
         return 1
 
-    print(f"PASS 36/36 unique native IDs (+ VISE::_SHOW_HINT), 13/13 unique anchors, PE identity, and forbidden checks ({passed} checks, 0 failures)")
+    skip_note = f"; skipped: {', '.join(skipped)}" if skipped else ""
+    print(f"PASS 69/69 unique native IDs (+ VISE::_SHOW_HINT), 45/45 unique anchors, PE identity, and forbidden checks ({passed} checks, 0 failures{skip_note})")
     return 0
 
 

@@ -15,10 +15,16 @@ struct MenuInput {
 class MenuInputPoller {
 public:
     MenuInput poll(int hotkeyVk, bool menuOpen) noexcept;
+    // Polls a standalone gameplay hotkey (rising edge, foreground window only, suppressed while menu is open).
+    bool pollActionKey(int actionVk, bool menuOpen) noexcept;
+    // Polls the DevMode camera dump/trace hotkey independently from hotwireKey.
+    bool pollCameraDumpKey(int cameraDumpVk, bool menuOpen) noexcept;
 
 private:
     bool edgeDown(int vk, bool& prevState) noexcept;
     bool prevToggle_ = false;
+    bool prevAction_ = false;
+    bool prevCameraDump_ = false;
     bool prevEsc_ = false;
     bool prevUp_ = false;
     bool prevDown_ = false;

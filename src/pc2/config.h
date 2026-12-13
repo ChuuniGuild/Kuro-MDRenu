@@ -6,6 +6,11 @@
 
 namespace pc2 {
 
+enum class ActivateMode {
+    Hold,    // Default: active while activate key (Mouse3) is held down.
+    Toggle,  // Press activate key once to engage, press again (or press cut / open menu / change seat) to disengage.
+};
+
 enum class ReleaseMode {
     Natural,          // Default: preserve limp state after settle; never auto-call SET_PED_CAN_RAGDOLL(false).
     BlendAfterSettle, // Optional: wait for settle + engineWaitAfterSettleMs, then one FALSE + cutRearmMs re-arm if still 6.
@@ -13,7 +18,8 @@ enum class ReleaseMode {
 
 struct Config {
     // [Keys] — Win32 virtual key codes (defaults follow generation-5 HelixScript controls)
-    int keyActivate = 0x04;  // VK_MBUTTON (Mouse3)
+    int          keyActivate  = 0x04;                // VK_MBUTTON (Mouse3)
+    ActivateMode activateMode = ActivateMode::Hold;  // Default: Hold (Mouse3); optional Toggle
     int keyFreeze   = 0x02;  // VK_RBUTTON (RMB)
     int keyFast     = 0x10;  // VK_SHIFT (gen-5 speed boost 1: x3)
     int keyTurbo    = 0x11;  // VK_CONTROL (gen-5 speed boost 2: x10; Shift+Ctrl = x30)

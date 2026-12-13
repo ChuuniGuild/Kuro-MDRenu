@@ -144,6 +144,12 @@ void parseConfigText(const std::string& text, Config& out) {
         const std::string val = trim(line.substr(eq + 1));
 
         if (section == "keys") {
+            if (key == "activatemode" || key == "activate_mode") {
+                const std::string lv = toLower(val);
+                if (lv == "hold") out.activateMode = ActivateMode::Hold;
+                else if (lv == "toggle") out.activateMode = ActivateMode::Toggle;
+                continue;
+            }
             int vk = 0;
             if (!parseVirtualKey(val, vk)) continue;
             if (key == "activate" || key == "activatekey")      out.keyActivate = vk;

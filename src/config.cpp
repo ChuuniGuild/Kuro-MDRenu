@@ -128,6 +128,19 @@ bool parseHotkeyStrict(const std::string& value, int& vkOut) noexcept {
 }
 
 bool applyPlayerControlKey(const std::string& key, const std::string& val, pc2::Config& pc, std::string& err) {
+    if (key == "activatemode" || key == "activate_mode") {
+        const std::string lv = lower(val);
+        if (lv == "hold") {
+            pc.activateMode = pc2::ActivateMode::Hold;
+            return true;
+        }
+        if (lv == "toggle") {
+            pc.activateMode = pc2::ActivateMode::Toggle;
+            return true;
+        }
+        err = "invalid activateMode (expected hold or toggle)";
+        return false;
+    }
     if (key == "reload" || key == "reloadkey" || key == "hud" || key == "hudkey") {
         // Retired standalone keys; accept cleanly if valid VK or NONE without activating them.
         int dummy = 0;
@@ -321,10 +334,41 @@ bool applyPlayerControlVehicle(const std::string& key, const std::string& val, p
     return true;
 }
 
+bool parseOptionalHotkeyStrict(const std::string& value, int& vkOut) noexcept {
+    const std::string key = lower(trim(value));
+    if (key == "none" || key == "off" || key == "disabled" || key == "0") {
+        vkOut = 0;
+        return true;
+    }
+    return parseHotkeyStrict(value, vkOut);
+}
+
+bool parseUnlockIdListStrict(const std::string& value, std::vector<uint32_t>& idsOut) {
+    idsOut.clear();
+    const std::string t = trim(value);
+    if (t.empty()) return true;
+    std::size_t pos = 0u;
+    while (pos < t.size()) {
+        std::size_t comma = t.find(',', pos);
+        if (comma == std::string::npos) comma = t.size();
+        const std::string item = trim(t.substr(pos, comma - pos));
+        pos = (comma < t.size()) ? (comma + 1u) : t.size();
+        if (item.empty()) return false;
+        uint32_t id = 0u;
+        if (!parseUintStrict(item, id) || id == 0u) return false;
+        if (std::find(idsOut.begin(), idsOut.end(), id) == idsOut.end()) {
+            idsOut.push_back(id);
+        }
+    }
+    return idsOut.size() <= 128u;
+}
+
 bool isKnownSection(const std::string& sec) noexcept {
     return sec == "general" ||
            sec == "playercontrol" || sec == "player_control" ||
+           sec == "noforcedcam" || sec == "no_forced_cam" ||
            sec == "camerafix" || sec == "camera_fix" ||
+           sec == "unlocks" ||
            sec == "keys" || sec == "playercontrol.keys" ||
            sec == "ragdoll" || sec == "playercontrol.ragdoll" ||
            sec == "onfootforce" || sec == "playercontrol.onfootforce" ||
@@ -431,6 +475,30 @@ bool parseUnifiedConfigText(std::string_view text,
                         return false;
                     }
                     fresh.hotkey = vk;
+                } else if (key == "hotwirekey" || key == "hotwire_key") {
+                    int vk = 0;
+                    if (!parseOptionalHotkeyStrict(val, vk)) {
+                        setErr(errorOut, "invalid hotwireKey on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                    fresh.hotwireKey = vk;
+                } else if (key == "devmode" || key == "dev_mode") {
+                    if (!parseBoolStrict(val, fresh.devMode)) {
+                        setErr(errorOut, "invalid boolean for DevMode on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "cameradumpkey" || key == "camera_dump_key") {
+                    int vk = 0;
+                    if (!parseOptionalHotkeyStrict(val, vk)) {
+                        setErr(errorOut, "invalid cameraDumpKey on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                    fresh.cameraDumpKey = vk;
+                } else if (key == "cameraautograb" || key == "camera_auto_grab") {
+                    if (!parseBoolStrict(val, fresh.cameraAutoGrab)) {
+                        setErr(errorOut, "invalid boolean for cameraAutoGrab on line " + std::to_string(lineNo));
+                        return false;
+                    }
                 } else if (key == "storylock" || key == "storyguard") {
                     // Story Lock ALWAYS boots ON and is never persisted OFF. Validate bool syntax only.
                     bool ignored = true;
@@ -455,6 +523,7 @@ bool parseUnifiedConfigText(std::string_view text,
                         return false;
                     }
                 } else if (key == "activate" || key == "activatekey" ||
+                           key == "activatemode" || key == "activate_mode" ||
                            key == "freeze" || key == "freezekey" ||
                            key == "fast" || key == "fastkey" ||
                            key == "turbo" || key == "turbokey" || key == "fast2" || key == "speed2" ||
@@ -579,62 +648,91 @@ bool parseUnifiedConfigText(std::string_view text,
                 continue;
             }
 
-            if (section == "camerafix" || section == "camera_fix") {
+            if (section == "noforcedcam" || section == "no_forced_cam" ||
+                section == "camerafix" || section == "camera_fix") {
                 if (key == "enabled") {
                     if (!parseBoolStrict(val, fresh.cameraFix.enabled)) {
-                        setErr(errorOut, "invalid boolean for CameraFix.enabled on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid boolean for NoForcedCam.enabled on line " + std::to_string(lineNo));
                         return false;
                     }
                 } else if (key == "suppressvehiclecam") {
                     if (!parseBoolStrict(val, fresh.cameraFix.suppressVehicleCam)) {
-                        setErr(errorOut, "invalid boolean for CameraFix.suppressVehicleCam on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid boolean for NoForcedCam.suppressVehicleCam on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "suppresscombatcam") {
+                    if (!parseBoolStrict(val, fresh.cameraFix.suppressCombatCam)) {
+                        setErr(errorOut, "invalid boolean for NoForcedCam.suppressCombatCam on line " + std::to_string(lineNo));
                         return false;
                     }
                 } else if (key == "exitactivecinematics") {
                     if (!parseBoolStrict(val, fresh.cameraFix.exitActiveCinematics)) {
-                        setErr(errorOut, "invalid boolean for CameraFix.exitActiveCinematics on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid boolean for NoForcedCam.exitActiveCinematics on line " + std::to_string(lineNo));
                         return false;
                     }
                 } else if (key == "diagnostics") {
                     if (!parseBoolStrict(val, fresh.cameraFix.diagnostics)) {
-                        setErr(errorOut, "invalid boolean for CameraFix.diagnostics on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid boolean for NoForcedCam.diagnostics on line " + std::to_string(lineNo));
                         return false;
                     }
                 } else if (key == "exitretryms") {
                     uint32_t u = 0u;
                     if (!parseUintStrict(val, u)) {
-                        setErr(errorOut, "invalid uint for CameraFix.exitRetryMs on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid uint for NoForcedCam.exitRetryMs on line " + std::to_string(lineNo));
                         return false;
                     }
                     fresh.cameraFix.exitRetryMs = std::clamp(u, 50u, 10000u);
                 } else if (key == "maxexitattempts") {
                     uint32_t u = 0u;
                     if (!parseUintStrict(val, u)) {
-                        setErr(errorOut, "invalid uint for CameraFix.maxExitAttempts on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid uint for NoForcedCam.maxExitAttempts on line " + std::to_string(lineNo));
                         return false;
                     }
                     fresh.cameraFix.maxExitAttempts = std::clamp(u, 1u, 32u);
                 } else if (key == "observeheadshotregister") {
                     if (!parseBoolStrict(val, fresh.cameraFix.observeHeadshotRegister)) {
-                        setErr(errorOut, "invalid boolean for CameraFix.observeHeadshotRegister on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid boolean for NoForcedCam.observeHeadshotRegister on line " + std::to_string(lineNo));
                         return false;
                     }
                 } else if (key == "scope") {
                     // Retired standalone CameraFix key: validate syntax cleanly and ignore (Story Lock owns scope).
                     cf::Scope ignoredScope = cf::Scope::FreeRoam;
                     if (!cf::parseScopeSpec(val, ignoredScope)) {
-                        setErr(errorOut, "invalid retired CameraFix.scope on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid retired NoForcedCam.scope on line " + std::to_string(lineNo));
                         return false;
                     }
                 } else if (key == "hotkey") {
                     // Retired standalone CameraFix key: validate syntax cleanly and ignore (menu hotkey owns toggle).
                     int ignoredVk = 0;
                     if (!cf::parseHotkeySpec(val, ignoredVk)) {
-                        setErr(errorOut, "invalid retired CameraFix.hotkey on line " + std::to_string(lineNo));
+                        setErr(errorOut, "invalid retired NoForcedCam.hotkey on line " + std::to_string(lineNo));
                         return false;
                     }
                 } else {
-                    setErr(errorOut, "unknown key '" + key + "' in [CameraFix] on line " + std::to_string(lineNo));
+                    setErr(errorOut, "unknown key '" + key + "' in [" + section + "] on line " + std::to_string(lineNo));
+                    return false;
+                }
+                continue;
+            }
+
+            if (section == "unlocks") {
+                if (key == "workshopids" || key == "workshop_ids") {
+                    if (!parseUnlockIdListStrict(val, fresh.unlocks.workshopIds)) {
+                        setErr(errorOut, "invalid Unlocks.workshopIds on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "setvisible" || key == "set_visible") {
+                    if (!parseBoolStrict(val, fresh.unlocks.setVisible)) {
+                        setErr(errorOut, "invalid boolean for Unlocks.setVisible on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "markpersist" || key == "mark_persist") {
+                    if (!parseBoolStrict(val, fresh.unlocks.markPersist)) {
+                        setErr(errorOut, "invalid boolean for Unlocks.markPersist on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else {
+                    setErr(errorOut, "unknown key '" + key + "' in [Unlocks] on line " + std::to_string(lineNo));
                     return false;
                 }
                 continue;
@@ -662,11 +760,14 @@ KuroConfig mergeUnifiedConfigReload(const KuroConfig& lastDisk,
     KuroConfig merged = reloaded;
     if (reloaded.playerControlEnabled == lastDisk.playerControlEnabled) merged.playerControlEnabled = live.playerControlEnabled;
     if (reloaded.playerControl.vehicleEnabled == lastDisk.playerControl.vehicleEnabled) merged.playerControl.vehicleEnabled = live.playerControl.vehicleEnabled;
+    if (reloaded.playerControl.activateMode == lastDisk.playerControl.activateMode) merged.playerControl.activateMode = live.playerControl.activateMode;
     if (reloaded.playerControl.releaseMode == lastDisk.playerControl.releaseMode) merged.playerControl.releaseMode = live.playerControl.releaseMode;
     if (reloaded.cameraFix.enabled == lastDisk.cameraFix.enabled) merged.cameraFix.enabled = live.cameraFix.enabled;
     if (reloaded.cameraFix.suppressVehicleCam == lastDisk.cameraFix.suppressVehicleCam) merged.cameraFix.suppressVehicleCam = live.cameraFix.suppressVehicleCam;
+    if (reloaded.cameraFix.suppressCombatCam == lastDisk.cameraFix.suppressCombatCam) merged.cameraFix.suppressCombatCam = live.cameraFix.suppressCombatCam;
     if (reloaded.cameraFix.exitActiveCinematics == lastDisk.cameraFix.exitActiveCinematics) merged.cameraFix.exitActiveCinematics = live.cameraFix.exitActiveCinematics;
     if (reloaded.cameraFix.diagnostics == lastDisk.cameraFix.diagnostics) merged.cameraFix.diagnostics = live.cameraFix.diagnostics;
+    if (reloaded.cameraAutoGrab == lastDisk.cameraAutoGrab) merged.cameraAutoGrab = live.cameraAutoGrab;
     return merged;
 }
 
@@ -681,6 +782,22 @@ bool loadUnifiedConfigFile(const std::filesystem::path& iniPath,
     std::ostringstream ss;
     ss << file.rdbuf();
     return parseUnifiedConfigText(ss.str(), out, errorOut);
+}
+
+std::wstring resolvePluginDirectory(std::wstring moduleDir) {
+    while (moduleDir.size() > 1u && (moduleDir.back() == L'\\' || moduleDir.back() == L'/')) {
+        moduleDir.pop_back();
+    }
+    const auto slash = moduleDir.find_last_of(L"\\/");
+    const std::wstring leaf = (slash == std::wstring::npos) ? moduleDir : moduleDir.substr(slash + 1u);
+    std::wstring leafLower = leaf;
+    for (wchar_t& ch : leafLower) {
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    if (leafLower == L".vise-hot" && slash != std::wstring::npos && slash > 0u) {
+        return moduleDir.substr(0u, slash);
+    }
+    return moduleDir;
 }
 
 } // namespace kuro

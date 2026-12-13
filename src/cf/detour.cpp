@@ -371,8 +371,9 @@ bool X64Detour::install(void* target,
         return false;
     }
     if (nearPatchLen < 5u || nearPatchLen > 8u ||
-        absPatchLen < 14u || absPatchLen > kMaxPatchLen ||
-        expectedBytes.size() < absPatchLen) {
+        expectedBytes.size() < nearPatchLen ||
+        (!nearRelayOnly && (absPatchLen < 14u || absPatchLen > kMaxPatchLen ||
+                            expectedBytes.size() < absPatchLen))) {
         setErr(outError, "invalid patch lengths or expected byte span");
         return false;
     }

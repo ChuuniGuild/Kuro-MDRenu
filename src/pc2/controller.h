@@ -31,13 +31,17 @@ public:
     const VehicleController& vehicle() const { return vehicle_; }
     bool                     hudVisible() const { return hudVisible_; }
     bool                     lastInVehicle() const noexcept { return lastInVehicle_; }
+    bool                     isToggleLatched() const noexcept { return toggleLatched_; }
+    void                     resetToggle() noexcept { toggleLatched_ = false; }
 
 private:
     void renderHud(IGameApi& api) const;
 
     Config            cfg_{};
-    bool              hudVisible_    = true;
-    bool              lastInVehicle_ = false;
+    bool              hudVisible_          = true;
+    bool              lastInVehicle_       = false;
+    bool              hasPrevVehicleState_ = false;
+    bool              toggleLatched_       = false;
     RagdollSession    ragdoll_{};
     VehicleController vehicle_{};
 };

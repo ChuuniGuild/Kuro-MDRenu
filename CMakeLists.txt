@@ -42,6 +42,7 @@ endif()
 
 # Core Kuro MDRenu library (menu model, unified config, Story Lock, coexistence, split target image, overlay policy)
 add_library(kuro_core STATIC
+    src/camera_diag.cpp
     src/menu_model.cpp
     src/game_bridge.cpp
     src/config.cpp
@@ -52,6 +53,9 @@ add_library(kuro_core STATIC
     src/loader_guard.cpp
     src/overlay_policy.cpp
     src/target_image.cpp
+    src/unlocks.cpp
+    src/vehicle_diag.cpp
+    src/vehicle_reg.cpp
     src/vise_game.cpp
 )
 target_include_directories(kuro_core PUBLIC src sdk/vise)

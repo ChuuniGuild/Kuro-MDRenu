@@ -10,12 +10,17 @@ Controller::Controller(Config cfg)
 void Controller::setConfig(const Config& cfg) {
     cfg_        = cfg;
     hudVisible_ = cfg.hudEnabled;
+    if (cfg_.activateMode != ActivateMode::Toggle) {
+        toggleLatched_ = false;
+    }
 }
 
 void Controller::shutdown(IGameApi& api, uint64_t nowMs) {
     ragdoll_.abortWithoutSnap(api, cfg_, nowMs);
     vehicle_.release(api, cfg_);
-    lastInVehicle_ = false;
+    lastInVehicle_       = false;
+    hasPrevVehicleState_ = false;
+    toggleLatched_       = false;
 }
 
 ReloadHandoff Controller::buildHandoff() const {
@@ -73,7 +78,9 @@ void Controller::tick(IGameApi& api, const InputState& in, uint64_t nowMs) {
 
     const EntityRef ped = api.playerPed();
     if (!ped.valid() || !api.entityExists(ped) || api.isEntityDead(ped)) {
-        lastInVehicle_ = false;
+        lastInVehicle_       = false;
+        hasPrevVehicleState_ = false;
+        toggleLatched_       = false;
         if (ragdoll_.isManaging()) ragdoll_.abortWithoutSnap(api, cfg_, nowMs);
         if (vehicle_.isActive())   vehicle_.release(api, cfg_);
         return;
@@ -85,21 +92,43 @@ void Controller::tick(IGameApi& api, const InputState& in, uint64_t nowMs) {
     const EntityRef veh = api.vehiclePedIsUsing(ped);
     const bool hasValidVeh = veh.valid() && api.entityExists(veh);
     const bool inVehicle   = hasValidVeh || api.isPedInAnyVehicle(ped);
-    lastInVehicle_ = inVehicle;
+    if (hasPrevVehicleState_ && (inVehicle != lastInVehicle_)) {
+        // Clear toggle latch on enter/exit vehicle so toggling in a car never ragdolls you on foot (or vice versa).
+        toggleLatched_ = false;
+    }
+    hasPrevVehicleState_ = true;
+    lastInVehicle_       = inVehicle;
+
+    InputState effective = in;
+    if (cfg_.activateMode == ActivateMode::Toggle) {
+        if (in.cutPressed) {
+            toggleLatched_ = false;
+        } else if (in.activatePressed) {
+            toggleLatched_ = !toggleLatched_;
+        }
+        effective.activateHeld    = toggleLatched_;
+        effective.activatePressed = in.activatePressed && toggleLatched_;
+    } else {
+        toggleLatched_ = false;
+    }
+
     if (inVehicle) {
         if (ragdoll_.isManaging()) {
             ragdoll_.abortWithoutSnap(api, cfg_, nowMs);
         }
         if (cfg_.vehicleEnabled && hasValidVeh) {
-            vehicle_.tick(api, cfg_, in, veh, nowMs);
-        } else if (vehicle_.isActive()) {
-            vehicle_.release(api, cfg_);
+            vehicle_.tick(api, cfg_, effective, veh, nowMs);
+        } else {
+            toggleLatched_ = false;
+            if (vehicle_.isActive()) {
+                vehicle_.release(api, cfg_);
+            }
         }
     } else {
         if (vehicle_.isActive()) {
             vehicle_.release(api, cfg_);
         }
-        ragdoll_.tick(api, cfg_, in, ped, nowMs);
+        ragdoll_.tick(api, cfg_, effective, ped, nowMs);
     }
 
     renderHud(api);

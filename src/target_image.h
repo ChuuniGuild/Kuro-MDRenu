@@ -18,16 +18,32 @@ struct PeIdentity {
 struct TargetImageMatch {
     bool        matched               = false;  // Core tier matched (8/8 core anchors)
     bool        coreMatched           = false;  // Alias of matched for split-tier clarity
-    bool        cameraDetourMatched   = false;  // Core 8/8 AND CameraFix 5/5 (13/13 total)
+    bool        cameraDetourMatched   = false;  // Core 8/8 AND CameraFix 6/6 (14/14 total)
+    bool        unlockMatched         = false;  // Core 8/8 AND Unlock/BankTx/Poll tier 18/18
+    bool        cameraDiagMatched     = false;  // Core 8/8 AND Camera Diagnostics observer tier 5/5
+    bool        vehicleDiagMatched    = false;  // Core 8/8 AND Vehicle Diagnostics read-only tier 5/5
+    bool        vehicleRegMatched     = false;  // Core 8/8 AND DevMode Vehicle Registration tier 3/3
     uintptr_t   imageBase             = 0u;
     uint32_t    sizeOfImage           = 0u;
     uint32_t    coffStamp             = 0u;
     uint32_t    anchorsVerified       = 0u;
     uint32_t    anchorsTotal          = 8u;
     uint32_t    cameraAnchorsVerified = 0u;
-    uint32_t    cameraAnchorsTotal    = 5u;
+    uint32_t    cameraAnchorsTotal    = 6u;
+    uint32_t    unlockAnchorsVerified = 0u;
+    uint32_t    unlockAnchorsTotal    = 18u;
+    uint32_t    cameraDiagAnchorsVerified  = 0u;
+    uint32_t    cameraDiagAnchorsTotal     = 5u;
+    uint32_t    vehicleDiagAnchorsVerified = 0u;
+    uint32_t    vehicleDiagAnchorsTotal    = 5u;
+    uint32_t    vehicleRegAnchorsVerified  = 0u;
+    uint32_t    vehicleRegAnchorsTotal     = 3u;
     std::string detail{};
     std::string cameraDetail{};
+    std::string unlockDetail{};
+    std::string cameraDiagDetail{};
+    std::string vehicleDiagDetail{};
+    std::string vehicleRegDetail{};
 
     uintptr_t va(uint32_t rva) const noexcept {
         return coreMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
@@ -35,6 +51,22 @@ struct TargetImageMatch {
 
     uintptr_t cameraVa(uint32_t rva) const noexcept {
         return cameraDetourMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
+    }
+
+    uintptr_t unlockVa(uint32_t rva) const noexcept {
+        return unlockMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
+    }
+
+    uintptr_t cameraDiagVa(uint32_t rva) const noexcept {
+        return cameraDiagMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
+    }
+
+    uintptr_t vehicleDiagVa(uint32_t rva) const noexcept {
+        return vehicleDiagMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
+    }
+
+    uintptr_t vehicleRegVa(uint32_t rva) const noexcept {
+        return vehicleRegMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
     }
 };
 
@@ -46,10 +78,14 @@ bool       matchesExpectedPeIdentity(const PeIdentity& id) noexcept;
 TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
                                              uintptr_t imageBase,
                                              uint32_t coreVerified,
-                                             uint32_t cameraVerified) noexcept;
+                                             uint32_t cameraVerified,
+                                             uint32_t unlockVerified = 18u,
+                                             uint32_t cameraDiagVerified = 5u,
+                                             uint32_t vehicleDiagVerified = 5u,
+                                             uint32_t vehicleRegVerified = 3u) noexcept;
 
 // Scans mapped virtual memory via VirtualQuery (SEH-guarded) for Americas 1.0.2.1 PE32+
-// matching exact COFF timestamp, SizeOfImage, 8 core anchors, and 5 CameraFix detour anchors.
+// matching exact COFF timestamp, SizeOfImage, 8 core anchors, and 6 CameraFix detour anchors.
 // Camera detour tier mismatch disables CameraFix only; core tier mismatch fails closed.
 TargetImageMatch locateAmericasImage() noexcept;
 

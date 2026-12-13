@@ -60,4 +60,20 @@ MenuInput MenuInputPoller::poll(int hotkeyVk, bool menuOpen) noexcept {
     return out;
 }
 
+bool MenuInputPoller::pollActionKey(int actionVk, bool menuOpen) noexcept {
+    if (menuOpen || actionVk <= 0 || actionVk > 0xFE || !isProcessWindowForeground()) {
+        prevAction_ = false;
+        return false;
+    }
+    return edgeDown(actionVk, prevAction_);
+}
+
+bool MenuInputPoller::pollCameraDumpKey(int cameraDumpVk, bool menuOpen) noexcept {
+    if (menuOpen || cameraDumpVk <= 0 || cameraDumpVk > 0xFE || !isProcessWindowForeground()) {
+        prevCameraDump_ = false;
+        return false;
+    }
+    return edgeDown(cameraDumpVk, prevCameraDump_);
+}
+
 }  // namespace mm

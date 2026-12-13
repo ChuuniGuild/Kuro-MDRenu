@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <windows.h>
 
@@ -21,6 +22,12 @@ constexpr uint64_t kFocusEnabled      = 0xA062B76B21937A68ull;
 constexpr uint64_t kFocusCharge       = 0x8C63A2329E25363Cull;
 constexpr uint64_t kFocusMeter        = 0xCB46515410D66217ull;
 constexpr uint64_t kIsCutscenePlaying = 0x5729033625EDA6F2ull;
+// Vehicle Hotwire Bypass natives (100% verified 1.0.2.1 hashes from MIT letilav0/VISE stock menu):
+constexpr uint64_t kGetVehicleUsing   = 0xE5D157829F6B52FEull;
+constexpr uint64_t kSetVehDoorsLocked = 0xF8A2AA2669087595ull;
+constexpr uint64_t kSetVehHotwireA    = 0xE0EF4FFB6A7C23C7ull;
+constexpr uint64_t kSetVehHotwireB    = 0xEF7185CF3B34C7C6ull;
+constexpr uint64_t kSetVehEngineOn    = 0x3465D18749B305EBull;
 constexpr uint32_t kCharacterKeys[2]  = {0x257E5BACu, 0x2FE5AF54u};
 constexpr int kFocusSlot = 0;
 
@@ -48,6 +55,17 @@ public:
                  resolve("PLAYER::IS_SPECIAL_ABILITY_ENABLED", kFocusEnabled) &&
                  resolve("PLAYER::_CHANGE_PED_SPECIAL_ABILITY_METER", kFocusCharge) &&
                  resolve("PLAYER::_GET_PLAYER_SPECIAL_ABILITY_METER", kFocusMeter);
+        hotwire_ = resolve("PLAYER::PLAYER_PED_ID", kPlayerPedId) &&
+                   resolve("ENTITY::DOES_ENTITY_EXIST", kDoesEntityExist) &&
+                   resolve("PED::GET_VEHICLE_PED_IS_USING", kGetVehicleUsing) &&
+                   resolve("VEHICLE::SET_VEHICLE_DOORS_LOCKED", kSetVehDoorsLocked) &&
+                   resolve("VEHICLE::_SET_VEHICLE_NEEDS_KEYS", kSetVehHotwireA) &&
+                   resolve("VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS", kSetVehHotwireB) &&
+                   resolve("VEHICLE::SET_VEHICLE_ENGINE_ON", kSetVehEngineOn);
+        uint64_t hintId = 0u;
+        if (host_.resolve_native_name("VISE::_SHOW_HINT", &hintId) == VISE_OK && hintId != 0u) {
+            hintNative_ = hintId;
+        }
         return true;
     }
 
@@ -112,35 +130,47 @@ public:
         else if (rawProfile == 5) out.profile = 1;
         else if (rawProfile == 4) out.profile = 2;
         else if (rawProfile == 2) out.profile = 3;
-        else return false;
+        else out.profile = MenuModel::profileFromScore(out.score);
         return true;
     }
 
     bool writeCharacter(int index, int profile, float score, bool setProfile, bool setScore, int condition) override {
         if (!probed_ || !criminal_ || index < 0 || index >= 2 || profile < 0 || profile >= 5 || !std::isfinite(score)) return false;
         const int32_t key = static_cast<int32_t>(kCharacterKeys[index]);
+        const int targetCondition = setProfile ? (profile == 4 ? 3 : condition) : 0;
+
+        CharacterView before{};
+        const bool hadBefore = readCharacter(index, before);
+
         if (setProfile) {
-            vise::NativeCall conditionCall;
-            conditionCall.push_i32(key);
-            conditionCall.push_i32(profile == 4 ? 3 : condition);
-            if (host_.invoke_native(kSetCondition, conditionCall) != VISE_OK) return false;
-            if (profile == 4) return true;
+            if (!hadBefore || before.condition != targetCondition) {
+                vise::NativeCall conditionCall;
+                conditionCall.push_i32(key);
+                conditionCall.push_i32(targetCondition);
+                if (host_.invoke_native(kSetCondition, conditionCall) != VISE_OK) return false;
+            }
         } else if (setScore) {
-            vise::NativeCall conditionCall;
-            conditionCall.push_i32(key);
-            conditionCall.push_i32(0);
-            if (host_.invoke_native(kSetCondition, conditionCall) != VISE_OK) return false;
+            // Setting a score clears Irredeemable override (condition 3 -> 0), matching Kerosene.
+            if (!hadBefore || before.condition == 3) {
+                vise::NativeCall conditionCall;
+                conditionCall.push_i32(key);
+                conditionCall.push_i32(0);
+                if (host_.invoke_native(kSetCondition, conditionCall) != VISE_OK) return false;
+            }
         }
+
+        const float clamped = MenuModel::clampScore(score);
         if (setScore) {
             vise::NativeCall scoreCall;
             scoreCall.push_i32(key);
-            scoreCall.push_f32(MenuModel::clampScore(score));
+            scoreCall.push_f32(clamped);
             if (host_.invoke_native(kSetScore, scoreCall) != VISE_OK) return false;
         }
-        CharacterView check;
+
+        CharacterView check{};
         if (!readCharacter(index, check)) return false;
-        if (setProfile && (check.profile != profile || check.condition != (profile == 4 ? 3 : condition))) return false;
-        if (setScore && std::fabs(check.score - MenuModel::clampScore(score)) >= 0.01f) return false;
+        if (setProfile && (check.profile != profile || check.condition != targetCondition)) return false;
+        if (setScore && std::fabs(check.score - clamped) >= 0.01f) return false;
         return true;
     }
 
@@ -190,6 +220,78 @@ public:
         return true;
     }
 
+    bool hotwireAvailable() const override {
+        return probed_ && hotwire_;
+    }
+
+    bool bypassVehicleHotwire(bool& inVehicleOut) override {
+        inVehicleOut = false;
+        if (!probed_ || !hotwire_) return false;
+
+        const auto ped = playerPed();
+        if (!ped.valid()) return false;
+
+        vise::NativeCall vehCall;
+        vehCall.push_handle(ped);
+        if (host_.invoke_native(kGetVehicleUsing, vehCall) != VISE_OK) return false;
+        const auto veh = vehCall.return_handle();
+        if (!veh.valid()) return false;
+
+        vise::NativeCall existsCall;
+        existsCall.push_handle(veh);
+        if (host_.invoke_native(kDoesEntityExist, existsCall) != VISE_OK || !existsCall.return_bool()) {
+            return false;
+        }
+
+        inVehicleOut = true;
+
+        vise::NativeCall unlockCall;
+        unlockCall.push_handle(veh);
+        unlockCall.push_i32(1);
+        const bool okUnlock = (host_.invoke_native(kSetVehDoorsLocked, unlockCall) == VISE_OK);
+
+        vise::NativeCall hwACall;
+        hwACall.push_handle(veh);
+        hwACall.push_bool(false);
+        const bool okA = (host_.invoke_native(kSetVehHotwireA, hwACall) == VISE_OK);
+
+        vise::NativeCall hwBCall;
+        hwBCall.push_handle(veh);
+        hwBCall.push_bool(false);
+        const bool okB = (host_.invoke_native(kSetVehHotwireB, hwBCall) == VISE_OK);
+
+        vise::NativeCall engCall;
+        engCall.push_handle(veh);
+        engCall.push_bool(true);
+        engCall.push_bool(true);
+        engCall.push_bool(false);
+        const bool okEng = (host_.invoke_native(kSetVehEngineOn, engCall) == VISE_OK);
+
+        return okUnlock && okA && okB && okEng;
+    }
+
+    void showHint(const std::string& text) override {
+        if (!probed_ || hintNative_ == 0u || text.empty()) return;
+        static constexpr char kTitle[] = "Kuro MDRenu";
+        std::array<char, 256> body{};
+        body.fill('\0');
+        std::size_t out = 0u;
+        for (std::size_t i = 0u; i < text.size() && out < 255u; ++i) {
+            const unsigned char c = static_cast<unsigned char>(text[i]);
+            body[out++] = (c < 0x20u || c == 0x7Fu) ? ' ' : static_cast<char>(c);
+        }
+        // VISE::_SHOW_HINT(title_ptr, body_ptr, seconds_f32, f34, f38, f3c, f40) -> i32
+        vise::NativeCall call;
+        call.push_u64(reinterpret_cast<uint64_t>(kTitle));
+        call.push_u64(reinterpret_cast<uint64_t>(body.data()));
+        call.push_f32(3.0f);
+        call.push_u32(0u);
+        call.push_u32(0u);
+        call.push_u32(0u);
+        call.push_u32(0u);
+        (void)host_.invoke_native(hintNative_, call);
+    }
+
 private:
     bool resolve(const char* name, uint64_t expected) {
         if (!host_.has_natives()) return false;
@@ -210,6 +312,8 @@ private:
     bool criminal_ = false;
     bool focus_ = false;
     bool cutscene_ = false;
+    bool hotwire_ = false;
+    uint64_t hintNative_ = 0u;
 };
 
 std::unique_ptr<IGameBridge> makeViseGameBridge(const vise_host_api_v1* host, const mm::TargetImageMatch& target) {

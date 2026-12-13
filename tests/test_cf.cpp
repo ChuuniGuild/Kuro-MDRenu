@@ -284,8 +284,14 @@ void testGeneralForceBitsPreventDirectorExit() {
     CHECK(bridge.exitCalls == 0);
     CHECK(ctrl.stats().exitGuardedByForce == 5u);
 
-    // All force bits clear -> director exit executes
+    // On-foot (+0x3F7 bit 3 clear) skips _TRIGGER_CINEMATIC_CAM_EXIT to avoid stale bit 2
     bridge.forceFlags = {true, 0u, 0u, 0u};
+    ctrl.tick(bridge, ring, 1900u);
+    CHECK(bridge.exitCalls == 0);
+    CHECK(ctrl.stats().exitGuardedByOnFoot == 1u);
+
+    // All force bits clear AND in-vehicle (+0x3F7 bit 3 = 0x08) -> director exit executes
+    bridge.forceFlags = {true, 0u, cf::kCamFlag3F7InVehicleB3, 0u};
     ctrl.tick(bridge, ring, 2000u);
     CHECK(bridge.exitCalls == 1);
 }
@@ -303,7 +309,7 @@ void testExitRetryRateLimitAndBoundedAttempts() {
     cf::CameraFixController ctrl(cfg);
     FakeBridge bridge{};
     bridge.rendering  = true;
-    bridge.forceFlags = {true, 0u, 0u, 0u};
+    bridge.forceFlags = {true, 0u, cf::kCamFlag3F7InVehicleB3, 0u};
     cf::LockFreeEventRing<128u> ring{};
 
     ctrl.tick(bridge, ring, 1000u);  // attempt 1
@@ -798,7 +804,7 @@ void testFailClosedUnknownStatesAndQueryFailure() {
         cf::CameraFixController ctrl(cfg);
         FakeBridge bridge{};
         bridge.rendering  = true;
-        bridge.forceFlags = {true, 0u, 0u, 0u};
+        bridge.forceFlags = {true, 0u, cf::kCamFlag3F7InVehicleB3, 0u};
         cf::LockFreeEventRing<128u> ring{};
 
         // Unknown mission -> passive, zero clear & zero exit calls.
@@ -1165,6 +1171,257 @@ void testLoaderGuardSingleInstance() {
     g2.release();
 }
 
+// 13. CameraFix v0.2 SM3 ContextUpdate (0x05069930) gate policy, SEH helpers, and live 8B near-relay detour.
+struct FakeCamMeta {
+    uint32_t behavHash = 0u;
+};
+
+struct FakeCamContext {
+    FakeCamMeta* meta = nullptr;
+    uint8_t      pad[0x34 - sizeof(FakeCamMeta*)]{};
+    uint8_t      flags = 0u;
+};
+static_assert(offsetof(FakeCamContext, flags) == cf::kCamCtxOffFlags, "FakeCamContext flags offset mismatch");
+
+struct CtxDetourTestState {
+    std::atomic<void*> orig{nullptr};
+    cf::Config         cfg{};
+    cf::CamForceFlags  camFlags{true, 0x11u, cf::kCamFlag3F7InVehicleB3, 0x80u};
+    int                calls = 0;
+    int                clears = 0;
+};
+CtxDetourTestState g_ctxDetourTest{};
+
+void __fastcall testDetourCamContextUpdate(void* ctx, uint32_t forceFlag, uint8_t allowStop) noexcept {
+    ++g_ctxDetourTest.calls;
+    auto fn = reinterpret_cast<cf::CamContextUpdateFn>(g_ctxDetourTest.orig.load(std::memory_order_acquire));
+    uint8_t preFlags = 0u;
+    const bool preOk = cf::readCamContextFlagsGuarded(ctx, preFlags);
+    if (fn) fn(ctx, forceFlag, allowStop);
+    uint8_t postFlags = 0u;
+    uint32_t hash = 0u;
+    const bool postOk = cf::readCamContextFlagsGuarded(ctx, postFlags);
+    const bool hashOk = cf::readCamContextHashGuarded(ctx, hash);
+    if (preOk && postOk) {
+        const auto res = cf::evaluateContextGate(
+            g_ctxDetourTest.cfg, hash, hashOk, preFlags, postFlags,
+            cf::GuardState::Inactive, cf::GuardState::Inactive, g_ctxDetourTest.camFlags);
+        if (res.clearBit0) {
+            if (cf::clearCamContextActiveBitGuarded(ctx)) ++g_ctxDetourTest.clears;
+        }
+    }
+}
+
+void testContextGatePolicyAndLiveNearRelayDetour() {
+    using G = cf::GuardState;
+    using A = cf::ContextGateAction;
+
+    cf::Config cfg{};
+    CHECK(cfg.suppressVehicleCam == true);
+    CHECK(cfg.suppressCombatCam == true);
+
+    cf::Config parsed{};
+    cf::parseConfigText("[CameraFix]\nenabled = true\nsuppressVehicleCam = false\nsuppressCombatCam = false\n", parsed);
+    CHECK(parsed.enabled == true);
+    CHECK(parsed.suppressVehicleCam == false);
+    CHECK(parsed.suppressCombatCam == false);
+
+    cf::Config parsedNew{};
+    cf::parseConfigText("[NoForcedCam]\nenabled = true\nsuppressVehicleCam = false\nsuppressCombatCam = true\n", parsedNew);
+    CHECK(parsedNew.enabled == true);
+    CHECK(parsedNew.suppressVehicleCam == false);
+    CHECK(parsedNew.suppressCombatCam == true);
+
+    cfg.enabled = true;
+    cfg.scope   = cf::Scope::FreeRoam;
+    const cf::CamForceFlags freeRoamVeh{true, 0x11u, cf::kCamFlag3F7InVehicleB3, 0x80u};
+    const cf::CamForceFlags freeRoamFoot{true, 0x11u, 0x00u, 0x80u};
+
+    // Disabled / mission / cutscene / Unknown -> PassThroughDisabled
+    {
+        cf::Config off = cfg;
+        off.enabled = false;
+        auto r = cf::evaluateContextGate(off, cf::kCamBehavHashVehicle, true, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamVeh);
+        CHECK(!r.clearBit0 && r.action == A::PassThroughDisabled);
+        auto rm = cf::evaluateContextGate(cfg, cf::kCamBehavHashVehicle, true, 0x00u, 0x01u, G::Active, G::Inactive, freeRoamVeh);
+        CHECK(!rm.clearBit0 && rm.action == A::PassThroughDisabled);
+        auto rc = cf::evaluateContextGate(cfg, cf::kCamBehavHashCombat, true, 0x00u, 0x01u, G::Inactive, G::Active, freeRoamFoot);
+        CHECK(!rc.clearBit0 && rc.action == A::PassThroughDisabled);
+        auto ru = cf::evaluateContextGate(cfg, cf::kCamBehavHashCombat, true, 0x00u, 0x01u, G::Inactive, G::Unknown, freeRoamFoot);
+        CHECK(!ru.clearBit0 && ru.action == A::PassThroughDisabled);
+    }
+
+    // Vehicle (0x8EDAEADB) & Combat (0xBAEE1CD8) rising/suppressed ticks clear bit 0 independently
+    {
+        auto rv = cf::evaluateContextGate(cfg, cf::kCamBehavHashVehicle, true, 0x00u, 0x09u, G::Inactive, G::Inactive, freeRoamVeh);
+        CHECK(rv.clearBit0 && rv.action == A::SuppressedVehicle);
+        auto rc = cf::evaluateContextGate(cfg, cf::kCamBehavHashCombat, true, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamFoot);
+        CHECK(rc.clearBit0 && rc.action == A::SuppressedCombat);
+
+        // Non-target hashes (class2 0xCE4830CB, idle 0x6279E2B7, invalid hash) pass through untouched
+        auto r2 = cf::evaluateContextGate(cfg, cf::kCamBehavHashClass2, true, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamFoot);
+        CHECK(!r2.clearBit0 && r2.action == A::PassThroughHash);
+        auto r3 = cf::evaluateContextGate(cfg, 0x6279E2B7u, true, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamFoot);
+        CHECK(!r3.clearBit0 && r3.action == A::PassThroughHash);
+        auto rInv = cf::evaluateContextGate(cfg, cf::kCamBehavHashVehicle, false, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamVeh);
+        CHECK(!rInv.clearBit0 && rInv.action == A::PassThroughHash);
+
+        // Per-class toggles work independently
+        cf::Config onlyCombat = cfg;
+        onlyCombat.suppressVehicleCam = false;
+        auto rvOff = cf::evaluateContextGate(onlyCombat, cf::kCamBehavHashVehicle, true, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamVeh);
+        auto rcOn  = cf::evaluateContextGate(onlyCombat, cf::kCamBehavHashCombat, true, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamFoot);
+        CHECK(!rvOff.clearBit0 && rvOff.action == A::PassThroughHash);
+        CHECK(rcOn.clearBit0 && rcOn.action == A::SuppressedCombat);
+
+        cf::Config onlyVeh = cfg;
+        onlyVeh.suppressCombatCam = false;
+        auto rvOn  = cf::evaluateContextGate(onlyVeh, cf::kCamBehavHashVehicle, true, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamVeh);
+        auto rcOff = cf::evaluateContextGate(onlyVeh, cf::kCamBehavHashCombat, true, 0x00u, 0x01u, G::Inactive, G::Inactive, freeRoamFoot);
+        CHECK(rvOn.clearBit0 && rvOn.action == A::SuppressedVehicle);
+        CHECK(!rcOff.clearBit0 && rcOff.action == A::PassThroughHash);
+    }
+
+    // Inactive postBit0, script force flags, unreadable flags, and mid-shot preBit0==1 safety
+    {
+        auto rInact = cf::evaluateContextGate(cfg, cf::kCamBehavHashVehicle, true, 0x00u, 0x08u, G::Inactive, G::Inactive, freeRoamVeh);
+        CHECK(!rInact.clearBit0 && rInact.action == A::PassThroughInactive);
+
+        const cf::CamForceFlags f3f6{true, cf::kCamFlag3F6GenBit6, 0x08u, 0u};
+        const cf::CamForceFlags f3f7b0{true, 0u, cf::kCamFlag3F7GenBit0, 0u};
+        const cf::CamForceFlags f3f7b5{true, 0u, cf::kCamFlag3F7VehBit5, 0u};
+        const cf::CamForceFlags f3f9{true, 0u, 0u, cf::kCamFlag3F9GenBit1};
+        const cf::CamForceFlags fBad{false, 0u, 0u, 0u};
+        CHECK(cf::evaluateContextGate(cfg, cf::kCamBehavHashVehicle, true, 0u, 1u, G::Inactive, G::Inactive, f3f6).action == A::PassThroughForce);
+        CHECK(cf::evaluateContextGate(cfg, cf::kCamBehavHashCombat,  true, 0u, 1u, G::Inactive, G::Inactive, f3f7b0).action == A::PassThroughForce);
+        CHECK(cf::evaluateContextGate(cfg, cf::kCamBehavHashVehicle, true, 0u, 1u, G::Inactive, G::Inactive, f3f7b5).action == A::PassThroughForce);
+        CHECK(cf::evaluateContextGate(cfg, cf::kCamBehavHashCombat,  true, 0u, 1u, G::Inactive, G::Inactive, f3f9).action == A::PassThroughForce);
+        CHECK(cf::evaluateContextGate(cfg, cf::kCamBehavHashVehicle, true, 0u, 1u, G::Inactive, G::Inactive, fBad).action == A::PassThroughForce);
+
+        // Mid-shot toggle ON (preBit0 == 1) lets active provider exit cleanly instead of yanking bit 0
+        auto rMid = cf::evaluateContextGate(cfg, cf::kCamBehavHashCombat, true, 0x01u, 0x05u, G::Inactive, G::Inactive, freeRoamFoot);
+        CHECK(!rMid.clearBit0 && rMid.action == A::PassThroughInFlight);
+    }
+
+    // SEH-guarded context read/write helpers
+    {
+        uint8_t fl = 0xFFu;
+        uint32_t h = 0xFFFFFFFFu;
+        CHECK(!cf::readCamContextFlagsGuarded(nullptr, fl));
+        CHECK(!cf::readCamContextHashGuarded(nullptr, h));
+        CHECK(!cf::clearCamContextActiveBitGuarded(nullptr));
+
+        FakeCamMeta meta{cf::kCamBehavHashCombat};
+        FakeCamContext ctx{};
+        ctx.meta = nullptr;
+        CHECK(!cf::readCamContextHashGuarded(&ctx, h));
+        ctx.meta  = &meta;
+        ctx.flags = 0x0Du;  // bit0 | bit2 | bit3
+        CHECK(cf::readCamContextFlagsGuarded(&ctx, fl) && fl == 0x0Du);
+        CHECK(cf::readCamContextHashGuarded(&ctx, h) && h == cf::kCamBehavHashCombat);
+        CHECK(cf::clearCamContextActiveBitGuarded(&ctx));
+        CHECK(ctx.flags == 0x0Cu);  // ONLY bit 0 cleared; bits 2 & 3 preserved
+    }
+
+    // HookEventKind::ContextGate drain log check
+    {
+        cf::LockFreeEventRing<128u> ring{};
+        cf::HookEvent ev{};
+        ev.kind          = cf::HookEventKind::ContextGate;
+        ev.contextAction = A::SuppressedCombat;
+        ev.behavHash     = cf::kCamBehavHashCombat;
+        ev.preFlags      = 0x00u;
+        ev.postFlags     = 0x01u;
+        ev.missionState  = G::Inactive;
+        ev.cutsceneState = G::Inactive;
+        ev.returnAddress = 0x1450697FFull;
+        ev.timestampMs   = 5000u;
+        CHECK(ring.tryPush(ev));
+        FakeBridge bridge{};
+        cf::CameraFixController ctrl(cfg);
+        ctrl.tick(bridge, ring, 5000u);
+        bool sawCtxLog = false;
+        for (const auto& line : bridge.logs) {
+            if (line.find("contextGate hash=0xBAEE1CD8 action=suppressed_combat") != std::string::npos) {
+                sawCtxLog = true;
+            }
+        }
+        CHECK(sawCtxLog);
+    }
+
+    // Real 8-byte atomic nearRelayOnly detour test on exact kBytesCamContextUpdate (0x05069930) prologue
+    {
+        uint8_t relocOut[64]{};
+        const auto rel = cf::relocateX64Prologue(
+            cf::kBytesCamContextUpdate.data(), cf::kCamContextUpdateNearPatchLen,
+            cf::kPreferredImageBase + cf::kRvaCamContextUpdate, relocOut, sizeof(relocOut));
+        CHECK(rel.ok && rel.outBytes == 8u && rel.relocCount == 0u);
+
+        void* page = VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        CHECK(page != nullptr);
+        if (page) {
+            // Synthetic target matching the exact 16-byte ContextUpdate anchor, then setting [rsi+0x34] |= 1 and returning:
+            //   +00 (16): kBytesCamContextUpdate (push rsi/rdi/rbp/rbx; sub rsp,0x28; mov rsi,rcx; mov cl,[rcx+0x34]; mov ebp,edx)
+            //   +16 (4):  80 4E 34 01   or byte ptr [rsi+0x34], 1
+            //   +20 (9):  48 83 C4 28 5B 5D 5F 5E C3   add rsp,0x28; pop rbx/rbp/rdi/rsi; ret
+            std::vector<uint8_t> code(cf::kBytesCamContextUpdate.begin(), cf::kBytesCamContextUpdate.end());
+            const uint8_t body[] = {
+                0x80u, 0x4Eu, 0x34u, 0x01u,
+                0x48u, 0x83u, 0xC4u, 0x28u, 0x5Bu, 0x5Du, 0x5Fu, 0x5Eu, 0xC3u
+            };
+            code.insert(code.end(), std::begin(body), std::end(body));
+            std::memcpy(page, code.data(), code.size());
+            FlushInstructionCache(GetCurrentProcess(), page, code.size());
+
+            g_ctxDetourTest.orig.store(nullptr, std::memory_order_release);
+            g_ctxDetourTest.cfg = cfg;
+            g_ctxDetourTest.cfg.enabled = true;
+            g_ctxDetourTest.camFlags = {true, 0x11u, cf::kCamFlag3F7InVehicleB3, 0x80u};
+            g_ctxDetourTest.calls = 0;
+            g_ctxDetourTest.clears = 0;
+
+            cf::X64Detour det{};
+            std::string err;
+            const bool installed = det.install(
+                page, reinterpret_cast<void*>(&testDetourCamContextUpdate),
+                cf::kBytesCamContextUpdate,
+                cf::kCamContextUpdateNearPatchLen,
+                cf::kCamContextUpdateAbsPatchLen,
+                &g_ctxDetourTest.orig, &err,
+                /*forceAbsFallback=*/false,
+                /*nearRelayOnly=*/true);
+            CHECK(installed && det.mode() == cf::DetourMode::NearRelayAtomic && det.patchLen() == 8u);
+
+            auto fn = reinterpret_cast<cf::CamContextUpdateFn>(page);
+            FakeCamMeta vehMeta{cf::kCamBehavHashVehicle};
+            FakeCamMeta otherMeta{cf::kCamBehavHashClass2};
+            FakeCamContext vehCtx{};
+            vehCtx.meta  = &vehMeta;
+            vehCtx.flags = 0x00u;
+
+            // Frame 1 & Frame 2: vehicle context bit 0 stays cleared by induction!
+            fn(&vehCtx, 0u, 1u);
+            CHECK((vehCtx.flags & cf::kCamCtxFlagActiveBit0) == 0u);
+            fn(&vehCtx, 0u, 1u);
+            CHECK((vehCtx.flags & cf::kCamCtxFlagActiveBit0) == 0u);
+            CHECK(g_ctxDetourTest.calls == 2 && g_ctxDetourTest.clears == 2);
+
+            // Non-target class2 context passes through with bit 0 set!
+            FakeCamContext otherCtx{};
+            otherCtx.meta  = &otherMeta;
+            otherCtx.flags = 0x00u;
+            fn(&otherCtx, 0u, 1u);
+            CHECK((otherCtx.flags & cf::kCamCtxFlagActiveBit0) == 1u);
+            CHECK(g_ctxDetourTest.calls == 3 && g_ctxDetourTest.clears == 2);
+
+            CHECK(det.restoreTargetBytes());
+            CHECK(det.releaseTrampoline(&g_ctxDetourTest.orig, nullptr));
+            CHECK(std::memcmp(page, code.data(), code.size()) == 0);
+            (void)VirtualFree(page, 0, MEM_RELEASE);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1181,6 +1438,7 @@ int main() {
     testLoaderGuardSingleInstance();
     testFailClosedUnknownStatesAndQueryFailure();
     testOrderedShutdownWithSyntheticInFlightCallback();
+    testContextGatePolicyAndLiveNearRelayDetour();
 
     std::printf("CameraFix offline tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

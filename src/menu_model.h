@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -9,8 +10,10 @@ namespace kuro {
 inline constexpr int kCharacterCount = 2;
 inline constexpr int kProfileCount = 5;
 inline constexpr int kMaxRows = 10;
+inline constexpr const char* kDevModeWarning =
+    "Don't report issues with this on unless told to do so.";
 
-enum class Page { Home, Criminal, Focus, PlayerControl, CameraFix };
+enum class Page { Home, Criminal, Focus, PlayerControl, CameraFix, ToolsUnlocks, CyberpunkWip };
 enum class RowKind { Link, Choice, Adjust, Toggle, Action, Info };
 
 enum class ActionType {
@@ -24,11 +27,23 @@ enum class ActionType {
     ToggleStoryLock,
     TogglePlayerControl,
     TogglePlayerControlVehicle,
+    TogglePlayerControlActivateMode,
     TogglePlayerControlReleaseMode,
     ToggleCameraFix,
     ToggleCameraFixSuppressVehicle,
+    ToggleCameraFixSuppressCombat,
     ToggleCameraFixExitCinematics,
     ToggleCameraFixDiagnostics,
+    BypassVehicleHotwire,
+    UnlockBankAccount,
+    UnlockWorkshops,
+    ToggleUnlockPollRecord,
+    DumpUnlockSnapshot,
+    DumpVehicleInfo,
+    RegisterCurrentVehicle,
+    DumpCameraSnapshot,
+    ToggleCameraTraceRecord,
+    ToggleCameraAutoGrab,
     ReloadConfig,
 };
 
@@ -59,6 +74,7 @@ struct PlayerControlView {
     bool standaloneConflict = false;
     bool enabled = false;
     bool vehicleEnabled = true;
+    bool toggleActivate = false;
     bool blendAfterSettle = false;
     bool menuPaused = false;
     std::string phase = "Idle";
@@ -73,26 +89,53 @@ struct CameraFixView {
     bool detourInstalled = false;
     bool enabled = false;
     bool suppressVehicleCam = true;
+    bool suppressCombatCam = true;
     bool exitActiveCinematics = true;
     bool diagnostics = true;
     CameraStatusKind statusKind = CameraStatusKind::Inactive;
     std::string status = "Inactive";
     std::string detourDetail = "Not installed";
     std::string detail;
+    bool        cameraDiagReady         = false;
+    bool        cameraTraceRecording    = false;
+    bool        cameraAutoGrab          = true;
+    bool        cameraRollingArmed      = false;
+    uint32_t    cameraTraceRemainingSec = 0u;
+    std::string cameraDumpKeyLabel      = "O";
+};
+
+struct ToolsUnlocksView {
+    bool        hotwireAvailable    = false;
+    std::string hotwireKeyLabel     = "L";
+    bool        unlockEngineReady   = false;
+    bool        unlockTableLoaded   = false;
+    uint32_t    workshopsConfigured = 0u;
+    uint32_t    workshopsUnlocked   = 0u;
+    bool        bankInventoryLoaded = false;
+    bool        bankReady           = false;
+    bool        bankSeeding         = false;
+    int64_t     bankBalance         = 0;
+    bool        pollRecording       = false;
+    uint32_t    pollRemainingSec    = 0u;
+    bool        vehicleRegReady     = false;
+    bool        vehicleRegBusy      = false;
+    std::string unlockEngineDetail;
 };
 
 struct FeatureView {
     std::array<CharacterView, kCharacterCount> characters{};
     StoryState story;
-    bool storyBlocked = false;   // Gates ONLY Criminal Profile and CameraFix (never PlayerControl or Focus)
+    bool storyBlocked = false;   // Gates Criminal Profile, CameraFix, and Unlock writes (never PlayerControl, Focus, or Hotwire Bypass)
     bool criminalAvailable = false;
     bool focusAvailable = false;
     bool focusEnabled = false;
     bool unlimitedFocus = false;
     bool storyLock = true;       // Default ON, session-only, never persisted OFF
+    bool devMode = false;        // Default OFF from KuroMDRenu.ini [General] DevMode
     float focusMeter = 0.0f;
     PlayerControlView playerControl;
     CameraFixView cameraFix;
+    ToolsUnlocksView toolsUnlocks;
     std::string status;
 };
 
@@ -149,6 +192,7 @@ public:
     static const char* profileName(int index);
     static float clampScore(float value);
     static int profileFromScore(float score);
+    static float presetScoreForProfile(int profile);
 };
 
 } // namespace kuro

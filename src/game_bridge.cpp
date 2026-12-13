@@ -23,16 +23,20 @@ FeatureView FeatureService::snapshot() {
     out.unlimitedFocus = unlimitedFocus_;
 
     if (submodules_) {
+        out.devMode       = submodules_->queryDevMode();
         out.playerControl = submodules_->queryPlayerControlView();
         out.cameraFix     = submodules_->queryCameraFixView(out.storyLock, out.storyBlocked);
+        out.toolsUnlocks  = submodules_->queryToolsUnlocksView(bridge_.hotwireAvailable());
+    } else {
+        out.toolsUnlocks.hotwireAvailable = bridge_.hotwireAvailable();
     }
 
     if (out.storyBlocked) {
         out.status = !out.story.known
-            ? "Story Lock: story state unknown (Criminal & CameraFix blocked)"
+            ? "Story Lock: story state unknown (Criminal & No Forced Cam blocked)"
             : (out.story.mission
-                   ? "Story Lock: mission active (Criminal & CameraFix blocked)"
-                   : "Story Lock: cutscene active (Criminal & CameraFix blocked)");
+                   ? "Story Lock: mission active (Criminal & No Forced Cam blocked)"
+                   : "Story Lock: cutscene active (Criminal & No Forced Cam blocked)");
     } else if (!out.storyLock) {
         out.status = "Story Lock: OFF (session-only)";
     } else if (!bridge_.isProbed()) {
@@ -55,14 +59,58 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         model.setFeedback("Story Lock blocked Criminal Profile change: mission/cutscene active or state unknown");
         return;
     }
+    if (action.type == ActionType::UnlockBankAccount && storyBlocked()) {
+        model.setFeedback("Story Lock blocked Bank Unlock: mission/cutscene active or state unknown");
+        return;
+    }
+    if (action.type == ActionType::UnlockWorkshops && storyBlocked()) {
+        model.setFeedback("Story Lock blocked Workshop Unlock: mission/cutscene active or state unknown");
+        return;
+    }
+
+    const bool isDevOnlyAction =
+        action.type == ActionType::ToggleUnlockPollRecord ||
+        action.type == ActionType::DumpUnlockSnapshot ||
+        action.type == ActionType::DumpVehicleInfo ||
+        action.type == ActionType::RegisterCurrentVehicle ||
+        action.type == ActionType::DumpCameraSnapshot ||
+        action.type == ActionType::ToggleCameraTraceRecord ||
+        action.type == ActionType::ToggleCameraAutoGrab;
+    if (isDevOnlyAction && (!submodules_ || !submodules_->queryDevMode())) {
+        model.setFeedback("Enable DevMode = true in KuroMDRenu.ini to use diagnostic dump tools");
+        return;
+    }
+    if (action.type == ActionType::RegisterCurrentVehicle && storyBlocked()) {
+        model.setFeedback("Story Lock blocked Register Current Car: mission/cutscene active or state unknown");
+        return;
+    }
 
     switch (action.type) {
     case ActionType::SetProfile: {
         if (action.character < 0 || action.character >= kCharacterCount) return;
         const int profile = std::clamp(action.index, 0, kProfileCount - 1);
-        const float score = profile == 4 ? 0.0f : (profile == 0 ? 0.0f : profile == 1 ? -26.0f : profile == 2 ? -56.0f : -85.0f);
+        const float score = MenuModel::presetScoreForProfile(profile);
         if (bridge_.writeCharacter(action.character, profile, score, true, profile != 4, 0)) {
-            model.setFeedback(std::string(action.character == 0 ? "Jason" : "Lucia") + " profile set to " + MenuModel::profileName(profile));
+            CharacterView after{};
+            const bool readOk = bridge_.readCharacter(action.character, after);
+            if (readOk) {
+                model.profilePick[action.character]  = after.profile;
+                model.scorePick[action.character]    = MenuModel::clampScore(std::round(after.score));
+                model.profileKnown[action.character] = true;
+            } else {
+                model.profilePick[action.character] = profile;
+                if (profile != 4) model.scorePick[action.character] = score;
+                model.profileKnown[action.character] = false;
+            }
+            const int shownScore = static_cast<int>(model.scorePick[action.character]);
+            const std::string who = (action.character == 0) ? "Jason" : "Lucia";
+            if (profile == 4) {
+                model.setFeedback(who + " set to Irredeemable (condition 3 override; score " +
+                                  std::to_string(shownScore) + ")");
+            } else {
+                model.setFeedback(who + " set to " + MenuModel::profileName(profile) +
+                                  " (score " + std::to_string(shownScore) + ")");
+            }
             captureLock(action.character);
         } else {
             model.setFeedback("The game did not accept that profile change");
@@ -71,9 +119,19 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
     }
     case ActionType::SetScore: {
         if (action.character < 0 || action.character >= kCharacterCount) return;
-        const float score = MenuModel::clampScore(action.value);
-        if (bridge_.writeCharacter(action.character, MenuModel::profileFromScore(score), score, false, true, 0)) {
-            model.setFeedback("Score set to " + std::to_string(static_cast<int>(score)));
+        const float score = MenuModel::clampScore(std::round(action.value));
+        const int expectedProfile = MenuModel::profileFromScore(score);
+        if (bridge_.writeCharacter(action.character, expectedProfile, score, false, true, 0)) {
+            CharacterView after{};
+            const bool readOk = bridge_.readCharacter(action.character, after);
+            const int finalProfile = readOk ? after.profile : expectedProfile;
+            const float finalScore = readOk ? MenuModel::clampScore(std::round(after.score)) : score;
+            model.profilePick[action.character]  = finalProfile;
+            model.scorePick[action.character]    = finalScore;
+            model.profileKnown[action.character] = readOk;
+            const std::string who = (action.character == 0) ? "Jason" : "Lucia";
+            model.setFeedback(who + " score set to " + std::to_string(static_cast<int>(finalScore)) +
+                              " (" + MenuModel::profileName(finalProfile) + ")");
             captureLock(action.character);
         } else {
             model.setFeedback("The game did not accept that score change");
@@ -106,8 +164,8 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
             submodules_->onStoryLockChanged(storyLock_);
         }
         model.setFeedback(storyLock_
-                              ? "Story Lock ON: CameraFix & Criminal Profile pause in missions/cutscenes"
-                              : "Story Lock OFF (session-only): CameraFix & Criminal Profile ignore mission/cutscene lock");
+                              ? "Story Lock ON: No Forced Cam & Criminal Profile pause in missions/cutscenes"
+                              : "Story Lock OFF (session-only): No Forced Cam & Criminal Profile ignore mission/cutscene lock");
         break;
     case ActionType::TogglePlayerControl:
         if (submodules_) {
@@ -120,6 +178,13 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         if (submodules_) {
             std::string fb;
             (void)submodules_->togglePlayerControlVehicle(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::TogglePlayerControlActivateMode:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->togglePlayerControlActivateMode(fb);
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;
@@ -144,6 +209,13 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;
+    case ActionType::ToggleCameraFixSuppressCombat:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->toggleCameraFixSuppressCombat(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
     case ActionType::ToggleCameraFixExitCinematics:
         if (submodules_) {
             std::string fb;
@@ -155,6 +227,80 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         if (submodules_) {
             std::string fb;
             (void)submodules_->toggleCameraFixDiagnostics(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::BypassVehicleHotwire: {
+        bool inVehicle = false;
+        if (bridge_.bypassVehicleHotwire(inVehicle)) {
+            model.setFeedback("Vehicle unlocked & hotwire bypassed");
+        } else if (!inVehicle) {
+            model.setFeedback("Not in a vehicle");
+        } else {
+            model.setFeedback("Hotwire bypass unavailable");
+        }
+        break;
+    }
+    case ActionType::UnlockBankAccount:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->unlockBankAccount(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::UnlockWorkshops:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->unlockWorkshops(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleUnlockPollRecord:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->toggleUnlockPollRecord(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::DumpUnlockSnapshot:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->dumpUnlockSnapshot(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::DumpVehicleInfo:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->dumpVehicleInfo(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::RegisterCurrentVehicle:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->registerCurrentVehicle(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::DumpCameraSnapshot:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->dumpCameraSnapshot(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleCameraTraceRecord:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->toggleCameraTraceRecord(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleCameraAutoGrab:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->toggleCameraAutoGrab(fb);
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;
@@ -205,8 +351,7 @@ void FeatureService::tick(double nowSeconds) {
         if (!bridge_.readCharacter(i, now)) continue;
         if (now.condition != lockCondition_[i] || std::fabs(now.score - lockScore_[i]) >= 0.5f) {
             const int profile = lockCondition_[i] == 3 ? 4 : MenuModel::profileFromScore(lockScore_[i]);
-            const float score = profile == 4 ? 0.0f : lockScore_[i];
-            if (bridge_.writeCharacter(i, profile, score, true, profile != 4, lockCondition_[i])) {
+            if (bridge_.writeCharacter(i, profile, lockScore_[i], true, true, lockCondition_[i])) {
                 CharacterView check;
                 lockKnown_[i] = bridge_.readCharacter(i, check) &&
                                 check.condition == lockCondition_[i] &&
