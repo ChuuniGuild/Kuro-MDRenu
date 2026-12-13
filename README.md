@@ -22,8 +22,7 @@ Kuro MDRenu is a unified VISE menu and mod base for **Live Action Roleplay**. It
 ## Install
 
 1. Close the game.
-2. Remove standalone `PlayerControl.asi` and `CameraFix.asi` from the VISE `plugins` folder.
-3. Copy the release contents into `plugins`:
+2. Copy the release contents into `plugins`:
 
 ```text
 plugins\
