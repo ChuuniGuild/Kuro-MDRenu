@@ -84,6 +84,14 @@ public:
         feedbackOut = "Experimental vehicle registration unavailable";
         return false;
     }
+    virtual bool registerCurrentVehiclePns(std::string& feedbackOut) {
+        feedbackOut = "Alternate Game PnS vehicle registration unavailable";
+        return false;
+    }
+    virtual bool togglePaynSprayObserver(std::string& feedbackOut) {
+        feedbackOut = "Pay 'n' Spray observer unavailable";
+        return false;
+    }
     virtual bool queryDevMode() const noexcept { return false; }
     virtual bool dumpCameraSnapshot(std::string& feedbackOut) {
         feedbackOut = "Camera diagnostics unavailable";

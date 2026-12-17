@@ -21,11 +21,11 @@ Kuro MDRenu additions:
 - No Forced Cam v0.2 (cf_core, formerly CameraFix): forced vehicle slow-mo and combat headshot killcam suppression with atomic near-relay x64 detours,
   lock-free diagnostics, and two-phase teardown.
 - Tools & Unlocks: vehicle Hotwire Bypass, cleanroom Bank Account Unlock, and opt-in DevMode diagnostics / experimental vehicle registration.
-- Unified VISE C ABI 1.1 integration (v0.3.2 / v0.4.0), Story Lock, input guard, coexistence checks,
+- Unified VISE C ABI 1.1–1.5 integration (v0.3.2 / v0.4.0 / v0.5.0), Story Lock, input guard, coexistence checks,
   split target-image identity, strict config parser, and Win98 double-buffered overlay.
 
 VISE:
-- Public C ABI 1.1 headers from letilav0/VISE v0.3.2 / v0.4.0, MIT License.
+- Public C ABI 1.5 headers from letilav0/VISE v0.5.0 (backward-compatible with v0.3.2 / v0.4.0), MIT License.
 - Full license in LICENSE-VISE.txt. VISE runtime is not bundled or modified.
 - Zero ViceHook.dll dependency.
 

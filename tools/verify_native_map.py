@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify all 69 unique native IDs (+ VISE::_SHOW_HINT), 45 unique anchors, PE identity, and forbidden patterns."""
+"""Verify all 104 unique native IDs (+ VISE::_SHOW_HINT), 56 unique anchors, PE identity, and forbidden patterns."""
 import hashlib
 import json
 import os
@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_EXE_SHA256 = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"
 
-# 69 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+16), and VehicleReg (+7)
+# 104 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+38), VehicleReg (+17), and GamePns (+3)
 EXPECTED_NATIVES = {
     # Kuro core (11)
     "PLAYER::PLAYER_PED_ID": 0x6471F11FF69D8A77,
@@ -80,17 +80,53 @@ EXPECTED_NATIVES = {
     "VEHICLE::_IS_VEHICLE_TREATED_AS_MISSION": 0x12AA8DACC19C47DC,
     "ENTITY::IS_ENTITY_A_MISSION_ENTITY": 0xB24B442EEC7E6F09,
     "PED::_IS_PED_OPERATING_STOLEN_VEHICLE": 0xEC62D94C3159124C,
-    # DevMode experimental Vehicle Registration (+7 unique; verified 1.0.2.1 hashes)
+    "VEHICLE::_GET_MOD_ITEMS_ON_VEHICLE": 0xA94B764BC661FD57,
+    "PLAYER::_HAS_PLAYER_STORED_CURRENT_VEHICLE": 0x822CE9FAF9E9B7DE,
+    "VEHICLE::_GET_IS_VEHICLE_PARKED_AND_UNCLAIMED": 0x55884961C95B8932,
+    "VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE": 0x5F92584040AFFA8B,
+    "VEHICLE::_GET_ITEM_VARIANT": 0x3B68CCEB6494CEB8,
+    "DECORATOR::DECOR_IS_REGISTERED_AS_TYPE": 0x3F960D8D8DCAAD87,
+    "DECORATOR::DECOR_EXIST_ON": 0xCB9B2320262E3240,
+    "DECORATOR::DECOR_GET_BOOL": 0x8E544E68210C0E4F,
+    "DECORATOR::DECOR_GET_INT": 0x889D0264BB249D8D,
+    "AITRANSPORT::GET_TRANSPORT_CONFIG_FLAG": 0x33E332430C7D36D3,
+    "ENTITY::_GET_OWNED_ENTITY": 0x1717D2008BA47666,
+    "PLAYER::GET_PLAYER_INDEX": 0x26A8372BB81C7A4F,
+    "PLAYER::_GET_PLAYER_CHARACTER_HASH": 0x6BB683FC651CCE47,
+    "AUDIO::_GET_ENTITY_RADIO_IS_ON": 0x2D6C7D8A73506B74,
+    "AUDIO::_GET_ENTITY_RADIO_STATION": 0x383462BD52AD0E50,
+    "VEHICLE::IS_BIG_VEHICLE": 0x3B8DE6D73078E050,
+    "ITEMDATABASE::ITEMDATABASE_FILLOUT_ITEM_INFO": 0x4023EC4D016F5443,
+    "ITEMDATABASE::_ITEMDATABASE_GET_HAS_SLOT_COUNT": 0xA86288EFBB6EAF97,
+    "ITEMDATABASE::_ITEMDATABASE_GET_HAS_SLOT_INFO": 0x817C893075642F24,
+    "ITEMDATABASE::_ITEMDATABASE_DOES_ITEM_HAVE_TAG": 0xA52A97A900A04A9F,
+    "ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY": 0x55B7A478431ADA8F,
+    "INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED": 0x5C09919CEC2DCB5D,
+    # DevMode experimental Vehicle Registration (+17 unique; verified 1.0.2.1 hashes)
     "VEHICLE::SET_VEHICLE_IS_STOLEN": 0x200DA36593CD037E,
     "VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER": 0x12C6863A44A5C057,
-    "ENTITY::SET_ENTITY_AS_MISSION_ENTITY": 0xF7D1A79123E63D77,
     "VEHICLE::_ADD_VEHICLE_TO_STORED_STATES": 0xB06B500DCD937238,
     "VEHICLE::_GET_VEHICLE_MODEL_FROM_ITEM": 0x745232A5EAF4CDBF,
     "VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT": 0xAC7E989CA0303B7A,
     "VEHICLE::_GET_CURRENT_VEHICLE_ITEM": 0xDE8970004F3DF5DE,
+    "VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE": 0xBAF45734DD937C4E,
+    "VEHICLE::SET_VEHICLE_NEEDS_TO_BE_HOTWIRED": 0xE645C63385285F13,
+    "VEHICLE::_TRACK_VEHICLE_POSITION": 0xB48B18AC6B115480,
+    "ITEMDATABASE::_ITEMDATABASE_GET_DEFAULT_ITEM_SLOT": 0xA827E8BD9BAD4E2C,
+    "AITRANSPORT::SET_TRANSPORT_CONFIG_FLAG": 0xD9CCAFF54577E7DE,
+    "DECORATOR::DECOR_SET_BOOL": 0x64E3C88D01D91B9F,
+    "DECORATOR::DECOR_SET_INT": 0xAD59F6F01770B280,
+    "ENTITY::_SET_ENTITY_OWNER": 0x0E710EB3F36CCAC4,
+    "VEHICLE::_SET_DETAILED_STORED_VEHICLE_STATE": 0xBEDBDBFD91A69E2E,
+    "VEHICLE::_DOES_VEHICLE_HAVE_ANY_TAG": 0x1A15286F2D390FFA,
+    "INVENTORY::_SET_ITEM_FOR_ENTITY": 0x9B10D2F10DC7C11E,
+    # DevMode alternate Game PnS ScriptVM guards (+3 unique; verified 1.0.2.1 hashes)
+    "MISC::_IS_SAVE_IN_PROGRESS": 0xF5B05E48C919637E,
+    "SCRIPT::GET_ID_OF_THIS_THREAD": 0x9410969FAAADA3CB,
+    "SCRIPT::GET_HASH_OF_THIS_SCRIPT_NAME": 0xA3D9B69F43D36D80,
 }
 
-# 45 unique anchors: 8 core + 6 CameraFix + 18 Unlock/BankTx/Poll + 5 CameraDiag + 5 VehicleDiag + 3 VehicleReg tier
+# 56 unique anchors: 8 core + 6 CameraFix + 18 Unlock/BankTx/Poll + 5 CameraDiag + 5 VehicleDiag + 8 VehicleReg + 4 PaynSprayObs + 2 ScriptVM tier
 EXPECTED_ANCHORS = [
     # Core tier (8)
     ("kRvaTempResolver",      0x01B36C20, "kBytesTempResolver",     24),
@@ -139,10 +175,23 @@ EXPECTED_ANCHORS = [
     ("kRvaVehIdToKeysObj",       0x050572A0, "kBytesVehIdToKeysObj",       32),
     ("kRvaVehIdToEventsObj",     0x008A1820, "kBytesVehIdToEventsObj",     32),
     ("kRvaStoredVehDetailed",    0x01B67140, "kBytesStoredVehDetailed",    16),
-    # DevMode experimental Vehicle Registration tier (3 call-only 32B anchors; zero inline patches)
+    # DevMode experimental Vehicle Registration tier (8 call-only 32B anchors; zero inline patches)
     ("kRvaVehIdToInvComp",       0x04E68150, "kBytesVehIdToInvComp",       32),
     ("kRvaModelItemKeysImpl",    0x04AAFC20, "kBytesModelItemKeysImpl",    32),
     ("kRvaInvRemoveItem",        0x02EC0D10, "kBytesInvRemoveItem",        32),
+    ("kRvaItemDbFind",           0x00B1ED80, "kBytesItemDbFind",           32),
+    ("kRvaKeysSetEntitled",      0x00767D60, "kBytesKeysSetEntitled",      32),
+    ("kRvaKeysEntitledSet",      0x056F0CD0, "kBytesKeysEntitledSet",      32),
+    ("kRvaVehIdToBindComp",      0x050DA490, "kBytesVehIdToBindComp",      32),
+    ("kRvaVehBindSetter",        0x05DE4A50, "kBytesVehBindSetter",        32),
+    # DevMode read-only Pay 'n' Spray Observer tier (4 32B anchors; zero startup patches)
+    ("kRvaInvRemoveWorker",      0x01794D60, "kBytesInvRemoveWorker",      32),
+    ("kRvaTreeAddEntry",         0x01113190, "kBytesTreeAddEntry",         32),
+    ("kRvaTreeAddRecurse",       0x02EB6790, "kBytesTreeAddRecurse",       32),
+    ("kRvaTreeAddValidate",      0x02EB65C0, "kBytesTreeAddValidate",      32),
+    # DevMode alternate Game PnS ScriptVM tier (2 code anchors around TLS load; zero startup patches)
+    ("kRvaScriptCall",           0x03DE1F10, "kBytesScriptCall",           21),
+    ("kRvaScriptCallSuffix",     0x03DE1F2E, "kBytesScriptCallSuffix",     16),
 ]
 
 FORBIDDEN_PATTERNS = [
@@ -190,8 +239,8 @@ def locate_target_exe_by_sha256(target_path: Path, expected_sha256: str) -> byte
 
 
 def main() -> int:
-    assert len(EXPECTED_NATIVES) == 69, f"expected 69 unique natives, got {len(EXPECTED_NATIVES)}"
-    assert len(EXPECTED_ANCHORS) == 45, f"expected 45 unique anchors, got {len(EXPECTED_ANCHORS)}"
+    assert len(EXPECTED_NATIVES) == 104, f"expected 104 unique natives, got {len(EXPECTED_NATIVES)}"
+    assert len(EXPECTED_ANCHORS) == 56, f"expected 56 unique anchors, got {len(EXPECTED_ANCHORS)}"
 
     failures = []
     skipped = []
@@ -229,7 +278,7 @@ def main() -> int:
     else:
         skipped.append("native catalog (set KURO_NATIVE_MAP)")
 
-    # Verify all 69 constants + VISE::_SHOW_HINT exist in merged source files
+    # Verify all 72 constants + VISE::_SHOW_HINT exist in merged source files
     combined_src = "\n".join([
         (ROOT / "src" / "vise_game.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "pc2" / "vise_game_api.cpp").read_text(encoding="utf-8"),
@@ -237,6 +286,7 @@ def main() -> int:
         (ROOT / "src" / "cf" / "vise_bridge.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "vehicle_diag.h").read_text(encoding="utf-8"),
         (ROOT / "src" / "vehicle_reg.h").read_text(encoding="utf-8"),
+        (ROOT / "src" / "vehicle_reg_pns.h").read_text(encoding="utf-8"),
     ])
     for name, expected in EXPECTED_NATIVES.items():
         check(f"{expected:016X}ull" in combined_src, f"source missing constant {name} ({expected:#018x})")
@@ -250,7 +300,7 @@ def main() -> int:
         for label, pat in FORBIDDEN_PATTERNS:
             check(pat.search(text) is None, f"{src_file.relative_to(ROOT)} contains forbidden {label}")
 
-    # 3. Verify all 45 unique anchor definitions in src/types.h, and optionally verify PE identity + bytes against target executable
+    # 3. Verify all 49 unique anchor definitions in src/types.h, and optionally verify PE identity + bytes against target executable
     types_src = (ROOT / "src" / "types.h").read_text(encoding="utf-8")
     exe_env = os.environ.get("KURO_TARGET_EXE", "").strip()
     exe_bytes = None
@@ -285,7 +335,7 @@ def main() -> int:
         return 1
 
     skip_note = f"; skipped: {', '.join(skipped)}" if skipped else ""
-    print(f"PASS 69/69 unique native IDs (+ VISE::_SHOW_HINT), 45/45 unique anchors, PE identity, and forbidden checks ({passed} checks, 0 failures{skip_note})")
+    print(f"PASS {len(EXPECTED_NATIVES)}/{len(EXPECTED_NATIVES)} unique native IDs (+ VISE::_SHOW_HINT), {len(EXPECTED_ANCHORS)}/{len(EXPECTED_ANCHORS)} unique anchors, PE identity, and forbidden checks ({passed} checks, 0 failures{skip_note})")
     return 0
 
 

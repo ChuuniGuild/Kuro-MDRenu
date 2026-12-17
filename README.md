@@ -4,7 +4,7 @@
 
 Kuro MDRenu is a unified VISE menu and mod base for **Live Action Roleplay**. It combines Criminal Profile, Focus, PlayerControl, No Forced Cam, and Tools & Unlocks in one ASI with one Win98-styled menu, one script tick, and one safety layer.
 
-> **Source branch status (v0.2.1 WIP):** `main` contains the latest build-from-source v0.2.1 code (including the Win98 e-girl UI overhaul, No Forced Cam v0.2, Bank Account Unlock, Hotwire Bypass, and synced Criminal Profile pickers). Experimental DevMode Car Registration is still undergoing live testing before the next tagged release.
+> **Source branch status (v0.2.1 WIP):** `main` contains the latest build-from-source v0.2.1 code (including the Win98 e-girl UI overhaul, No Forced Cam v0.2, Bank Account Unlock, Hotwire Bypass, promoted Register Current Car via the game's Pay 'n' Spray storage script, and synced Criminal Profile pickers). A tagged release is intentionally held while early-save and forced-path testing continue.
 
 ## Features
 
@@ -14,15 +14,16 @@ Kuro MDRenu is a unified VISE menu and mod base for **Live Action Roleplay**. It
 - Unlimited and manual Refill Focus with the game's native Focus-enabled check.
 - PlayerControl ragdoll and vehicle physics controls, default ON (Hold/Toggle Mouse3, `vise-ctx` priority handoff).
 - No Forced Cam v0.2: blocks forced vehicle slow-mo and combat headshot killcams, default OFF.
-- Tools & Unlocks: direct `L` vehicle Hotwire Bypass, Bank Account Unlock (all 4 official BuckMe checking tiers), plus opt-in `DevMode = true` diagnostics and experimental Register Current Car.
+- Tools & Unlocks: direct `L` vehicle Hotwire Bypass, Bank Account Unlock (all 4 official BuckMe checking tiers), **Register Current Car** (claims your current street car as a personal vehicle via the game's own Pay 'n' Spray script, gated by Story Lock), plus opt-in `DevMode = true` diagnostics (VISE v0.6.0/v0.6.2 Vehicle Info Dump, read-only Pay 'n' Spray Observer, and experimental Forced Car Registration).
 - Story Lock, default ON, gating Criminal Profile, No Forced Cam, and Unlock writes during missions, cutscenes, or unknown story state.
-- Strict unified `KuroMDRenu.ini`, VISE v0.3.2 / v0.4.0 C ABI 1.1 compatibility (including `.vise-hot` path resolution), legacy hotkey compatibility, and fail-closed reloads.
+- Strict unified `KuroMDRenu.ini`, VISE v0.3.2 / v0.4.0 / v0.5.0 / v0.5.2 / v0.6.0 C ABI 1.1–1.7 compatibility (including `.vise-hot` path resolution and VISE v0.5.x–v0.6.0 native tracer / ABI 1.6 hook / ABI 1.7 log_read capability support), legacy hotkey compatibility, and fail-closed reloads.
 - Single-ASI coexistence guards for legacy standalone plugins.
 
 ## Install
 
 1. Close the game.
-2. Copy the release contents into `plugins`:
+2. Remove standalone `PlayerControl.asi` and `CameraFix.asi` from the VISE `plugins` folder.
+3. Copy the release contents into `plugins`:
 
 ```text
 plugins\
@@ -44,7 +45,7 @@ Story Lock always boots ON and is never persisted OFF. It blocks only:
 
 - Criminal Profile writes and lock restoration.
 - No Forced Cam suppression and director-exit actions.
-- Tools & Unlocks state writes (Bank Account Unlock and DevMode experimental Register Current Car).
+- Tools & Unlocks state writes (Bank Account Unlock, Unlock Workshops, Register Current Car, and DevMode experimental Forced Car Registration).
 
 PlayerControl is independent. Focus is independent of mission/cutscene Story Lock, but always keeps the native `IS_SPECIAL_ABILITY_ENABLED` guard.
 

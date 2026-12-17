@@ -55,6 +55,8 @@ int main(int argc, char** argv) {
     view.toolsUnlocks.workshopsConfigured = 9u;
     view.toolsUnlocks.workshopsUnlocked = 9u;
     view.toolsUnlocks.vehicleRegReady = true;
+    view.toolsUnlocks.paynSprayObsReady = true;
+    view.toolsUnlocks.viseTracerAvailable = true;
 
     view.status = "Story Lock: ON (free roam)";
 
@@ -90,9 +92,9 @@ int main(int argc, char** argv) {
     // 2. Home (DevMode ON: 1,000,000th Visitor retro ad + Cyberpunk WIP tab + Emote 3: Win98 pop-up Kuro)
     renderPage(Page::Home, 0, L"preview-home-devmode.png", true, 3u, 481u);
 
-    // 3. Tools & Unlocks (DevMode ON: Register Current Car Exp + scrollbar + Emote 5: smug approval)
-    renderPage(Page::ToolsUnlocks, 6, L"preview-tools-devmode.png", true, 5u, 482u,
-               "Car registered (Exp): item=0x207709B7 state=0x91FBB2B0 mods=14/14");
+    // 3. Tools & Unlocks (DevMode ON: Pay 'n' Spray Observer + Register Current Car Exp + scrollbar + Emote 5)
+    renderPage(Page::ToolsUnlocks, 7, L"preview-tools-devmode.png", true, 5u, 482u,
+               "Pay 'n' Spray observer: ready (5 surgical hooks, 65k ring, F8 hotkey, tracer OFF)");
 
     // 4. Criminal Profile (Normal Mode, Emote 1: rage-typing Kuro)
     renderPage(Page::Criminal, 1, L"preview-criminal.png", false, 1u, 483u);

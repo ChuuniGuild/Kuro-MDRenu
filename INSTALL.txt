@@ -1,6 +1,6 @@
 Kuro MDRenu v0.2.1 - Installation Notes
 Target: Americas / Sun VIulcan 1.0.2.1 (Helios 4.2)
-Loader: VISE v0.3.2 / v0.4.0 (C ABI 1.1, zero ViceHook dependency)
+Loader: VISE v0.3.2 / v0.4.0 / v0.5.0 (C ABI 1.1–1.5, zero ViceHook dependency)
 
 1. Close the game completely.
 2. Remove any standalone PlayerControl.asi or CameraFix.asi from your VISE plugins\ folder.

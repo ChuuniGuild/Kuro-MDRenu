@@ -73,6 +73,7 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         action.type == ActionType::DumpUnlockSnapshot ||
         action.type == ActionType::DumpVehicleInfo ||
         action.type == ActionType::RegisterCurrentVehicle ||
+        action.type == ActionType::TogglePaynSprayObserver ||
         action.type == ActionType::DumpCameraSnapshot ||
         action.type == ActionType::ToggleCameraTraceRecord ||
         action.type == ActionType::ToggleCameraAutoGrab;
@@ -80,7 +81,8 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         model.setFeedback("Enable DevMode = true in KuroMDRenu.ini to use diagnostic dump tools");
         return;
     }
-    if (action.type == ActionType::RegisterCurrentVehicle && storyBlocked()) {
+    if ((action.type == ActionType::RegisterCurrentVehicle ||
+         action.type == ActionType::RegisterCurrentVehiclePns) && storyBlocked()) {
         model.setFeedback("Story Lock blocked Register Current Car: mission/cutscene active or state unknown");
         return;
     }
@@ -280,6 +282,20 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         if (submodules_) {
             std::string fb;
             (void)submodules_->registerCurrentVehicle(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::RegisterCurrentVehiclePns:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->registerCurrentVehiclePns(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::TogglePaynSprayObserver:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->togglePaynSprayObserver(fb);
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;

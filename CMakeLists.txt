@@ -52,10 +52,12 @@ add_library(kuro_core STATIC
     src/input_guard.cpp
     src/loader_guard.cpp
     src/overlay_policy.cpp
+    src/paynspray_diag.cpp
     src/target_image.cpp
     src/unlocks.cpp
     src/vehicle_diag.cpp
     src/vehicle_reg.cpp
+    src/vehicle_reg_pns.cpp
     src/vise_game.cpp
 )
 target_include_directories(kuro_core PUBLIC src sdk/vise)
@@ -64,7 +66,7 @@ if(MSVC)
     target_compile_options(kuro_core PRIVATE /W4 /WX /utf-8)
 endif()
 
-# Single merged VISE v0.3.2 C ABI 1.1 plugin (zero ViceHook.dll dependency)
+# Single merged VISE v0.6.0 C ABI 1.7 plugin (backward-compatible with ABI 1.1..1.7; zero ViceHook.dll dependency)
 add_library(KuroMDRenu SHARED
     src/main.cpp
     src/overlay.cpp

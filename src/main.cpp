@@ -26,6 +26,7 @@
 #include "integration.h"
 #include "menu_model.h"
 #include "overlay.h"
+#include "paynspray_diag.h"
 #include "pc2/input.h"
 #include "pc2/vehicle_priority.h"
 #include "pc2/vise_game_api.h"
@@ -33,6 +34,7 @@
 #include "unlocks.h"
 #include "vehicle_diag.h"
 #include "vehicle_reg.h"
+#include "vehicle_reg_pns.h"
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -48,6 +50,14 @@ using ForceCinRenderFn     = void(__fastcall*)(uint8_t renderFlag, uint8_t extra
 using AudioSlowmoModeFn    = void(__fastcall*)(uint32_t modeHash);
 using PlayBehaviourByIdFn  = uint64_t(__fastcall*)(void* camMgr, uint32_t behaviourId, float blend, uint32_t mode, uint32_t arg5);
 using PushBehaviourStackFn = uint64_t(__fastcall*)(void* camMgr, const void* behaviourRes, float blend, uint32_t mode, uint32_t arg5);
+using PnsInvAddOpInitFn   = void*(__fastcall*)(void* op, uint32_t itemHash, int64_t quantity, const void* parentGuid16,
+                                               uint32_t slotHash, uint8_t flagA, uint32_t reason, const void* invalidGuid16,
+                                               uint64_t zero8, uint8_t flagB);
+using PnsInvRemoveWorkFn  = void(__fastcall*)(void* ctx, uint32_t* outTxId, void* itemNode, uint32_t filterId, uint32_t reason);
+using PnsTreeAddEntryFn   = uint64_t(__fastcall*)(void* outOpRec, const void* srcDesc, void* defOrArg3, void* txCtx);
+using PnsTreeAddRecurseFn = uint64_t(__fastcall*)(const void* childDesc58, const void* parentGuid16, uint32_t arg3,
+                                                  uint32_t reason, const void* optDef, void* txCtx);
+using PnsTreeAddValidateFn = uint8_t(__fastcall*)(const void* opRec, const void* optDef, void* txCtx);
 
 bool readU32Safe(uintptr_t addr, uint32_t& out) noexcept {
     if (addr == 0u) return false;
@@ -57,6 +67,349 @@ bool readU32Safe(uintptr_t addr, uint32_t& out) noexcept {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+bool readGuidSafe(const void* ptr, uint64_t& loOut, uint64_t& hiOut) noexcept {
+    loOut = 0u;
+    hiOut = 0u;
+    if (!ptr) return false;
+    __try {
+        const auto* p = reinterpret_cast<const uint64_t*>(ptr);
+        loOut = p[0];
+        hiOut = p[1];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        loOut = 0u;
+        hiOut = 0u;
+        return false;
+    }
+}
+
+void readInvNodeSummarySafe(const void* nodePtr, uint32_t& itemHashOut, uint32_t& slotHashOut) noexcept {
+    itemHashOut = 0u;
+    slotHashOut = 0u;
+    if (!nodePtr) return;
+    __try {
+        const auto* b = reinterpret_cast<const uint8_t*>(nodePtr);
+        slotHashOut = *reinterpret_cast<const uint32_t*>(b + 0x40u);
+        const uintptr_t infoPtr = *reinterpret_cast<const uintptr_t*>(b + 0x38u);
+        if (infoPtr != 0u) {
+            itemHashOut = *reinterpret_cast<const uint32_t*>(infoPtr + 0x08u);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        itemHashOut = 0u;
+        slotHashOut = 0u;
+    }
+}
+
+void readTreeOpRecSafe(const void* opRec,
+                       uint32_t& itemKeyOut,
+                       uint32_t& slotHashOut,
+                       uint32_t& reasonOut,
+                       uint64_t& qtyOut,
+                       uint64_t& parentLoOut,
+                       uint64_t& parentHiOut) noexcept {
+    itemKeyOut  = 0u;
+    slotHashOut = 0u;
+    reasonOut   = 0u;
+    qtyOut      = 0u;
+    parentLoOut = 0u;
+    parentHiOut = 0u;
+    if (!opRec) return;
+    __try {
+        const auto* b = reinterpret_cast<const uint8_t*>(opRec);
+        parentLoOut = *reinterpret_cast<const uint64_t*>(b + 0x10u);
+        parentHiOut = *reinterpret_cast<const uint64_t*>(b + 0x18u);
+        qtyOut      = *reinterpret_cast<const uint64_t*>(b + 0x20u);
+        reasonOut   = *reinterpret_cast<const uint32_t*>(b + 0x34u);
+        itemKeyOut  = *reinterpret_cast<const uint32_t*>(b + 0x38u);
+        slotHashOut = *reinterpret_cast<const uint32_t*>(b + 0x3Cu);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        itemKeyOut  = 0u;
+        slotHashOut = 0u;
+        reasonOut   = 0u;
+        qtyOut      = 0u;
+        parentLoOut = 0u;
+        parentHiOut = 0u;
+    }
+}
+
+void readTreeChildDesc58Safe(const void* desc58,
+                             uint32_t& itemKeyOut,
+                             uint32_t& slotOrFlagsOut,
+                             uint64_t& qtyOut,
+                             uint32_t& childCountOut) noexcept {
+    itemKeyOut     = 0u;
+    slotOrFlagsOut = 0u;
+    qtyOut         = 0u;
+    childCountOut  = 0u;
+    if (!desc58) return;
+    __try {
+        const auto* b = reinterpret_cast<const uint8_t*>(desc58);
+        itemKeyOut     = *reinterpret_cast<const uint32_t*>(b + 0x00u);
+        slotOrFlagsOut = *reinterpret_cast<const uint32_t*>(b + 0x04u);
+        qtyOut         = *reinterpret_cast<const uint64_t*>(b + 0x08u);
+        childCountOut  = *reinterpret_cast<const uint32_t*>(b + 0x4Cu);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        itemKeyOut     = 0u;
+        slotOrFlagsOut = 0u;
+        qtyOut         = 0u;
+        childCountOut  = 0u;
+    }
+}
+
+bool readBytesSafe(uintptr_t addr, void* dst, std::size_t len) noexcept {
+    if (addr < 0x10000ull || !dst || len == 0u) return false;
+    __try {
+        std::memcpy(dst, reinterpret_cast<const void*>(addr), len);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool readDefSample96Safe(const void* optDef,
+                         uint32_t itemKey,
+                         uint32_t slotHash,
+                         kuro::PaynSprayDefSample& out) noexcept {
+    out = {};
+    if (!optDef) return false;
+    if (!readBytesSafe(reinterpret_cast<uintptr_t>(optDef), out.defBytes.data(), kuro::kPaynSprayDefSampleBytes)) {
+        out = {};
+        return false;
+    }
+    out.itemKey  = itemKey;
+    out.slotHash = slotHash;
+    out.defPtr   = reinterpret_cast<uintptr_t>(optDef);
+    out.valid    = true;
+
+    uintptr_t bodyPtr = 0u;
+    std::memcpy(&bodyPtr, out.defBytes.data(), sizeof(bodyPtr));
+    out.bodyPtr = bodyPtr;
+    if (readBytesSafe(bodyPtr, out.bodyBytes.data(), kuro::kPaynSprayDefSampleBytes)) {
+        out.bodyValid = true;
+    }
+    return true;
+}
+
+// Opt-in DevMode-only surgical read-only observer state for Pay 'n' Spray vehicle tree-add capture (zero startup hooks,
+// zero VISE native tracer overhead, 65k ring, installed once on first DevMode arm with zero live Start/Stop churn).
+struct PaynSprayHookState {
+    std::atomic<bool>        shuttingDown{false};
+    std::atomic<bool>        recording{false};
+    std::atomic<uint32_t>    inFlight{0u};
+    std::atomic<uint32_t>    recordingInFlight{0u};
+    std::atomic<uintptr_t>   imageBase{0u};
+    std::atomic<void*>       origInvAddOpInit{nullptr};
+    std::atomic<void*>       origInvRemoveWork{nullptr};
+    std::atomic<void*>       origTreeAddEntry{nullptr};
+    std::atomic<void*>       origTreeAddRecurse{nullptr};
+    std::atomic<void*>       origTreeAddValidate{nullptr};
+    std::atomic<bool>        defSampleClaimed{false};
+    std::atomic<bool>        defSampleReady{false};
+    kuro::PaynSprayDefSample defSample{};
+};
+
+PaynSprayHookState               g_pnsHookState{};
+kuro::PaynSprayEventRing<65536u> g_pnsEventRing{};
+
+struct PnsInFlightGuard {
+    PnsInFlightGuard() noexcept {
+        g_pnsHookState.inFlight.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    ~PnsInFlightGuard() noexcept {
+        g_pnsHookState.inFlight.fetch_sub(1u, std::memory_order_acq_rel);
+    }
+};
+
+// Dekker-ordered recording scope so Stop/Start can drain active ring/defSample writers without unhooking.
+struct PnsRecordingScope {
+    bool active = false;
+    PnsRecordingScope() noexcept {
+        if (!g_pnsHookState.shuttingDown.load(std::memory_order_acquire) &&
+            g_pnsHookState.recording.load(std::memory_order_acquire)) {
+            g_pnsHookState.recordingInFlight.fetch_add(1u, std::memory_order_seq_cst);
+            if (!g_pnsHookState.shuttingDown.load(std::memory_order_seq_cst) &&
+                g_pnsHookState.recording.load(std::memory_order_seq_cst)) {
+                active = true;
+            } else {
+                g_pnsHookState.recordingInFlight.fetch_sub(1u, std::memory_order_acq_rel);
+            }
+        }
+    }
+    ~PnsRecordingScope() noexcept {
+        if (active) {
+            g_pnsHookState.recordingInFlight.fetch_sub(1u, std::memory_order_acq_rel);
+        }
+    }
+};
+
+uint32_t pnsCallerRva(void* retAddr) noexcept {
+    const uintptr_t base = g_pnsHookState.imageBase.load(std::memory_order_acquire);
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(retAddr);
+    if (base != 0u && addr >= base && (addr - base) < 0x20000000ull) {
+        return static_cast<uint32_t>(addr - base);
+    }
+    return 0u;
+}
+
+void* __fastcall detourPnsInvAddOpInit(void* op,
+                                       uint32_t itemHash,
+                                       int64_t quantity,
+                                       const void* parentGuid16,
+                                       uint32_t slotHash,
+                                       uint8_t flagA,
+                                       uint32_t reason,
+                                       const void* invalidGuid16,
+                                       uint64_t zero8,
+                                       uint8_t flagB) noexcept {
+    PnsInFlightGuard guard{};
+    void* rawOrig = g_pnsHookState.origInvAddOpInit.load(std::memory_order_acquire);
+    if (!rawOrig) return op;
+    {
+        PnsRecordingScope recScope{};
+        if (recScope.active) {
+            kuro::PaynSprayEvent ev{};
+            ev.timestampMs = GetTickCount64();
+            ev.kind        = kuro::PaynSprayEventKind::InvAddOpInit;
+            ev.callerRva   = pnsCallerRva(_ReturnAddress());
+            ev.itemHash    = itemHash;
+            ev.slotHash    = slotHash;
+            ev.reason      = reason;
+            ev.quantity    = static_cast<uint64_t>(quantity);
+            (void)readGuidSafe(parentGuid16, ev.guidLo, ev.guidHi);
+            g_pnsEventRing.push(ev);
+        }
+    }
+    return reinterpret_cast<PnsInvAddOpInitFn>(rawOrig)(
+        op, itemHash, quantity, parentGuid16, slotHash, flagA, reason, invalidGuid16, zero8, flagB);
+}
+
+void __fastcall detourPnsInvRemoveWork(void* ctx, uint32_t* outTxId, void* itemNode, uint32_t filterId, uint32_t reason) noexcept {
+    PnsInFlightGuard guard{};
+    void* rawOrig = g_pnsHookState.origInvRemoveWork.load(std::memory_order_acquire);
+    if (!rawOrig) return;
+    PnsRecordingScope recScope{};
+    uint32_t itemHash = 0u;
+    uint32_t slotHash = 0u;
+    if (recScope.active) {
+        readInvNodeSummarySafe(itemNode, itemHash, slotHash);
+    }
+    reinterpret_cast<PnsInvRemoveWorkFn>(rawOrig)(ctx, outTxId, itemNode, filterId, reason);
+    if (recScope.active) {
+        kuro::PaynSprayEvent ev{};
+        ev.timestampMs = GetTickCount64();
+        ev.kind        = kuro::PaynSprayEventKind::InvRemoveWorker;
+        ev.callerRva   = pnsCallerRva(_ReturnAddress());
+        ev.itemHash    = itemHash;
+        ev.slotHash    = slotHash;
+        ev.reason      = reason;
+        ev.entityId    = filterId;
+        ev.objPtr      = reinterpret_cast<uintptr_t>(itemNode);
+        uint32_t txId  = 0xFFFFFFFFu;
+        (void)readU32Safe(reinterpret_cast<uintptr_t>(outTxId), txId);
+        ev.txIdOrFilter = txId;
+        g_pnsEventRing.push(ev);
+    }
+}
+
+uint64_t __fastcall detourPnsTreeAddEntry(void* outOpRec, const void* srcDesc, void* defOrArg3, void* txCtx) noexcept {
+    PnsInFlightGuard guard{};
+    void* rawOrig = g_pnsHookState.origTreeAddEntry.load(std::memory_order_acquire);
+    if (!rawOrig) return 0u;
+    PnsRecordingScope recScope{};
+    uint32_t txErrBefore = 0u;
+    if (recScope.active && txCtx) {
+        (void)readU32Safe(reinterpret_cast<uintptr_t>(txCtx) + 0x04u, txErrBefore);
+    }
+    const uint64_t ret = reinterpret_cast<PnsTreeAddEntryFn>(rawOrig)(outOpRec, srcDesc, defOrArg3, txCtx);
+    if (recScope.active) {
+        uint32_t txErrAfter = 0u;
+        if (txCtx) {
+            (void)readU32Safe(reinterpret_cast<uintptr_t>(txCtx) + 0x04u, txErrAfter);
+        }
+        kuro::PaynSprayEvent ev{};
+        ev.timestampMs = GetTickCount64();
+        ev.kind        = kuro::PaynSprayEventKind::TreeAddEntry;
+        ev.callerRva   = pnsCallerRva(_ReturnAddress());
+        ev.objPtr      = reinterpret_cast<uintptr_t>(defOrArg3);
+        ev.flagsBefore = txErrBefore;
+        ev.flagsAfter  = txErrAfter;
+        readTreeOpRecSafe(outOpRec, ev.itemHash, ev.slotHash, ev.reason, ev.quantity, ev.guidLo, ev.guidHi);
+        g_pnsEventRing.push(ev);
+    }
+    return ret;
+}
+
+uint64_t __fastcall detourPnsTreeAddRecurse(const void* childDesc58,
+                                            const void* parentGuid16,
+                                            uint32_t arg3,
+                                            uint32_t reason,
+                                            const void* optDef,
+                                            void* txCtx) noexcept {
+    PnsInFlightGuard guard{};
+    void* rawOrig = g_pnsHookState.origTreeAddRecurse.load(std::memory_order_acquire);
+    if (!rawOrig) return 0u;
+    PnsRecordingScope recScope{};
+    uint32_t txErrBefore = 0u;
+    if (recScope.active && txCtx) {
+        (void)readU32Safe(reinterpret_cast<uintptr_t>(txCtx) + 0x04u, txErrBefore);
+    }
+    const uint64_t ret = reinterpret_cast<PnsTreeAddRecurseFn>(rawOrig)(
+        childDesc58, parentGuid16, arg3, reason, optDef, txCtx);
+    if (recScope.active) {
+        uint32_t txErrAfter = 0u;
+        if (txCtx) {
+            (void)readU32Safe(reinterpret_cast<uintptr_t>(txCtx) + 0x04u, txErrAfter);
+        }
+        kuro::PaynSprayEvent ev{};
+        ev.timestampMs  = GetTickCount64();
+        ev.kind         = kuro::PaynSprayEventKind::TreeAddRecurse;
+        ev.callerRva    = pnsCallerRva(_ReturnAddress());
+        ev.reason       = reason;
+        ev.txIdOrFilter = arg3;
+        ev.objPtr       = reinterpret_cast<uintptr_t>(optDef);
+        ev.flagsBefore  = txErrBefore;
+        ev.flagsAfter   = txErrAfter;
+        readTreeChildDesc58Safe(childDesc58, ev.itemHash, ev.slotHash, ev.quantity, ev.entityId);
+        (void)readGuidSafe(parentGuid16, ev.guidLo, ev.guidHi);
+        g_pnsEventRing.push(ev);
+    }
+    return ret;
+}
+
+uint8_t __fastcall detourPnsTreeAddValidate(const void* opRec, const void* optDef, void* txCtx) noexcept {
+    PnsInFlightGuard guard{};
+    void* rawOrig = g_pnsHookState.origTreeAddValidate.load(std::memory_order_acquire);
+    if (!rawOrig) return 0u;
+    PnsRecordingScope recScope{};
+    const uint8_t ok = reinterpret_cast<PnsTreeAddValidateFn>(rawOrig)(opRec, optDef, txCtx);
+    if (recScope.active) {
+        uint32_t txErr = 0u;
+        if (txCtx) {
+            (void)readU32Safe(reinterpret_cast<uintptr_t>(txCtx) + 0x04u, txErr);
+        }
+        kuro::PaynSprayEvent ev{};
+        ev.timestampMs  = GetTickCount64();
+        ev.kind         = kuro::PaynSprayEventKind::TreeAddValidate;
+        ev.callerRva    = pnsCallerRva(_ReturnAddress());
+        ev.txIdOrFilter = ok;
+        ev.objPtr       = reinterpret_cast<uintptr_t>(optDef);
+        ev.flagsBefore  = txErr;
+        readTreeOpRecSafe(opRec, ev.itemHash, ev.slotHash, ev.reason, ev.quantity, ev.guidLo, ev.guidHi);
+        g_pnsEventRing.push(ev);
+
+        // One-shot capture of the loaded 96B optDef + [optDef] body on the first vehicle-storage-slot validation.
+        if (optDef != nullptr && kuro::isVehicleStorageSlotHash(ev.slotHash) &&
+            !g_pnsHookState.defSampleClaimed.exchange(true, std::memory_order_acq_rel)) {
+            if (readDefSample96Safe(optDef, ev.itemHash, ev.slotHash, g_pnsHookState.defSample)) {
+                g_pnsHookState.defSampleReady.store(true, std::memory_order_release);
+            } else {
+                g_pnsHookState.defSampleClaimed.store(false, std::memory_order_release);
+            }
+        }
+    }
+    return ok;
 }
 
 // Opt-in DevMode-only read-only observer state for rolling camera trace (OFF when DevMode=false; zero startup hooks).
@@ -665,7 +1018,8 @@ struct Runtime final : kuro::IIntegratedSubmodules {
           cfController(initialCfg.cameraFix),
           unlockBackend(targetMatch),
           vehDiag(raw),
-          vehReg(raw) {}
+          vehReg(raw),
+          vehRegPns(raw) {}
 
     const vise_host_api_v1* rawHost = nullptr;
     vise::Host              host;
@@ -709,8 +1063,11 @@ struct Runtime final : kuro::IIntegratedSubmodules {
 
     // 1.0.2.1 g_unlock_mgr + CInventory backend (gated by Story Lock on writes)
     kuro::GameUnlockBackend    unlockBackend;
-    kuro::VehicleDiagCapture   vehDiag;
-    kuro::VehicleRegController vehReg;
+    kuro::VehicleDiagCapture     vehDiag;
+    kuro::VehicleRegController   vehReg;
+    kuro::GamePnsRegController   vehRegPns;
+    std::vector<kuro::EntityHandle16> nativeV51TouchedVehs{};
+    std::vector<kuro::EntityHandle16> gamePnsTouchedVehs{};
     cf::X64Detour            unlockPollDetour{};
     bool                    pollRecordingActive = false;
     uint64_t                pollStartMs         = 0u;
@@ -725,6 +1082,28 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     bool                                    camDiagObserversArmed = false;
     kuro::CameraRollingCapture              camRolling{};
     kuro::CameraTraceHookStatus             camTraceHooks{};
+
+    // DevMode-only surgical read-only Pay 'n' Spray observer (5 ultra-cold mutation hooks, 65k ring, VISE native tracer OFF;
+    // installed once on first DevMode arm with zero Start/Stop hook churn; full two-phase teardown on DevMode OFF / shutdown).
+    cf::X64Detour             pnsAddOpDetour{};
+    cf::X64Detour             pnsRemoveWorkDetour{};
+    cf::X64Detour             pnsTreeAddEntryDetour{};
+    cf::X64Detour             pnsTreeAddRecurseDetour{};
+    cf::X64Detour             pnsTreeAddValDetour{};
+    bool                      pnsHooksArmed       = false;
+    bool                      pnsObsActive        = false;
+    uint64_t                  pnsObsStartMs       = 0u;
+    uint32_t                  pnsHooksInstalled   = 0u;
+    bool                      pnsHasBeforeSnap    = false;
+    kuro::VehicleInfoSnapshot pnsBeforeSnap{};
+
+    bool hasAnyPnsTrampoline() const noexcept {
+        return pnsAddOpDetour.installed()          || pnsAddOpDetour.hasAllocatedTrampoline() ||
+               pnsRemoveWorkDetour.installed()     || pnsRemoveWorkDetour.hasAllocatedTrampoline() ||
+               pnsTreeAddEntryDetour.installed()   || pnsTreeAddEntryDetour.hasAllocatedTrampoline() ||
+               pnsTreeAddRecurseDetour.installed() || pnsTreeAddRecurseDetour.hasAllocatedTrampoline() ||
+               pnsTreeAddValDetour.installed()     || pnsTreeAddValDetour.hasAllocatedTrampoline();
+    }
 
     // Async follow-up state for 2-phase Bank Account seeding (per-item tx tracking)
     bool                    bankSeedPending     = false;
@@ -952,6 +1331,9 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     void armDevCameraObservers() {
+        if constexpr (!kuro::kEnableLegacyDevDumps) {
+            return;
+        }
         if (!cfg.devMode || camDiagObserversArmed) return;
         g_camTraceState.devModeActive.store(true, std::memory_order_release);
         if (hasAnyCamDiagTrampoline()) {
@@ -1048,7 +1430,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     void disarmDevCameraObservers() {
         g_camTraceState.recording.store(false, std::memory_order_release);
         g_camTraceState.shuttingDown.store(true, std::memory_order_release);
-        g_camTraceState.devModeActive.store(cfg.devMode, std::memory_order_release);
+        g_camTraceState.devModeActive.store(kuro::kEnableLegacyDevDumps && cfg.devMode, std::memory_order_release);
         camDiagObserversArmed = false;
         camRolling.reset();
 
@@ -1316,7 +1698,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         syncCameraHookPolicy(nextCf, storyLock);
 
         // Sync DevMode observer lifecycle on reload: arm if turned ON while live; disarm & leave WIP pages if turned OFF.
-        g_camTraceState.devModeActive.store(cfg.devMode, std::memory_order_release);
+        g_camTraceState.devModeActive.store(kuro::kEnableLegacyDevDumps && cfg.devMode, std::memory_order_release);
         if (!cfg.devMode) {
             std::string ignoredFb;
             if (pollRecordingActive) {
@@ -1325,6 +1707,9 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             if (vehReg.isBusy()) {
                 vehReg.cancel("DevMode disabled on config reload");
             }
+            if (pnsObsActive || pnsHooksArmed || hasAnyPnsTrampoline()) {
+                (void)stopPaynSprayObserver(/*writeReport=*/false, /*teardownHooks=*/true, ignoredFb);
+            }
             if (camDiagObserversArmed || camRolling.capturing() || hasAnyCamDiagTrampoline()) {
                 disarmDevCameraObservers();
             }
@@ -1332,8 +1717,12 @@ struct Runtime final : kuro::IIntegratedSubmodules {
                 model.page     = kuro::Page::Home;
                 model.selected = 0;
             }
-        } else if (probedLiveNatives && !camDiagObserversArmed) {
-            armDevCameraObservers();
+        } else {
+            if constexpr (kuro::kEnableLegacyDevDumps) {
+                if (probedLiveNatives && !camDiagObserversArmed) {
+                    armDevCameraObservers();
+                }
+            }
         }
 
         char stateBuf[352];
@@ -1372,9 +1761,26 @@ struct Runtime final : kuro::IIntegratedSubmodules {
                 ? static_cast<uint32_t>((pollStopAtMs - nowMs + 999u) / 1000u)
                 : 0u;
         }
-        v.vehicleRegReady = target.unlockMatched && target.vehicleDiagMatched &&
-                            target.vehicleRegMatched && probedLiveNatives && host.has_natives();
-        v.vehicleRegBusy  = vehReg.isBusy();
+        v.vehicleRegReady      = target.unlockMatched && target.vehicleDiagMatched &&
+                                 target.vehicleRegMatched && probedLiveNatives && host.has_natives();
+        v.vehicleRegBusy       = vehReg.isBusy();
+        v.vehicleRegPnsReady   = target.coreMatched && target.vehicleDiagMatched &&
+                                 target.vehicleRegMatched && target.scriptVmMatched &&
+                                 probedLiveNatives && host.has_natives();
+        v.vehicleRegPnsBusy    = vehRegPns.isBusy();
+        v.vehicleRegPnsFaulted = vehRegPns.isVmFaultLatched();
+
+        v.viseTracerAvailable  = false;  // Intentionally disabled by live-capture discipline (zero-lag mode)
+        v.paynSprayObsReady    = target.unlockMatched && target.paynSprayObsMatched;
+        v.paynSprayObsKeyLabel = (cfg.paynSprayObsKey > 0) ? hotkeyLabel(cfg.paynSprayObsKey) : "";
+        v.paynSprayObsActive   = pnsObsActive;
+        if (pnsObsActive) {
+            const uint64_t nowMs = GetTickCount64();
+            v.paynSprayObsElapsedS = (nowMs >= pnsObsStartMs)
+                ? static_cast<uint32_t>((nowMs - pnsObsStartMs) / 1000u)
+                : 0u;
+            v.paynSprayObsEvents = static_cast<uint32_t>(g_pnsEventRing.totalCount());
+        }
         return v;
     }
 
@@ -1598,10 +2004,26 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             (void)game->readStory(story);
         }
         std::vector<kuro::InventorySnapshotNode> invNodes;
+        bool invTruncated = false;
         std::string invDetail;
-        const bool invLoaded = unlockBackend.captureInventorySnapshot(invNodes, invDetail);
+        const bool invLoaded = unlockBackend.captureInventorySnapshotEx(invNodes, invTruncated, invDetail);
         const bool storyLock = service ? service->storyLock() : true;
-        return vehDiag.capture(target, storyLock, story, invNodes, invLoaded);
+        return vehDiag.capture(target, storyLock, story, invNodes, invLoaded, invTruncated);
+    }
+
+    static bool handleInList(const std::vector<kuro::EntityHandle16>& list,
+                             const kuro::EntityHandle16& h) noexcept {
+        if (!h.valid()) return false;
+        for (const auto& e : list) {
+            if (e.lo == h.lo && e.hi == h.hi) return true;
+        }
+        return false;
+    }
+
+    static void recordHandleOnce(std::vector<kuro::EntityHandle16>& list,
+                                 const kuro::EntityHandle16& h) {
+        if (!h.valid() || handleInList(list, h)) return;
+        list.push_back(h);
     }
 
     void finalizeVehicleRegReport(bool ok, const std::string& rawFb, uint64_t nowMs, std::string& feedbackOut) {
@@ -1617,7 +2039,25 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             feedbackOut = rawFb;
         }
         host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [VehicleReg]: " + feedbackOut);
-        showToast(ok ? "Car registered (Exp)" : "Car register failed", nowMs, 2400u);
+        showToast(ok ? "Car registered (v5.1)" : kuro::shortRegRefusalToast(rawFb, false),
+                  nowMs, ok ? 2400u : 5000u);
+    }
+
+    void finalizeGamePnsRegReport(bool ok, const std::string& rawFb, uint64_t nowMs, std::string& feedbackOut) {
+        if ((cfg.devMode || !ok) && vehRegPns.session().hasBeforeSnap) {
+            vehRegPns.attachAfterSnapshot(captureVehicleDiagSnapNow());
+            std::string filename;
+            if (kuro::writeGamePnsRegFile(std::filesystem::path(pluginDir), vehRegPns.session(), filename)) {
+                feedbackOut = rawFb + " (" + filename + ")";
+            } else {
+                feedbackOut = rawFb + " (report write failed)";
+            }
+        } else {
+            feedbackOut = rawFb;
+        }
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [RegisterCar]: " + feedbackOut);
+        showToast(ok ? "Car registered" : kuro::shortRegRefusalToast(rawFb, true),
+                  nowMs, ok ? 2400u : 5000u);
     }
 
     bool dumpVehicleInfo(std::string& feedbackOut) override {
@@ -1653,25 +2093,332 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     bool registerCurrentVehicle(std::string& feedbackOut) override {
+        const uint64_t nowMs = GetTickCount64();
         if (!cfg.devMode) {
             feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use experimental car registration";
+            showToast(kuro::shortRegRefusalToast(feedbackOut, false), nowMs, 5000u);
             return false;
         }
         if (service && service->isStoryBlocked()) {
             feedbackOut = "Story Lock blocked Register Current Car: mission/cutscene active or state unknown";
+            showToast(kuro::shortRegRefusalToast(feedbackOut, false), nowMs, 5000u);
             return false;
         }
-        const uint64_t nowMs = GetTickCount64();
+        if (vehReg.isBusy() || vehRegPns.isBusy()) {
+            feedbackOut = "Vehicle registration already in progress";
+            showToast(kuro::shortRegRefusalToast(feedbackOut, false), nowMs, 5000u);
+            return false;
+        }
         const kuro::VehicleInfoSnapshot beforeSnap = captureVehicleDiagSnapNow();
+        if (handleInList(gamePnsTouchedVehs, beforeSnap.currentVeh)) {
+            feedbackOut = "Refused: this vehicle was already touched by Game PnS in this session — test Native v5.1 on a fresh car/save";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [VehicleReg]: " + feedbackOut);
+            showToast(kuro::shortRegRefusalToast(feedbackOut, false), nowMs, 5000u);
+            return false;
+        }
         std::string rawFb;
         const bool accepted = vehReg.beginRegistration(target, beforeSnap, nowMs, rawFb);
+        const auto& sess = vehReg.session();
+        if (vehReg.isBusy() || sess.addVehSubmitted || sess.trackerRemoveCalled || sess.setStolenOk || sess.setOwnedOk) {
+            recordHandleOnce(nativeV51TouchedVehs, beforeSnap.currentVeh);
+        }
         if (!vehReg.isBusy()) {
             finalizeVehicleRegReport(accepted, rawFb, nowMs, feedbackOut);
             return accepted;
         }
         feedbackOut = rawFb;
         host.log(VISE_LOG_INFO, "Kuro MDRenu [VehicleReg]: " + feedbackOut);
-        showToast("Registering car (Exp)...", nowMs, 2000u);
+        showToast("Registering car (v5.1)...", nowMs, 2000u);
+        return true;
+    }
+
+    bool registerCurrentVehiclePns(std::string& feedbackOut) override {
+        const uint64_t nowMs = GetTickCount64();
+        if (service && service->isStoryBlocked()) {
+            feedbackOut = "Story Lock blocked Register Current Car: mission/cutscene active or state unknown";
+            showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
+            return false;
+        }
+        if (vehReg.isBusy() || vehRegPns.isBusy()) {
+            feedbackOut = "Vehicle registration already in progress";
+            showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
+            return false;
+        }
+        const kuro::VehicleInfoSnapshot beforeSnap = captureVehicleDiagSnapNow();
+        const bool touchedByV51 = handleInList(nativeV51TouchedVehs, beforeSnap.currentVeh);
+        std::string rawFb;
+        const bool accepted = vehRegPns.beginRegistration(
+            target, beforeSnap, nullptr, vehReg.isBusy(), touchedByV51, nowMs, rawFb);
+        const auto& sess = vehRegPns.session();
+        if (vehRegPns.isBusy() || sess.vmCallAttempted || sess.trackerRemoveCalled ||
+            sess.trackerDecorCleared || sess.hotwireCleared) {
+            recordHandleOnce(gamePnsTouchedVehs, beforeSnap.currentVeh);
+        }
+        if (!vehRegPns.isBusy()) {
+            finalizeGamePnsRegReport(accepted, rawFb, nowMs, feedbackOut);
+            return accepted;
+        }
+        feedbackOut = rawFb;
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [RegisterCar]: " + feedbackOut);
+        showToast("Registering car...", nowMs, 2000u);
+        return true;
+    }
+
+    void teardownPnsHooks() noexcept {
+        g_pnsHookState.shuttingDown.store(true, std::memory_order_release);
+
+        // Two-phase detour teardown: restore target bytes FIRST, drain inFlight, free trampolines only if clean.
+        const bool anyActive = hasAnyPnsTrampoline();
+        bool allRestored = true;
+        if (pnsAddOpDetour.installed())          allRestored = pnsAddOpDetour.restoreTargetBytes() && allRestored;
+        if (pnsRemoveWorkDetour.installed())     allRestored = pnsRemoveWorkDetour.restoreTargetBytes() && allRestored;
+        if (pnsTreeAddEntryDetour.installed())   allRestored = pnsTreeAddEntryDetour.restoreTargetBytes() && allRestored;
+        if (pnsTreeAddRecurseDetour.installed()) allRestored = pnsTreeAddRecurseDetour.restoreTargetBytes() && allRestored;
+        if (pnsTreeAddValDetour.installed())     allRestored = pnsTreeAddValDetour.restoreTargetBytes() && allRestored;
+
+        bool drained = true;
+        if (anyActive || g_pnsHookState.inFlight.load(std::memory_order_acquire) != 0u) {
+            drained = cf::drainInFlight(g_pnsHookState.inFlight, 250u, 2u) &&
+                      (g_pnsHookState.inFlight.load(std::memory_order_acquire) == 0u);
+        }
+
+        bool allFreed = true;
+        if (allRestored && drained) {
+            if (pnsAddOpDetour.hasAllocatedTrampoline()) {
+                allFreed = pnsAddOpDetour.releaseTrampoline(&g_pnsHookState.origInvAddOpInit, &g_pnsHookState.inFlight) && allFreed;
+            }
+            if (pnsRemoveWorkDetour.hasAllocatedTrampoline()) {
+                allFreed = pnsRemoveWorkDetour.releaseTrampoline(&g_pnsHookState.origInvRemoveWork, &g_pnsHookState.inFlight) && allFreed;
+            }
+            if (pnsTreeAddEntryDetour.hasAllocatedTrampoline()) {
+                allFreed = pnsTreeAddEntryDetour.releaseTrampoline(&g_pnsHookState.origTreeAddEntry, &g_pnsHookState.inFlight) && allFreed;
+            }
+            if (pnsTreeAddRecurseDetour.hasAllocatedTrampoline()) {
+                allFreed = pnsTreeAddRecurseDetour.releaseTrampoline(&g_pnsHookState.origTreeAddRecurse, &g_pnsHookState.inFlight) && allFreed;
+            }
+            if (pnsTreeAddValDetour.hasAllocatedTrampoline()) {
+                allFreed = pnsTreeAddValDetour.releaseTrampoline(&g_pnsHookState.origTreeAddValidate, &g_pnsHookState.inFlight) && allFreed;
+            }
+        } else {
+            allFreed = false;
+        }
+
+        if (anyActive && (!allRestored || !drained || !allFreed)) {
+            pnsAddOpDetour.retainTrampolineForSafety();
+            pnsRemoveWorkDetour.retainTrampolineForSafety();
+            pnsTreeAddEntryDetour.retainTrampolineForSafety();
+            pnsTreeAddRecurseDetour.retainTrampolineForSafety();
+            pnsTreeAddValDetour.retainTrampolineForSafety();
+            (void)pinSelfModule();
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [PaynSprayObs]: observer teardown drain incomplete; retained trampolines safely");
+        } else {
+            g_pnsHookState.shuttingDown.store(false, std::memory_order_release);
+        }
+        pnsHooksArmed     = false;
+        pnsHooksInstalled = 0u;
+    }
+
+    bool stopPaynSprayObserver(bool writeReport, bool teardownHooks, std::string& feedbackOut) {
+        const uint64_t nowMs = GetTickCount64();
+        g_pnsHookState.recording.store(false, std::memory_order_seq_cst);
+        const bool recDrained = cf::drainInFlight(g_pnsHookState.recordingInFlight, 150u, 1u) &&
+                                (g_pnsHookState.recordingInFlight.load(std::memory_order_acquire) == 0u);
+        if (!recDrained) {
+            host.log(VISE_LOG_WARN,
+                     "Kuro MDRenu [PaynSprayObs]: recordingInFlight did not drain within 150ms; marking capture incomplete");
+        }
+
+        const bool wasActive     = pnsObsActive;
+        const uint64_t startedMs = pnsObsStartMs;
+        const uint32_t hooksCnt  = pnsHooksInstalled;
+        const bool hadBefore     = pnsHasBeforeSnap;
+        const kuro::VehicleInfoSnapshot beforeCopy = pnsBeforeSnap;
+
+        pnsObsActive     = false;
+        pnsHasBeforeSnap = false;
+
+        if (teardownHooks) {
+            teardownPnsHooks();
+        }
+
+        if (!writeReport || !wasActive) {
+            return true;
+        }
+
+        kuro::PaynSprayCaptureReport rep{};
+        rep.startedAtMs         = startedMs;
+        rep.stoppedAtMs         = nowMs;
+        rep.hostAbiMajor        = rawHost ? rawHost->abi_major : 1u;
+        rep.hostAbiMinor        = rawHost ? rawHost->abi_minor : 1u;
+        rep.hooksInstalled      = hooksCnt;
+        rep.hooksTotal          = 5u;
+        rep.viseTracerAvailable = false;
+        rep.drainIncomplete     = !recDrained;
+        rep.events              = g_pnsEventRing.snapshot(rep.droppedEvents);
+        if (g_pnsHookState.defSampleReady.load(std::memory_order_acquire)) {
+            rep.defSample = g_pnsHookState.defSample;
+        }
+        rep.hasBeforeSnap       = hadBefore;
+        rep.beforeSnap          = beforeCopy;
+        rep.hasAfterSnap        = true;
+        rep.afterSnap           = captureVehicleDiagSnapNow();
+
+        std::string txtName;
+        if (!kuro::writePaynSprayReportFile(std::filesystem::path(pluginDir), rep, txtName)) {
+            feedbackOut = "Pay 'n' Spray observer stopped, but failed to write KuroPaynSprayTrace_*.txt";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [PaynSprayObs]: " + feedbackOut);
+            return false;
+        }
+
+        char msg[256]{};
+        std::snprintf(msg, sizeof(msg),
+                      "Saved %s (%zu ev, %llu drop, defSample=%u%s)",
+                      txtName.c_str(),
+                      rep.events.size(),
+                      static_cast<unsigned long long>(rep.droppedEvents),
+                      rep.defSample.valid ? 1u : 0u,
+                      rep.drainIncomplete ? ", INCOMPLETE DRAIN" : "");
+        feedbackOut = msg;
+        host.log(rep.drainIncomplete ? VISE_LOG_WARN : VISE_LOG_INFO, "Kuro MDRenu [PaynSprayObs]: " + feedbackOut);
+        showToast(rep.drainIncomplete ? "Pay 'n' Spray trace saved (incomplete)" : "Pay 'n' Spray trace saved", nowMs, 2400u);
+        return true;
+    }
+
+    bool togglePaynSprayObserver(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use the Pay 'n' Spray Observer";
+            return false;
+        }
+        if (pnsObsActive) {
+            return stopPaynSprayObserver(/*writeReport=*/true, /*teardownHooks=*/false, feedbackOut);
+        }
+
+        // Install the 5 ultra-cold mutation hooks ONCE on first arm; Start/Stop only flips atomic recording (zero churn).
+        if (!pnsHooksArmed) {
+            if (hasAnyPnsTrampoline()) {
+                feedbackOut = "Previous Pay 'n' Spray observer trampolines retained; restart game to record again";
+                return false;
+            }
+            g_pnsHookState.shuttingDown.store(false, std::memory_order_release);
+            g_pnsHookState.recording.store(false, std::memory_order_release);
+            g_pnsHookState.imageBase.store(target.coreMatched ? target.imageBase : 0u, std::memory_order_release);
+            g_pnsHookState.origInvAddOpInit.store(nullptr, std::memory_order_release);
+            g_pnsHookState.origInvRemoveWork.store(nullptr, std::memory_order_release);
+            g_pnsHookState.origTreeAddEntry.store(nullptr, std::memory_order_release);
+            g_pnsHookState.origTreeAddRecurse.store(nullptr, std::memory_order_release);
+            g_pnsHookState.origTreeAddValidate.store(nullptr, std::memory_order_release);
+
+            pnsHooksInstalled = 0u;
+            std::string firstErr;
+            if (target.unlockMatched && target.paynSprayObsMatched) {
+                std::string err;
+                if (pnsTreeAddEntryDetour.install(
+                        reinterpret_cast<void*>(target.paynSprayObsVa(mm::kRvaTreeAddEntry)),
+                        reinterpret_cast<void*>(&detourPnsTreeAddEntry),
+                        mm::kBytesTreeAddEntry,
+                        mm::kTreeAddEntryNearPatchLen,
+                        mm::kTreeAddEntryNearPatchLen,
+                        &g_pnsHookState.origTreeAddEntry, &err, false, true)) {
+                    ++pnsHooksInstalled;
+                } else if (firstErr.empty()) {
+                    firstErr = "TreeAddEntry: " + err;
+                }
+                if (pnsTreeAddRecurseDetour.install(
+                        reinterpret_cast<void*>(target.paynSprayObsVa(mm::kRvaTreeAddRecurse)),
+                        reinterpret_cast<void*>(&detourPnsTreeAddRecurse),
+                        mm::kBytesTreeAddRecurse,
+                        mm::kTreeAddRecurseNearPatchLen,
+                        mm::kTreeAddRecurseNearPatchLen,
+                        &g_pnsHookState.origTreeAddRecurse, &err, false, true)) {
+                    ++pnsHooksInstalled;
+                } else if (firstErr.empty()) {
+                    firstErr = "TreeAddRecurse: " + err;
+                }
+                if (pnsTreeAddValDetour.install(
+                        reinterpret_cast<void*>(target.paynSprayObsVa(mm::kRvaTreeAddValidate)),
+                        reinterpret_cast<void*>(&detourPnsTreeAddValidate),
+                        mm::kBytesTreeAddValidate,
+                        mm::kTreeAddValNearPatchLen,
+                        mm::kTreeAddValNearPatchLen,
+                        &g_pnsHookState.origTreeAddValidate, &err, false, true)) {
+                    ++pnsHooksInstalled;
+                } else if (firstErr.empty()) {
+                    firstErr = "TreeAddValidate: " + err;
+                }
+                if (pnsRemoveWorkDetour.install(
+                        reinterpret_cast<void*>(target.paynSprayObsVa(mm::kRvaInvRemoveWorker)),
+                        reinterpret_cast<void*>(&detourPnsInvRemoveWork),
+                        mm::kBytesInvRemoveWorker,
+                        mm::kInvRemoveWorkNearPatchLen,
+                        mm::kInvRemoveWorkNearPatchLen,
+                        &g_pnsHookState.origInvRemoveWork, &err, false, true)) {
+                    ++pnsHooksInstalled;
+                } else if (firstErr.empty()) {
+                    firstErr = "InvRemoveWorker: " + err;
+                }
+                if (pnsAddOpDetour.install(
+                        reinterpret_cast<void*>(target.unlockVa(mm::kRvaInvAddItemOpInit)),
+                        reinterpret_cast<void*>(&detourPnsInvAddOpInit),
+                        mm::kBytesInvAddItemOpInit,
+                        mm::kInvAddOpInitNearPatchLen,
+                        mm::kInvAddOpInitNearPatchLen,
+                        &g_pnsHookState.origInvAddOpInit, &err, false, true)) {
+                    ++pnsHooksInstalled;
+                } else if (firstErr.empty()) {
+                    firstErr = "InvAddOpInit: " + err;
+                }
+            } else {
+                firstErr = "1.0.2.1 anchors mismatched";
+            }
+
+            // Fail closed on any partial hook installation: roll back all hooks so we never produce misleading absence claims.
+            if (pnsHooksInstalled != 5u) {
+                const uint32_t installedBeforeRollback = pnsHooksInstalled;
+                if (installedBeforeRollback > 0u || hasAnyPnsTrampoline()) {
+                    teardownPnsHooks();
+                } else {
+                    pnsHooksArmed     = false;
+                    pnsHooksInstalled = 0u;
+                }
+                char failBuf[256]{};
+                std::snprintf(failBuf, sizeof(failBuf),
+                              "Pay 'n' Spray observer failed closed (%u/5 surgical hooks installed; rolled back: %s)",
+                              installedBeforeRollback,
+                              firstErr.empty() ? "unknown error" : firstErr.c_str());
+                feedbackOut = failBuf;
+                host.log(VISE_LOG_WARN, "Kuro MDRenu [PaynSprayObs]: " + feedbackOut);
+                return false;
+            }
+            pnsHooksArmed = true;
+        }
+
+        // Reset ring and 1-shot vehicle def sample only once zero recording callbacks remain in flight.
+        if (!cf::drainInFlight(g_pnsHookState.recordingInFlight, 50u, 1u) ||
+            g_pnsHookState.recordingInFlight.load(std::memory_order_acquire) != 0u) {
+            feedbackOut = "Pay 'n' Spray observer busy draining previous capture; try again";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [PaynSprayObs]: " + feedbackOut);
+            return false;
+        }
+        g_pnsEventRing.clear();
+        g_pnsHookState.defSampleReady.store(false, std::memory_order_release);
+        g_pnsHookState.defSample = {};
+        g_pnsHookState.defSampleClaimed.store(false, std::memory_order_release);
+
+        pnsBeforeSnap    = captureVehicleDiagSnapNow();
+        pnsHasBeforeSnap = true;
+        pnsObsStartMs    = GetTickCount64();
+        pnsObsActive     = true;
+        g_pnsHookState.recording.store(true, std::memory_order_seq_cst);
+
+        const std::string keyLbl = (cfg.paynSprayObsKey > 0) ? hotkeyLabel(cfg.paynSprayObsKey) : "menu";
+        char msg[240]{};
+        std::snprintf(msg, sizeof(msg),
+                      "Pay 'n' Spray observer ON (%u/5 surgical hooks, 65k ring, tracer OFF); press %s to Stop & Dump",
+                      pnsHooksInstalled,
+                      keyLbl.c_str());
+        feedbackOut = msg;
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [PaynSprayObs]: " + feedbackOut);
+        showToast("Pay 'n' Spray obs ON (" + keyLbl + " stop)", pnsObsStartMs, 2400u);
         return true;
     }
 };
@@ -1943,9 +2690,11 @@ void VISE_CALL onScriptTick(void* user, double) {
                 installCameraDetoursOnce(rt);
                 rt.applyCameraPolicyToControllerAndHooks(rt.service->storyLock());
 
-                // Arm DevMode rolling -10s..+10s observer automatically when DevMode = true.
-                if (rt.cfg.devMode) {
-                    rt.armDevCameraObservers();
+                // Arm DevMode rolling -10s..+10s observer only when legacy dev dumps are enabled.
+                if constexpr (kuro::kEnableLegacyDevDumps) {
+                    if (rt.cfg.devMode) {
+                        rt.armDevCameraObservers();
+                    }
                 }
 
                 rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1: live VISE natives probed and submodules initialized");
@@ -2016,32 +2765,47 @@ void VISE_CALL onScriptTick(void* user, double) {
                 }
             }
 
-            // DevMode-only camera state dump + manual -10s..+10s trace hotkey (default 'O'; menu closed).
-            if (rt.cfg.devMode && rt.cfg.cameraDumpKey > 0 && rt.input.pollCameraDumpKey(rt.cfg.cameraDumpKey, openNow)) {
-                if (!rt.camRolling.capturing()) {
-                    std::string dumpFb;
-                    std::string traceFb;
-                    const bool dumped  = rt.dumpCameraSnapshot(dumpFb);
-                    const bool tracing = rt.toggleCameraTraceRecord(traceFb);
-                    if (dumped && tracing) {
-                        rt.model.setFeedback(dumpFb + " | " + traceFb);
-                        rt.showToast("Camera dump + -10s..+10s trace", nowMs, 2200u);
-                    } else if (!traceFb.empty()) {
-                        rt.model.setFeedback(traceFb);
-                    } else if (!dumpFb.empty()) {
-                        rt.model.setFeedback(dumpFb);
-                    }
-                    rt.feedbackUntil = nowMs + 4000u;
-                    toastChanged     = true;
-                } else {
-                    std::string stopFb;
-                    (void)rt.toggleCameraTraceRecord(stopFb);
-                    if (!stopFb.empty()) {
-                        rt.model.setFeedback(std::move(stopFb));
+            // DevMode-only camera state dump + manual -10s..+10s trace hotkey (disabled when legacy dev dumps are off).
+            if constexpr (kuro::kEnableLegacyDevDumps) {
+                if (rt.cfg.devMode && rt.cfg.cameraDumpKey > 0 &&
+                    rt.input.pollCameraDumpKey(rt.cfg.cameraDumpKey, openNow)) {
+                    if (!rt.camRolling.capturing()) {
+                        std::string dumpFb;
+                        std::string traceFb;
+                        const bool dumped  = rt.dumpCameraSnapshot(dumpFb);
+                        const bool tracing = rt.toggleCameraTraceRecord(traceFb);
+                        if (dumped && tracing) {
+                            rt.model.setFeedback(dumpFb + " | " + traceFb);
+                            rt.showToast("Camera dump + -10s..+10s trace", nowMs, 2200u);
+                        } else if (!traceFb.empty()) {
+                            rt.model.setFeedback(traceFb);
+                        } else if (!dumpFb.empty()) {
+                            rt.model.setFeedback(dumpFb);
+                        }
                         rt.feedbackUntil = nowMs + 4000u;
+                        toastChanged     = true;
+                    } else {
+                        std::string stopFb;
+                        (void)rt.toggleCameraTraceRecord(stopFb);
+                        if (!stopFb.empty()) {
+                            rt.model.setFeedback(std::move(stopFb));
+                            rt.feedbackUntil = nowMs + 4000u;
+                        }
+                        toastChanged = true;
                     }
-                    toastChanged = true;
                 }
+            }
+
+            // DevMode-only surgical Pay 'n' Spray observer direct start/stop hotkey (default F8; menu closed).
+            if (rt.cfg.devMode && rt.cfg.paynSprayObsKey > 0 &&
+                rt.input.pollPaynSprayObsKey(rt.cfg.paynSprayObsKey, openNow)) {
+                std::string pnsFb;
+                (void)rt.togglePaynSprayObserver(pnsFb);
+                if (!pnsFb.empty()) {
+                    rt.model.setFeedback(std::move(pnsFb));
+                    rt.feedbackUntil = nowMs + 5000u;
+                }
+                toastChanged = true;
             }
 
             // Core Kuro service: Focus (independent of Story Lock; keeps IS_SPECIAL_ABILITY_ENABLED)
@@ -2101,13 +2865,26 @@ void VISE_CALL onScriptTick(void* user, double) {
                 }
             }
 
-            // DevMode experimental multi-phase CInventory vehicle registration follow-up.
+            // DevMode experimental multi-phase CInventory vehicle registration follow-up (Native v5.1).
             if (rt.vehReg.isBusy()) {
                 bool regOk = false;
                 std::string regFb;
                 if (rt.vehReg.tickFollowUp(rt.target, nowMs, rt.service->isStoryBlocked(), regOk, regFb)) {
                     std::string finalFb;
                     rt.finalizeVehicleRegReport(regOk, regFb, nowMs, finalFb);
+                    rt.model.setFeedback(std::move(finalFb));
+                    rt.feedbackUntil = nowMs + 5000u;
+                    toastChanged     = true;
+                }
+            }
+
+            // DevMode experimental Game PnS script-VM registration follow-up poll.
+            if (rt.vehRegPns.isBusy()) {
+                bool pnsRegOk = false;
+                std::string pnsRegFb;
+                if (rt.vehRegPns.tickFollowUp(rt.target, nowMs, rt.service->isStoryBlocked(), pnsRegOk, pnsRegFb)) {
+                    std::string finalFb;
+                    rt.finalizeGamePnsRegReport(pnsRegOk, pnsRegFb, nowMs, finalFb);
                     rt.model.setFeedback(std::move(finalFb));
                     rt.feedbackUntil = nowMs + 5000u;
                     toastChanged     = true;
@@ -2125,27 +2902,41 @@ void VISE_CALL onScriptTick(void* user, double) {
                 toastChanged = true;
             }
 
-            // DevMode-only rolling -10s..+10s camera pre-roll & auto-grab sampler.
-            if (rt.cfg.devMode) {
-                if (!rt.camDiagObserversArmed) {
-                    rt.armDevCameraObservers();
+            // DevMode read-only Pay 'n' Spray observer 180s safety auto-stop.
+            if (rt.pnsObsActive && nowMs >= rt.pnsObsStartMs &&
+                (nowMs - rt.pnsObsStartMs) >= kuro::kPaynSprayObserverMaxDurationMs) {
+                std::string pnsFb;
+                (void)rt.stopPaynSprayObserver(/*writeReport=*/true, /*teardownHooks=*/false, pnsFb);
+                if (!pnsFb.empty()) {
+                    rt.model.setFeedback(std::move(pnsFb));
+                    rt.feedbackUntil = nowMs + 5000u;
                 }
-                const kuro::CameraDiagSnapshot curSnap = rt.captureCameraDiagSnapshot(nowMs);
-                const kuro::CameraRollingEvent ev = rt.camRolling.pushTick(curSnap, rt.cfg.cameraAutoGrab);
-                if (ev == kuro::CameraRollingEvent::AutoTriggered) {
-                    rt.host.log(VISE_LOG_INFO, "Kuro MDRenu [CamDiag]: auto-grab triggered (" + rt.camRolling.triggerReason() + ")");
-                    rt.showToast("Auto-capturing camera (+10s)", nowMs, 2200u);
-                    toastChanged = true;
-                } else if (ev == kuro::CameraRollingEvent::ReadyToFlush) {
-                    kuro::CameraRollingReportBundle bundle{};
-                    if (rt.camRolling.takeReadyReport(bundle)) {
-                        std::string traceFb;
-                        (void)rt.writeRollingCameraReport(bundle, traceFb);
-                        if (!traceFb.empty()) {
-                            rt.model.setFeedback(std::move(traceFb));
-                            rt.feedbackUntil = nowMs + 4000u;
-                        }
+                toastChanged = true;
+            }
+
+            // DevMode-only rolling -10s..+10s camera pre-roll & auto-grab sampler (disabled when legacy dev dumps are off).
+            if constexpr (kuro::kEnableLegacyDevDumps) {
+                if (rt.cfg.devMode) {
+                    if (!rt.camDiagObserversArmed) {
+                        rt.armDevCameraObservers();
+                    }
+                    const kuro::CameraDiagSnapshot curSnap = rt.captureCameraDiagSnapshot(nowMs);
+                    const kuro::CameraRollingEvent ev = rt.camRolling.pushTick(curSnap, rt.cfg.cameraAutoGrab);
+                    if (ev == kuro::CameraRollingEvent::AutoTriggered) {
+                        rt.host.log(VISE_LOG_INFO, "Kuro MDRenu [CamDiag]: auto-grab triggered (" + rt.camRolling.triggerReason() + ")");
+                        rt.showToast("Auto-capturing camera (+10s)", nowMs, 2200u);
                         toastChanged = true;
+                    } else if (ev == kuro::CameraRollingEvent::ReadyToFlush) {
+                        kuro::CameraRollingReportBundle bundle{};
+                        if (rt.camRolling.takeReadyReport(bundle)) {
+                            std::string traceFb;
+                            (void)rt.writeRollingCameraReport(bundle, traceFb);
+                            if (!traceFb.empty()) {
+                                rt.model.setFeedback(std::move(traceFb));
+                                rt.feedbackUntil = nowMs + 4000u;
+                            }
+                            toastChanged = true;
+                        }
                     }
                 }
             }
@@ -2164,13 +2955,21 @@ void VISE_CALL onScriptTick(void* user, double) {
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     try {
+        if (!host || !info) return VISE_ERR_INVALID_ARG;
+        constexpr uint32_t kMinHostApiV1_1Size =
+            static_cast<uint32_t>(offsetof(vise_host_api_v1, resolve_native_name) + sizeof(host->resolve_native_name));
+        if (host->abi_major != VISE_ABI_MAJOR || host->abi_minor < 1u || host->size < kMinHostApiV1_1Size) {
+            return VISE_ERR_ABI_MISMATCH;
+        }
         vise::Host api(host);
-        if (const vise_status_t status = api.check(); status != VISE_OK) return status;
         if (g_runtime) return VISE_ERR_ALREADY_REGISTERED;
         if (!host->unregister_tick || !api.has_capability("script_tick")) return VISE_ERR_NOT_SUPPORTED;
         if (const vise_status_t status = vise::fill_info(info, kPluginName, kPluginVersion, kPluginAuthor); status != VISE_OK) {
             return status;
         }
+        info->abi_minor = (host->abi_minor < static_cast<uint16_t>(VISE_ABI_MINOR))
+                              ? host->abi_minor
+                              : static_cast<uint16_t>(VISE_ABI_MINOR);
 
         const HMODULE module = selfModule();
         if (!module) return VISE_ERR_INTERNAL;
@@ -2233,7 +3032,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         // Reset opt-in DevMode camera trace observer state (zero hooks installed at boot).
         g_camCallRing.clear();
         g_recentCamCalls.clear();
-        g_camTraceState.devModeActive.store(cfg.devMode, std::memory_order_release);
+        g_camTraceState.devModeActive.store(kuro::kEnableLegacyDevDumps && cfg.devMode, std::memory_order_release);
         g_camTraceState.shuttingDown.store(false, std::memory_order_release);
         g_camTraceState.recording.store(false, std::memory_order_release);
         g_camTraceState.origForceCinRender.store(nullptr, std::memory_order_release);
@@ -2242,6 +3041,20 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         g_camTraceState.origPlayBehaviourById.store(nullptr, std::memory_order_release);
         g_camTraceState.origPushBehaviourStack.store(nullptr, std::memory_order_release);
         g_camTraceState.imageBase.store(target.coreMatched ? target.imageBase : 0u, std::memory_order_release);
+
+        // Reset opt-in DevMode Pay 'n' Spray observer state (zero hooks installed at boot).
+        g_pnsEventRing.clear();
+        g_pnsHookState.shuttingDown.store(false, std::memory_order_release);
+        g_pnsHookState.recording.store(false, std::memory_order_release);
+        g_pnsHookState.origInvAddOpInit.store(nullptr, std::memory_order_release);
+        g_pnsHookState.origInvRemoveWork.store(nullptr, std::memory_order_release);
+        g_pnsHookState.origTreeAddEntry.store(nullptr, std::memory_order_release);
+        g_pnsHookState.origTreeAddRecurse.store(nullptr, std::memory_order_release);
+        g_pnsHookState.origTreeAddValidate.store(nullptr, std::memory_order_release);
+        g_pnsHookState.defSampleClaimed.store(false, std::memory_order_release);
+        g_pnsHookState.defSampleReady.store(false, std::memory_order_release);
+        g_pnsHookState.defSample = {};
+        g_pnsHookState.imageBase.store(target.coreMatched ? target.imageBase : 0u, std::memory_order_release);
 
         // Lazy native bridge (does NOT probe natives during VISE_PLUGIN_ENTRY).
         rt->game    = kuro::makeViseGameBridge(host, target);
@@ -2254,15 +3067,20 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return status;
         }
 
-        api.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1 loaded: " + hotkeyLabel(cfg.hotkey) +
+        api.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1 loaded (VISE ABI " +
+                                   std::to_string(info->abi_major) + "." + std::to_string(info->abi_minor) + "): " +
+                                   hotkeyLabel(cfg.hotkey) +
                                    " opens menu | hotwire=" + (cfg.hotwireKey > 0 ? hotkeyLabel(cfg.hotwireKey) : std::string("OFF")) +
                                    " | DevMode=" + (cfg.devMode ? std::string("ON") : std::string("OFF")) +
                                    " | Story Lock ON | target=" + target.detail + " | unlocks=" + target.unlockDetail +
-                                   " | camDiag=" + target.cameraDiagDetail + " | vehReg=" + target.vehicleRegDetail);
+                                   " | camDiag=" + target.cameraDiagDetail + " | vehReg=" + target.vehicleRegDetail +
+                                   " | pnsObs=" + target.paynSprayObsDetail + " | scriptVm=" + target.scriptVmDetail);
         if (cfg.devMode) {
             api.log(VISE_LOG_WARN,
-                    "Kuro MDRenu: DevMode is ON (cameraDumpKey=" +
-                        (cfg.cameraDumpKey > 0 ? hotkeyLabel(cfg.cameraDumpKey) : std::string("OFF")) +
+                    "Kuro MDRenu: DevMode is ON (paynSprayObsKey=" +
+                        (cfg.paynSprayObsKey > 0 ? hotkeyLabel(cfg.paynSprayObsKey) : std::string("OFF")) +
+                        ", legacyDevDumps=" +
+                        (kuro::kEnableLegacyDevDumps ? std::string("ON") : std::string("OFF")) +
                         ") -- Don't report issues with this on unless told to do so.");
         }
         if (target.coreMatched && !target.cameraDetourMatched) {
@@ -2294,9 +3112,16 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         if (rt->vehReg.isBusy()) {
             rt->vehReg.cancel("Plugin unloading");
         }
+        if (rt->vehRegPns.isBusy()) {
+            rt->vehRegPns.cancel("Plugin unloading");
+        }
         if (rt->pollRecordingActive || rt->unlockPollDetour.installed() || rt->unlockPollDetour.hasAllocatedTrampoline()) {
             std::string ignoredFb;
             (void)rt->stopUnlockPollCapture(/*writeReport=*/false, ignoredFb);
+        }
+        if (rt->pnsObsActive || rt->pnsHooksArmed || rt->hasAnyPnsTrampoline()) {
+            std::string ignoredFb;
+            (void)rt->stopPaynSprayObserver(/*writeReport=*/false, /*teardownHooks=*/true, ignoredFb);
         }
         if (rt->camDiagObserversArmed || rt->camRolling.capturing() || rt->hasAnyCamDiagTrampoline()) {
             rt->disarmDevCameraObservers();

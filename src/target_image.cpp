@@ -90,22 +90,28 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
                                              uint32_t unlockVerified,
                                              uint32_t cameraDiagVerified,
                                              uint32_t vehicleDiagVerified,
-                                             uint32_t vehicleRegVerified) noexcept {
+                                             uint32_t vehicleRegVerified,
+                                             uint32_t paynSprayObsVerified,
+                                             uint32_t scriptVmVerified) noexcept {
     TargetImageMatch out{};
-    out.anchorsVerified            = coreVerified;
-    out.cameraAnchorsVerified      = cameraVerified;
-    out.unlockAnchorsVerified      = unlockVerified;
-    out.cameraDiagAnchorsVerified  = cameraDiagVerified;
-    out.vehicleDiagAnchorsVerified = vehicleDiagVerified;
-    out.vehicleRegAnchorsVerified  = vehicleRegVerified;
+    out.anchorsVerified             = coreVerified;
+    out.cameraAnchorsVerified       = cameraVerified;
+    out.unlockAnchorsVerified       = unlockVerified;
+    out.cameraDiagAnchorsVerified   = cameraDiagVerified;
+    out.vehicleDiagAnchorsVerified  = vehicleDiagVerified;
+    out.vehicleRegAnchorsVerified   = vehicleRegVerified;
+    out.paynSprayObsAnchorsVerified = paynSprayObsVerified;
+    out.scriptVmAnchorsVerified     = scriptVmVerified;
 
     if (!matchesExpectedPeIdentity(id) || imageBase == 0u) {
-        out.detail            = "PE identity mismatch; failing closed";
-        out.cameraDetail      = "PE identity mismatch; CameraFix disabled";
-        out.unlockDetail      = "PE identity mismatch; UnlockMgr disabled";
-        out.cameraDiagDetail  = "PE identity mismatch; CameraDiag disabled";
-        out.vehicleDiagDetail = "PE identity mismatch; VehicleDiag direct reads disabled";
-        out.vehicleRegDetail  = "PE identity mismatch; DevMode VehicleReg disabled";
+        out.detail             = "PE identity mismatch; failing closed";
+        out.cameraDetail       = "PE identity mismatch; CameraFix disabled";
+        out.unlockDetail       = "PE identity mismatch; UnlockMgr disabled";
+        out.cameraDiagDetail   = "PE identity mismatch; CameraDiag disabled";
+        out.vehicleDiagDetail  = "PE identity mismatch; VehicleDiag direct reads disabled";
+        out.vehicleRegDetail   = "PE identity mismatch; DevMode VehicleReg disabled";
+        out.paynSprayObsDetail = "PE identity mismatch; DevMode Pay 'n' Spray observer disabled";
+        out.scriptVmDetail     = "PE identity mismatch; DevMode Game PnS ScriptVM disabled";
         return out;
     }
 
@@ -114,12 +120,14 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
         std::snprintf(buf, sizeof(buf),
                       "found 1.0.2.1 PE header but core anchor verification failed (%u/%u); failing closed",
                       coreVerified, out.anchorsTotal);
-        out.detail            = buf;
-        out.cameraDetail      = "core anchors mismatched; CameraFix disabled";
-        out.unlockDetail      = "core anchors mismatched; UnlockMgr disabled";
-        out.cameraDiagDetail  = "core anchors mismatched; CameraDiag disabled";
-        out.vehicleDiagDetail = "core anchors mismatched; VehicleDiag direct reads disabled";
-        out.vehicleRegDetail  = "core anchors mismatched; DevMode VehicleReg disabled";
+        out.detail             = buf;
+        out.cameraDetail       = "core anchors mismatched; CameraFix disabled";
+        out.unlockDetail       = "core anchors mismatched; UnlockMgr disabled";
+        out.cameraDiagDetail   = "core anchors mismatched; CameraDiag disabled";
+        out.vehicleDiagDetail  = "core anchors mismatched; VehicleDiag direct reads disabled";
+        out.vehicleRegDetail   = "core anchors mismatched; DevMode VehicleReg disabled";
+        out.paynSprayObsDetail = "core anchors mismatched; DevMode Pay 'n' Spray observer disabled";
+        out.scriptVmDetail     = "core anchors mismatched; DevMode Game PnS ScriptVM disabled";
         return out;
     }
 
@@ -177,13 +185,35 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
 
     if (vehicleRegVerified == out.vehicleRegAnchorsTotal) {
         out.vehicleRegMatched = true;
-        out.vehicleRegDetail  = "3/3 DevMode VehicleReg anchors verified";
+        out.vehicleRegDetail  = "8/8 DevMode VehicleReg anchors verified";
     } else {
         char buf[160];
         std::snprintf(buf, sizeof(buf),
                       "VehicleReg anchor tier mismatch (%u/%u); DevMode Register Current Car disabled",
                       vehicleRegVerified, out.vehicleRegAnchorsTotal);
         out.vehicleRegDetail = buf;
+    }
+
+    if (paynSprayObsVerified == out.paynSprayObsAnchorsTotal) {
+        out.paynSprayObsMatched = true;
+        out.paynSprayObsDetail  = "4/4 DevMode Pay 'n' Spray observer anchors verified";
+    } else {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "Pay 'n' Spray observer tier mismatch (%u/%u); DevMode Pay 'n' Spray observer disabled",
+                      paynSprayObsVerified, out.paynSprayObsAnchorsTotal);
+        out.paynSprayObsDetail = buf;
+    }
+
+    if (scriptVmVerified == out.scriptVmAnchorsTotal) {
+        out.scriptVmMatched = true;
+        out.scriptVmDetail  = "2/2 DevMode Game PnS ScriptVM anchors verified";
+    } else {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "ScriptVM tier mismatch (%u/%u); DevMode Game PnS button disabled",
+                      scriptVmVerified, out.scriptVmAnchorsTotal);
+        out.scriptVmDetail = buf;
     }
     return out;
 }
@@ -274,9 +304,25 @@ TargetImageMatch locateAmericasImage() noexcept {
                     if (verifyAnchor(regionBase, kRvaVehIdToInvComp,         kBytesVehIdToInvComp))         ++vehRegOk;
                     if (verifyAnchor(regionBase, kRvaModelItemKeysImpl,      kBytesModelItemKeysImpl))      ++vehRegOk;
                     if (verifyAnchor(regionBase, kRvaInvRemoveItem,          kBytesInvRemoveItem))          ++vehRegOk;
+                    if (verifyAnchor(regionBase, kRvaItemDbFind,             kBytesItemDbFind))             ++vehRegOk;
+                    if (verifyAnchor(regionBase, kRvaKeysSetEntitled,        kBytesKeysSetEntitled))        ++vehRegOk;
+                    if (verifyAnchor(regionBase, kRvaKeysEntitledSet,        kBytesKeysEntitledSet))        ++vehRegOk;
+                    if (verifyAnchor(regionBase, kRvaVehIdToBindComp,        kBytesVehIdToBindComp))        ++vehRegOk;
+                    if (verifyAnchor(regionBase, kRvaVehBindSetter,          kBytesVehBindSetter))          ++vehRegOk;
+
+                    uint32_t pnsObsOk = 0u;
+                    if (verifyAnchor(regionBase, kRvaInvRemoveWorker,        kBytesInvRemoveWorker))        ++pnsObsOk;
+                    if (verifyAnchor(regionBase, kRvaTreeAddEntry,           kBytesTreeAddEntry))           ++pnsObsOk;
+                    if (verifyAnchor(regionBase, kRvaTreeAddRecurse,         kBytesTreeAddRecurse))         ++pnsObsOk;
+                    if (verifyAnchor(regionBase, kRvaTreeAddValidate,        kBytesTreeAddValidate))        ++pnsObsOk;
+
+                    uint32_t scriptVmOk = 0u;
+                    if (verifyAnchor(regionBase, kRvaScriptCall,             kBytesScriptCall))             ++scriptVmOk;
+                    if (verifyAnchor(regionBase, kRvaScriptCallSuffix,       kBytesScriptCallSuffix))       ++scriptVmOk;
 
                     const TargetImageMatch candidate =
-                        evaluateSplitTargetIdentity(id, regionBase, coreOk, camOk, unlockOk, camDiagOk, vehDiagOk, vehRegOk);
+                        evaluateSplitTargetIdentity(id, regionBase, coreOk, camOk, unlockOk, camDiagOk, vehDiagOk,
+                                                    vehRegOk, pnsObsOk, scriptVmOk);
                     if (candidate.coreMatched) {
                         return candidate;
                     }
@@ -295,8 +341,10 @@ TargetImageMatch locateAmericasImage() noexcept {
     out.cameraDetail     = "no mapped Americas 1.0.2.1 PE image found; CameraFix disabled";
     out.unlockDetail     = "no mapped Americas 1.0.2.1 PE image found; UnlockMgr disabled";
     out.cameraDiagDetail  = "no mapped Americas 1.0.2.1 PE image found; CameraDiag disabled";
-    out.vehicleDiagDetail = "no mapped Americas 1.0.2.1 PE image found; VehicleDiag direct reads disabled";
-    out.vehicleRegDetail  = "no mapped Americas 1.0.2.1 PE image found; DevMode VehicleReg disabled";
+    out.vehicleDiagDetail  = "no mapped Americas 1.0.2.1 PE image found; VehicleDiag direct reads disabled";
+    out.vehicleRegDetail   = "no mapped Americas 1.0.2.1 PE image found; DevMode VehicleReg disabled";
+    out.paynSprayObsDetail = "no mapped Americas 1.0.2.1 PE image found; DevMode Pay 'n' Spray observer disabled";
+    out.scriptVmDetail     = "no mapped Americas 1.0.2.1 PE image found; DevMode Game PnS ScriptVM disabled";
     return out;
 }
 

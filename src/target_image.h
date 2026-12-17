@@ -22,7 +22,9 @@ struct TargetImageMatch {
     bool        unlockMatched         = false;  // Core 8/8 AND Unlock/BankTx/Poll tier 18/18
     bool        cameraDiagMatched     = false;  // Core 8/8 AND Camera Diagnostics observer tier 5/5
     bool        vehicleDiagMatched    = false;  // Core 8/8 AND Vehicle Diagnostics read-only tier 5/5
-    bool        vehicleRegMatched     = false;  // Core 8/8 AND DevMode Vehicle Registration tier 3/3
+    bool        vehicleRegMatched     = false;  // Core 8/8 AND DevMode Vehicle Registration tier 8/8
+    bool        paynSprayObsMatched   = false;  // Core 8/8 AND DevMode Pay 'n' Spray observer tier 4/4
+    bool        scriptVmMatched       = false;  // Core 8/8 AND DevMode Game PnS Script VM tier 2/2
     uintptr_t   imageBase             = 0u;
     uint32_t    sizeOfImage           = 0u;
     uint32_t    coffStamp             = 0u;
@@ -37,13 +39,19 @@ struct TargetImageMatch {
     uint32_t    vehicleDiagAnchorsVerified = 0u;
     uint32_t    vehicleDiagAnchorsTotal    = 5u;
     uint32_t    vehicleRegAnchorsVerified  = 0u;
-    uint32_t    vehicleRegAnchorsTotal     = 3u;
+    uint32_t    vehicleRegAnchorsTotal     = 8u;
+    uint32_t    paynSprayObsAnchorsVerified = 0u;
+    uint32_t    paynSprayObsAnchorsTotal    = 4u;
+    uint32_t    scriptVmAnchorsVerified     = 0u;
+    uint32_t    scriptVmAnchorsTotal        = 2u;
     std::string detail{};
     std::string cameraDetail{};
     std::string unlockDetail{};
     std::string cameraDiagDetail{};
     std::string vehicleDiagDetail{};
     std::string vehicleRegDetail{};
+    std::string paynSprayObsDetail{};
+    std::string scriptVmDetail{};
 
     uintptr_t va(uint32_t rva) const noexcept {
         return coreMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
@@ -68,6 +76,14 @@ struct TargetImageMatch {
     uintptr_t vehicleRegVa(uint32_t rva) const noexcept {
         return vehicleRegMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
     }
+
+    uintptr_t paynSprayObsVa(uint32_t rva) const noexcept {
+        return paynSprayObsMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
+    }
+
+    uintptr_t scriptVmVa(uint32_t rva) const noexcept {
+        return scriptVmMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
+    }
 };
 
 PeIdentity parsePe32PlusHeader(std::span<const uint8_t> headerBytes) noexcept;
@@ -82,7 +98,9 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
                                              uint32_t unlockVerified = 18u,
                                              uint32_t cameraDiagVerified = 5u,
                                              uint32_t vehicleDiagVerified = 5u,
-                                             uint32_t vehicleRegVerified = 3u) noexcept;
+                                             uint32_t vehicleRegVerified = 8u,
+                                             uint32_t paynSprayObsVerified = 4u,
+                                             uint32_t scriptVmVerified = 2u) noexcept;
 
 // Scans mapped virtual memory via VirtualQuery (SEH-guarded) for Americas 1.0.2.1 PE32+
 // matching exact COFF timestamp, SizeOfImage, 8 core anchors, and 6 CameraFix detour anchors.

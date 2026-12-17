@@ -46,8 +46,8 @@ void MenuModel::rebuild(const FeatureView& view) {
     selected = std::max(0, selected);
     unlimitedFocus = view.unlimitedFocus;
 
-    // Bounce back to Home if DevMode was turned off while viewing a DevMode-only page.
-    if (!view.devMode && page == Page::CyberpunkWip) {
+    // Bounce back to Home if DevMode (or legacy WIP page) is off while viewing Page::CyberpunkWip.
+    if ((!view.devMode || !kEnableLegacyDevDumps) && page == Page::CyberpunkWip) {
         page = Page::Home;
         selected = 0;
     }
@@ -91,13 +91,13 @@ void MenuModel::rebuild(const FeatureView& view) {
                             view.devMode
                                 ? ("Vehicle hotwire bypass (hotkey " +
                                    (tu.hotwireKeyLabel.empty() ? std::string("OFF") : tu.hotwireKeyLabel) +
-                                   "), bank/workshop unlocks, and DevMode diagnostic dump tools.")
+                                   "), bank/workshop unlocks, and DevMode vehicle diagnostic tools.")
                                 : ("Vehicle hotwire bypass (hotkey " +
                                    (tu.hotwireKeyLabel.empty() ? std::string("OFF") : tu.hotwireKeyLabel) +
                                    "), bank account unlock, and workshop unlock engine."),
                             true, -1, ActionType::OpenPage, static_cast<int>(Page::ToolsUnlocks)});
         }
-        if (view.devMode) {
+        if (view.devMode && kEnableLegacyDevDumps) {
             rows.push_back({RowKind::Link, "Cyberpunk (WIP)", "DevMode / Staging",
                             std::string("In-progress QuickHack & Sandevistan staging (not yet hooked). ") + kDevModeWarning,
                             true, -1, ActionType::OpenPage, static_cast<int>(Page::CyberpunkWip)});
@@ -258,7 +258,7 @@ void MenuModel::rebuild(const FeatureView& view) {
             tu.unlockEngineReady && tu.unlockTableLoaded && tu.workshopsConfigured > 0u && !view.storyBlocked;
         rows.push_back({RowKind::Action, "Unlock Workshops", workshopVal,
                         tu.workshopsConfigured == 0u
-                            ? (view.devMode
+                            ? ((view.devMode && kEnableLegacyDevDumps)
                                    ? "Add captured workshop IDs to [Unlocks] workshopIds in KuroMDRenu.ini (use Record Unlock Polls below). Gated by Story Lock."
                                    : "Add captured workshop IDs to [Unlocks] workshopIds in KuroMDRenu.ini. Gated by Story Lock.")
                             : (view.storyBlocked
@@ -266,51 +266,98 @@ void MenuModel::rebuild(const FeatureView& view) {
                                    : "Applies verified g_unlock_mgr flags (0x0E/0x0A) and verifies readback. Persists on save."),
                         canUnlockWorkshops, -1, ActionType::UnlockWorkshops, 0});
 
-        if (view.devMode) {
-            std::string pollVal;
-            if (!tu.unlockEngineReady) {
-                pollVal = "Unavailable";
-            } else if (tu.pollRecording) {
-                pollVal = "Recording (" + std::to_string(tu.pollRemainingSec) + "s)";
-            } else {
-                pollVal = "Start 15s";
-            }
-            rows.push_back({RowKind::Action, "Record Unlock Polls", pollVal,
-                            std::string("DevMode: opt-in read-only observer on UNLOCK_IS_UNLOCKED (0x01500390) for 15s; saves KuroUnlockPolls_*.txt next to INI and unhooks cleanly. ") +
-                                kDevModeWarning,
-                            tu.unlockEngineReady, -1, ActionType::ToggleUnlockPollRecord, 0});
+        const bool anyRegBusy = tu.vehicleRegBusy || tu.vehicleRegPnsBusy;
+        std::string vehRegPnsVal;
+        if (tu.vehicleRegPnsFaulted) {
+            vehRegPnsVal = "Faulted";
+        } else if (tu.vehicleRegPnsBusy) {
+            vehRegPnsVal = "Running...";
+        } else if (tu.vehicleRegBusy) {
+            vehRegPnsVal = "Locked";
+        } else if (!tu.vehicleRegPnsReady) {
+            vehRegPnsVal = "Unavailable";
+        } else if (view.storyBlocked) {
+            vehRegPnsVal = "Blocked";
+        } else {
+            vehRegPnsVal = "Ready";
+        }
+        const bool canVehRegPns =
+            tu.vehicleRegPnsReady && !tu.vehicleRegPnsFaulted && !anyRegBusy && !view.storyBlocked;
+        rows.push_back({RowKind::Action, "Register Current Car",
+                        vehRegPnsVal,
+                        view.storyBlocked
+                            ? "Blocked by Story Lock (mission/cutscene/unknown). Registers your current street car as a personal vehicle using the game's own Pay 'n' Spray storage script (park your current personal car in a garage first)."
+                            : "Registers your current street car as Jason's personal vehicle using the game's own Pay 'n' Spray storage script (free; strips removable street trackers automatically; park your current personal car in a garage first).",
+                        canVehRegPns, -1, ActionType::RegisterCurrentVehiclePns, 0});
 
-            rows.push_back({RowKind::Action, "Dump Unlock Snapshot",
-                            tu.unlockEngineReady ? "Write .txt" : "Unavailable",
-                            std::string("DevMode: read-only dump of g_unlock_mgr, inventory tree, and diagnostics next to KuroMDRenu.ini. ") +
-                                kDevModeWarning,
-                            tu.unlockEngineReady, -1, ActionType::DumpUnlockSnapshot, 0});
+        if (view.devMode) {
+            if (kEnableLegacyDevDumps) {
+                std::string pollVal;
+                if (!tu.unlockEngineReady) {
+                    pollVal = "Unavailable";
+                } else if (tu.pollRecording) {
+                    pollVal = "Recording (" + std::to_string(tu.pollRemainingSec) + "s)";
+                } else {
+                    pollVal = "Start 15s";
+                }
+                rows.push_back({RowKind::Action, "Record Unlock Polls", pollVal,
+                                std::string("DevMode: opt-in read-only observer on UNLOCK_IS_UNLOCKED (0x01500390) for 15s; saves KuroUnlockPolls_*.txt next to INI and unhooks cleanly. ") +
+                                    kDevModeWarning,
+                                tu.unlockEngineReady, -1, ActionType::ToggleUnlockPollRecord, 0});
+
+                rows.push_back({RowKind::Action, "Dump Unlock Snapshot",
+                                tu.unlockEngineReady ? "Write .txt" : "Unavailable",
+                                std::string("DevMode: read-only dump of g_unlock_mgr, inventory tree, and diagnostics next to KuroMDRenu.ini. ") +
+                                    kDevModeWarning,
+                                tu.unlockEngineReady, -1, ActionType::DumpUnlockSnapshot, 0});
+            }
 
             rows.push_back({RowKind::Action, "Dump Vehicle Info",
                             "Write .txt",
-                            std::string("DevMode: read-only dump of current/nearby/last vehicle flags (CVehicle+0xE0 owned/stolen, CEntity+0xE8, keys/events), stored-vehicle registry (0x0A4B9C2C), and SLOTID_VEHICLE_STORAGE (0x54952067) into KuroVehicleInfo_*.txt. ") +
+                            std::string("DevMode: read-only Dump v5 (property garages 0x7802A00F, vehicle_storage, entity item binding, owner, transport flag 77, item+0x44, StoredVehicleState refs & twin candidates) into KuroVehicleInfo_*.txt. ") +
                                 kDevModeWarning,
                             true, -1, ActionType::DumpVehicleInfo, 0});
 
             std::string vehRegVal;
             if (tu.vehicleRegBusy) {
-                vehRegVal = "Busy...";
+                vehRegVal = "Running...";
+            } else if (tu.vehicleRegPnsBusy) {
+                vehRegVal = "Locked";
             } else if (!tu.vehicleRegReady) {
                 vehRegVal = "Unavailable";
             } else if (view.storyBlocked) {
                 vehRegVal = "Blocked";
             } else {
-                vehRegVal = "Write Slot 0";
+                vehRegVal = "Auto Slot";
             }
-            const bool canVehReg = tu.vehicleRegReady && !tu.vehicleRegBusy && !view.storyBlocked;
-            rows.push_back({RowKind::Action, "Register Current Car (Exp)",
+            const bool canVehReg = tu.vehicleRegReady && !anyRegBusy && !view.storyBlocked;
+            rows.push_back({RowKind::Action, "Register Car - Forced (Exp)",
                             vehRegVal,
                             view.storyBlocked
-                                ? std::string("Blocked by Story Lock (mission/cutscene/unknown). DevMode experimental: writes occupied road car + fitted mods into vehicle_storage_personal slotid_vehicle_0 (0x2255FA35) on a backup save. ") +
+                                ? std::string("Blocked by Story Lock (mission/cutscene/unknown). DevMode Forced path: direct C++ engine/native registration (ItemDB storage item, inline vehMeta, INVENTORY::_SET_ITEM_FOR_ENTITY native bind, ENTITY::_SET_ENTITY_OWNER, park-first no-eviction). ") +
                                       kDevModeWarning
-                                : std::string("DevMode experimental (USE ON A BACKUP SAVE): clears stolen flag, marks owned/mission, records stored state, and writes occupied road car + trunk + fitted mods into vehicle_storage_personal slotid_vehicle_0 (0x2255FA35); writes KuroVehicleReg_*.txt. ") +
+                                : std::string("DevMode Forced path (BACKUP SAVE ONLY): direct C++ engine/native registration; resolves ItemDB storage item, writes inline vehMeta, binds via INVENTORY::_SET_ITEM_FOR_ENTITY + ENTITY::_SET_ENTITY_OWNER, park-first no-eviction; writes KuroVehicleReg_NativeV51_*.txt. ") +
                                       kDevModeWarning,
                             canVehReg, -1, ActionType::RegisterCurrentVehicle, 0});
+
+            std::string pnsVal;
+            const std::string pnsKeyTag = tu.paynSprayObsKeyLabel.empty() ? "" : (" [" + tu.paynSprayObsKeyLabel + "]");
+            if (!tu.paynSprayObsReady) {
+                pnsVal = "Unavailable";
+            } else if (tu.paynSprayObsActive) {
+                pnsVal = "Stop" + pnsKeyTag + " (" + std::to_string(tu.paynSprayObsElapsedS) + "s / " +
+                         std::to_string(tu.paynSprayObsEvents) + " ev)";
+            } else {
+                pnsVal = "Start" + pnsKeyTag;
+            }
+            const bool canPns = tu.paynSprayObsReady;
+            rows.push_back({RowKind::Action, "Pay 'n' Spray Observer",
+                            pnsVal,
+                            std::string("DevMode: 100% read-only surgical observer (zero writes, zero lag; VISE native tracer OFF). Press ") +
+                                (tu.paynSprayObsKeyLabel.empty() ? "Enter" : tu.paynSprayObsKeyLabel) +
+                                " once parked at Pay 'n' Spray to arm 5 tree-add/remove hooks (65k ring + loaded def dump), then press again to save KuroPaynSprayTrace_*.txt. " +
+                                kDevModeWarning,
+                            canPns, -1, ActionType::TogglePaynSprayObserver, 0});
         }
 
         rows.push_back({RowKind::Info, "Unlock Engine",
@@ -364,7 +411,7 @@ void MenuModel::rebuild(const FeatureView& view) {
     rows.push_back({RowKind::Toggle, "Diagnostics", cf.diagnostics ? "ON" : "OFF",
                     "Logs hook events, director state changes, and read-only time-scale transitions.",
                     canToggleCf, -1, ActionType::ToggleCameraFixDiagnostics, 0});
-    if (view.devMode) {
+    if (view.devMode && kEnableLegacyDevDumps) {
         const std::string dumpKeyVal = cf.cameraDumpKeyLabel.empty() ? "Write .txt" : ("Key: " + cf.cameraDumpKeyLabel);
         rows.push_back({RowKind::Action, "Dump Camera State", dumpKeyVal,
                         std::string("DevMode: writes KuroCameraState_*.txt (camera natives, FOV, CameraManager +0x230..+0x43F, director vtable, time-scale, recent hooks). Hotkey ") +

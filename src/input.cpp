@@ -76,4 +76,12 @@ bool MenuInputPoller::pollCameraDumpKey(int cameraDumpVk, bool menuOpen) noexcep
     return edgeDown(cameraDumpVk, prevCameraDump_);
 }
 
+bool MenuInputPoller::pollPaynSprayObsKey(int paynSprayObsVk, bool menuOpen) noexcept {
+    if (menuOpen || paynSprayObsVk <= 0 || paynSprayObsVk > 0xFE || !isProcessWindowForeground()) {
+        prevPaynSprayObs_ = false;
+        return false;
+    }
+    return edgeDown(paynSprayObsVk, prevPaynSprayObs_);
+}
+
 }  // namespace mm

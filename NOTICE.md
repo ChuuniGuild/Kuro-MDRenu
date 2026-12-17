@@ -37,7 +37,7 @@ Upstream research and contributions credited by Kerosene include:
 - **PlayerControl 2.1.1** — original `PlayerControl.asi` by **HelixSnake**; integrated ragdoll/settle behavior, Gen-5 controls, Hold/Toggle mode, and vehicle physics control.
 - **No Forced Cam v0.2** (formerly CameraFix) — forced vehicle slow-mo and combat headshot killcam suppression, atomic near-relay detours, diagnostics, and safe teardown.
 - **Tools & Unlocks** — direct vehicle Hotwire Bypass, cleanroom Bank Account Unlock, and opt-in DevMode diagnostics / experimental vehicle registration.
-- **VISE integration** — C ABI 1.1 bridge (v0.3.2 / v0.4.0), `.vise-hot` path resolution, lazy probing, unified input guard, coexistence checks, and Story Lock.
+- **VISE integration** — C ABI 1.1–1.5 bridge (v0.3.2 / v0.4.0 / v0.5.0), `.vise-hot` path resolution, lazy probing, unified input guard, coexistence checks, optional v0.5.0 native tracer bridge, and Story Lock.
 
 ## Assets
 
@@ -47,7 +47,7 @@ Upstream research and contributions credited by Kerosene include:
 
 ## VISE
 
-The project uses public VISE v0.3.2 / v0.4.0 C ABI 1.1 headers by **letilav0/VISE**, under the MIT license; see `LICENSE-VISE.txt`. The VISE runtime is not bundled or modified, and Kuro MDRenu has no ViceHook DLL dependency.
+The project uses public VISE v0.5.0 C ABI 1.5 headers (backward-compatible with v0.3.2 / v0.4.0 ABI 1.1+) by **letilav0/VISE**, under the MIT license; see `LICENSE-VISE.txt`. The VISE runtime is not bundled or modified, and Kuro MDRenu has no ViceHook DLL dependency.
 
 Native names and signatures referenced by the verification tooling are attributed to the **ScriptHook VI NativeDB** by modpapi and contributors, licensed under **CC BY 4.0**: https://github.com/modpapi/scripthook-vi and https://creativecommons.org/licenses/by/4.0/.
 

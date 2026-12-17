@@ -33,7 +33,6 @@ using InvAddItemOpInitFn   = void*(__fastcall*)(void* op,
 using InvAddItemOpAppendFn = uint8_t(__fastcall*)(void* tx, const void* op, uint8_t flagByte);
 using InvAddItemOpDtorFn   = void(__fastcall*)(void* op);
 using InvTxSubmitFn        = void(__fastcall*)(void* inv, uint32_t* outTxId, void** inOutTx);
-using InvRemoveItemFn      = void(__fastcall*)(void* invPlus190, uint32_t* outTxId, void* itemPtr, uint32_t reason);
 
 struct Guid16 {
     uint64_t lo = 0u;
@@ -43,13 +42,14 @@ struct Guid16 {
 };
 
 struct RawInventoryItem {
-    void* const* childList  = nullptr;
-    uint16_t     childCount = 0u;
-    int64_t      quantity   = 0;
-    uint64_t     guidLo     = 0u;
-    uint64_t     guidHi     = 0u;
-    uint32_t     itemHash   = 0u;
-    uint32_t     slotHash   = 0u;
+    void* const* childList       = nullptr;
+    uint16_t     childCount      = 0u;
+    int64_t      quantity        = 0;
+    uint64_t     guidLo          = 0u;
+    uint64_t     guidHi          = 0u;
+    uint32_t     itemHash        = 0u;
+    uint32_t     slotHash        = 0u;
+    uint8_t      committedByte44 = 0u;
 };
 
 bool readLocalInventoryAndRootGuarded(uintptr_t getLocalInvVa, void*& invOut, void*& rootItemOut) noexcept {
@@ -93,12 +93,66 @@ bool readInventoryItemGuarded(const void* itemPtr, RawInventoryItem& out) noexce
         if (info) {
             out.itemHash = *reinterpret_cast<const volatile uint32_t*>(reinterpret_cast<const uint8_t*>(info) + 0x08u);
         }
-        out.slotHash = *reinterpret_cast<const volatile uint32_t*>(base + 0x40u);
+        out.slotHash        = *reinterpret_cast<const volatile uint32_t*>(base + 0x40u);
+        out.committedByte44 = *reinterpret_cast<const volatile uint8_t*>(base + 0x44u);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         out = {};
         return false;
     }
+}
+
+bool readInventoryVehicleMetaGuarded(const void* itemPtr,
+                                     uintptr_t expectedItemVtbl,
+                                     uintptr_t expectedDataVtbl,
+                                     std::array<uint32_t, 13u>& wordsOut) noexcept {
+    wordsOut.fill(0u);
+    if (!itemPtr || expectedItemVtbl == 0u || expectedDataVtbl == 0u) return false;
+    __try {
+        const auto* base = reinterpret_cast<const uint8_t*>(itemPtr);
+        const uintptr_t itemVtbl = *reinterpret_cast<const volatile uintptr_t*>(base + 0x00u);
+        if (itemVtbl != expectedItemVtbl) return false;
+        const uintptr_t dataVtbl = *reinterpret_cast<const volatile uintptr_t*>(base + 0x48u);
+        if (dataVtbl != expectedDataVtbl) return false;
+        for (std::size_t i = 0u; i < wordsOut.size(); ++i) {
+            wordsOut[i] = *reinterpret_cast<const volatile uint32_t*>(base + 0x48u + 0x08u + i * sizeof(uint32_t));
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        wordsOut.fill(0u);
+        return false;
+    }
+}
+
+bool writeInventoryVehicleMetaGuarded(void* itemPtr,
+                                      uintptr_t expectedItemVtbl,
+                                      uintptr_t expectedDataVtbl,
+                                      const std::array<uint32_t, 13u>& words,
+                                      std::array<uint32_t, 13u>& readbackOut) noexcept {
+    readbackOut.fill(0u);
+    if (!itemPtr || expectedItemVtbl == 0u || expectedDataVtbl == 0u) return false;
+    __try {
+        auto* base = reinterpret_cast<uint8_t*>(itemPtr);
+        const uintptr_t itemVtbl = *reinterpret_cast<const volatile uintptr_t*>(base + 0x00u);
+        if (itemVtbl != expectedItemVtbl) return false;
+        const uintptr_t dataVtbl = *reinterpret_cast<const volatile uintptr_t*>(base + 0x48u);
+        if (dataVtbl != expectedDataVtbl) return false;
+        // Write the 12 verified 32-bit fields (+0x08..+0x34) and single flag byte (+0x38, setter 0x05810180).
+        for (std::size_t i = 0u; i < 12u; ++i) {
+            *reinterpret_cast<volatile uint32_t*>(base + 0x48u + 0x08u + i * sizeof(uint32_t)) = words[i];
+        }
+        *reinterpret_cast<volatile uint8_t*>(base + 0x48u + 0x38u) = static_cast<uint8_t>(words[12u] & 0xFFu);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        readbackOut.fill(0u);
+        return false;
+    }
+    if (!readInventoryVehicleMetaGuarded(itemPtr, expectedItemVtbl, expectedDataVtbl, readbackOut)) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < 12u; ++i) {
+        if (readbackOut[i] != words[i]) return false;
+    }
+    return (readbackOut[12u] & 0xFFu) == (words[12u] & 0xFFu);
 }
 
 bool readChildPtrGuarded(void* const* childList, uint16_t idx, void*& childOut) noexcept {
@@ -486,7 +540,15 @@ bool GameUnlockBackend::captureSnapshot(std::vector<UnlockSnapshotEntry>& entrie
 
 bool GameUnlockBackend::captureInventorySnapshot(std::vector<InventorySnapshotNode>& nodesOut,
                                                  std::string& detailOut) noexcept {
+    bool truncated = false;
+    return captureInventorySnapshotEx(nodesOut, truncated, detailOut);
+}
+
+bool GameUnlockBackend::captureInventorySnapshotEx(std::vector<InventorySnapshotNode>& nodesOut,
+                                                   bool& truncatedOut,
+                                                   std::string& detailOut) noexcept {
     nodesOut.clear();
+    truncatedOut = false;
     if (!target_.unlockMatched) {
         detailOut = "Inventory anchors not verified on this host";
         return false;
@@ -502,16 +564,20 @@ bool GameUnlockBackend::captureInventorySnapshot(std::vector<InventorySnapshotNo
         struct StackFrame {
             const void* ptr;
             uint32_t    depth;
+            int32_t     parentIndex;
+            uint16_t    childIndex;
         };
         std::vector<StackFrame> stack;
         stack.reserve(256u);
-        stack.push_back({rootItem, 0u});
+        stack.push_back({rootItem, 0u, -1, 0u});
 
         std::unordered_set<uintptr_t> visited;
-        visited.reserve(512u);
+        visited.reserve(1024u);
 
-        constexpr std::size_t kMaxNodes = 4096u;
+        constexpr std::size_t kMaxNodes = 16384u;
         constexpr uint32_t    kMaxDepth = 16u;
+        bool anyChildCapped = false;
+        bool anyDepthCapped = false;
 
         while (!stack.empty() && nodesOut.size() < kMaxNodes) {
             const StackFrame cur = stack.back();
@@ -522,30 +588,50 @@ bool GameUnlockBackend::captureInventorySnapshot(std::vector<InventorySnapshotNo
             RawInventoryItem raw{};
             if (!readInventoryItemGuarded(cur.ptr, raw)) continue;
 
+            const int32_t myIndex = static_cast<int32_t>(nodesOut.size());
             InventorySnapshotNode node{};
-            node.depth      = cur.depth;
-            node.slotHash   = raw.slotHash;
-            node.itemHash   = raw.itemHash;
-            node.quantity   = raw.quantity;
-            node.guidLo     = raw.guidLo;
-            node.guidHi     = raw.guidHi;
-            node.childCount = raw.childCount;
+            node.depth           = cur.depth;
+            node.slotHash        = raw.slotHash;
+            node.itemHash        = raw.itemHash;
+            node.quantity        = raw.quantity;
+            node.guidLo          = raw.guidLo;
+            node.guidHi          = raw.guidHi;
+            node.childCount      = raw.childCount;
+            node.nodePtr         = addr;
+            node.parentIndex     = cur.parentIndex;
+            node.childIndex      = cur.childIndex;
+            node.committedByte44 = raw.committedByte44;
+            if (target_.imageBase != 0u) {
+                const uintptr_t itemVtbl = target_.imageBase + kRvaInvVehicleItemVtable;
+                const uintptr_t dataVtbl = target_.imageBase + kRvaInvVehicleDataVtable;
+                node.hasVehMeta = readInventoryVehicleMetaGuarded(cur.ptr, itemVtbl, dataVtbl, node.vehMetaWords);
+            }
             nodesOut.push_back(node);
 
-            if (cur.depth < kMaxDepth && raw.childList && raw.childCount > 0u) {
-                const uint16_t count = std::min<uint16_t>(raw.childCount, 1024u);
-                // Push in reverse order so DFS output preserves natural child index order.
-                for (int i = static_cast<int>(count) - 1; i >= 0; --i) {
-                    void* child = nullptr;
-                    if (readChildPtrGuarded(raw.childList, static_cast<uint16_t>(i), child) && child) {
-                        stack.push_back({child, cur.depth + 1u});
+            if (raw.childList && raw.childCount > 0u) {
+                if (cur.depth >= kMaxDepth) {
+                    anyDepthCapped = true;
+                } else {
+                    if (raw.childCount > 1024u) {
+                        anyChildCapped = true;
+                    }
+                    const uint16_t count = std::min<uint16_t>(raw.childCount, 1024u);
+                    // Push in reverse order so DFS output preserves natural child index order.
+                    for (int i = static_cast<int>(count) - 1; i >= 0; --i) {
+                        void* child = nullptr;
+                        if (readChildPtrGuarded(raw.childList, static_cast<uint16_t>(i), child) && child) {
+                            stack.push_back({child, cur.depth + 1u, myIndex, static_cast<uint16_t>(i)});
+                        }
                     }
                 }
             }
         }
-        detailOut = "Captured " + std::to_string(nodesOut.size()) + " inventory nodes";
+        truncatedOut = (!stack.empty() || anyChildCapped || anyDepthCapped);
+        detailOut = "Captured " + std::to_string(nodesOut.size()) + " inventory nodes" +
+                    (truncatedOut ? " [TRUNCATED]" : "");
         return true;
     } catch (...) {
+        truncatedOut = false;
         detailOut = "Inventory snapshot allocation failed";
         return false;
     }
@@ -1290,12 +1376,17 @@ bool GameUnlockBackend::captureRuntimeDiagnostics(std::string& reportOut,
 namespace {
 
 bool findPersonalVehicleSlotNode(void* rootItem,
+                                 uintptr_t imageBase,
+                                 uint32_t wantedSlotHash,
                                  PersonalVehicleSlotState& stateOut,
-                                 void*& slot0ItemPtrOut) noexcept {
-    slot0ItemPtrOut = nullptr;
+                                 void*& wantedSlotItemPtrOut) noexcept {
+    wantedSlotItemPtrOut = nullptr;
     if (!rootItem) return false;
     RawInventoryItem root{};
     if (!readInventoryItemGuarded(rootItem, root) || !root.childList || root.childCount == 0u) return false;
+
+    const uintptr_t itemVtbl = (imageBase != 0u) ? (imageBase + kRvaInvVehicleItemVtable) : 0u;
+    const uintptr_t dataVtbl = (imageBase != 0u) ? (imageBase + kRvaInvVehicleDataVtable) : 0u;
 
     const uint16_t rootLim = std::min<uint16_t>(root.childCount, 1024u);
     for (uint16_t i = 0u; i < rootLim; ++i) {
@@ -1309,74 +1400,84 @@ bool findPersonalVehicleSlotNode(void* rootItem,
 
         const uint16_t contLim = std::min<uint16_t>(storage.childCount, 64u);
         for (uint16_t j = 0u; j < contLim; ++j) {
-            void* personalPtr = nullptr;
-            RawInventoryItem personal{};
-            if (!readChildPtrGuarded(storage.childList, j, personalPtr) ||
-                !readInventoryItemGuarded(personalPtr, personal)) {
-                continue;
-            }
-            if (personal.slotHash != kSlotVehicleStoragePersonal &&
-                personal.itemHash != kItemVehicleStoragePersonal) {
+            void* contPtr = nullptr;
+            RawInventoryItem cont{};
+            if (!readChildPtrGuarded(storage.childList, j, contPtr) ||
+                !readInventoryItemGuarded(contPtr, cont)) {
                 continue;
             }
 
-            stateOut.personalFound  = true;
-            stateOut.personalGuidLo = personal.guidLo;
-            stateOut.personalGuidHi = personal.guidHi;
+            const bool isPersonal = (cont.slotHash == kSlotVehicleStoragePersonal ||
+                                     cont.itemHash == kItemVehicleStoragePersonal);
+            if (isPersonal) {
+                stateOut.personalFound  = true;
+                stateOut.personalGuidLo = cont.guidLo;
+                stateOut.personalGuidHi = cont.guidHi;
 
-            if (personal.childList && personal.childCount > 0u) {
-                const uint16_t vehLim = std::min<uint16_t>(personal.childCount, 64u);
-                for (uint16_t k = 0u; k < vehLim; ++k) {
-                    void* vehPtr = nullptr;
-                    RawInventoryItem veh{};
-                    if (!readChildPtrGuarded(personal.childList, k, vehPtr) ||
-                        !readInventoryItemGuarded(vehPtr, veh)) {
-                        continue;
-                    }
-                    if (veh.slotHash != kSlotIdVehicle0) continue;
+                if (cont.childList && cont.childCount > 0u) {
+                    const uint16_t vehLim = std::min<uint16_t>(cont.childCount, 64u);
+                    for (uint16_t k = 0u; k < vehLim; ++k) {
+                        void* vehPtr = nullptr;
+                        RawInventoryItem veh{};
+                        if (!readChildPtrGuarded(cont.childList, k, vehPtr) ||
+                            !readInventoryItemGuarded(vehPtr, veh)) {
+                            continue;
+                        }
+                        if (veh.slotHash == 0u) continue;
 
-                    stateOut.slot0Found    = true;
-                    stateOut.slot0ItemHash = veh.itemHash;
-                    stateOut.slot0GuidLo   = veh.guidLo;
-                    stateOut.slot0GuidHi   = veh.guidHi;
-                    slot0ItemPtrOut        = vehPtr;
+                        PersonalVehicleSlotEntry entry{};
+                        entry.slotHash        = veh.slotHash;
+                        entry.found           = true;
+                        entry.itemHash        = veh.itemHash;
+                        entry.guidLo          = veh.guidLo;
+                        entry.guidHi          = veh.guidHi;
+                        entry.committedByte44 = veh.committedByte44;
+                        if (itemVtbl != 0u && dataVtbl != 0u) {
+                            entry.hasVehMeta = readInventoryVehicleMetaGuarded(vehPtr, itemVtbl, dataVtbl, entry.vehMetaWords);
+                        }
 
-                    if (veh.childList && veh.childCount > 0u) {
-                        const uint16_t partLim = std::min<uint16_t>(veh.childCount, 128u);
-                        for (uint16_t m = 0u; m < partLim; ++m) {
-                            void* partPtr = nullptr;
-                            RawInventoryItem part{};
-                            if (!readChildPtrGuarded(veh.childList, m, partPtr) ||
-                                !readInventoryItemGuarded(partPtr, part)) {
-                                continue;
-                            }
-                            if (part.slotHash != 0u) {
-                                stateOut.slot0ChildSlots.push_back(part.slotHash);
+                        if (wantedSlotHash != 0u && veh.slotHash == wantedSlotHash) {
+                            wantedSlotItemPtrOut = vehPtr;
+                        }
+
+                        if (veh.childList && veh.childCount > 0u) {
+                            const uint16_t partLim = std::min<uint16_t>(veh.childCount, 256u);
+                            for (uint16_t m = 0u; m < partLim; ++m) {
+                                void* partPtr = nullptr;
+                                RawInventoryItem part{};
+                                if (!readChildPtrGuarded(veh.childList, m, partPtr) ||
+                                    !readInventoryItemGuarded(partPtr, part)) {
+                                    continue;
+                                }
+                                if (part.slotHash != 0u) {
+                                    entry.childSlots.push_back(part.slotHash);
+                                }
                             }
                         }
+
+                        if (veh.slotHash == kSlotIdVehicle1 && entry.vehInstId() != 0u) {
+                            stateOut.otherContainerInstIds.push_back(entry.vehInstId());
+                        }
+                        stateOut.slots.push_back(std::move(entry));
                     }
-                    break;
+                }
+            } else if (cont.childList && cont.childCount > 0u && itemVtbl != 0u && dataVtbl != 0u) {
+                // Scan garage (0xF5D60055/0xD74179C5), exclusive (0x6B5ED08C/0xAB5BBF65), and any other sibling
+                // containers read-only so registration never duplicates a car already stored elsewhere.
+                const uint16_t vehLim = std::min<uint16_t>(cont.childCount, 64u);
+                for (uint16_t k = 0u; k < vehLim; ++k) {
+                    void* vehPtr = nullptr;
+                    if (!readChildPtrGuarded(cont.childList, k, vehPtr) || !vehPtr) continue;
+                    std::array<uint32_t, 13u> meta{};
+                    if (readInventoryVehicleMetaGuarded(vehPtr, itemVtbl, dataVtbl, meta) && meta[3u] != 0u) {
+                        stateOut.otherContainerInstIds.push_back(meta[3u]);
+                    }
                 }
             }
-            return true;
         }
-        return false;
+        return stateOut.personalFound;
     }
     return false;
-}
-
-bool callRemoveItemGuarded(InvRemoveItemFn removeFn,
-                           void* invPlus190,
-                           void* itemPtr,
-                           uint32_t reason,
-                           uint32_t& txIdOut) noexcept {
-    if (!removeFn || !invPlus190 || !itemPtr) return false;
-    __try {
-        removeFn(invPlus190, &txIdOut, itemPtr, reason);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
 }
 
 }  // namespace
@@ -1394,7 +1495,7 @@ bool inspectPersonalVehicleSlot(const mm::TargetImageMatch& target,
     out.inventoryLoaded = true;
     void* ignoredPtr    = nullptr;
     try {
-        (void)findPersonalVehicleSlotNode(rootItem, out, ignoredPtr);
+        (void)findPersonalVehicleSlotNode(rootItem, target.imageBase, 0u, out, ignoredPtr);
     } catch (...) {
         return false;
     }
@@ -1419,15 +1520,19 @@ bool submitDirectInventoryAdd(const mm::TargetImageMatch& target,
     return submitDirectInventoryAddGuarded(target, inv, itemHash, quantity, parentGuid, slotHash, txIdOut);
 }
 
-bool submitDirectInventoryRemovePersonalSlot0(const mm::TargetImageMatch& target,
-                                              uint32_t expectedItemHash,
-                                              uint32_t& txIdOut) noexcept {
-    txIdOut = 0xFFFFFFFFu;
-    if (!target.unlockMatched || !target.vehicleRegMatched || expectedItemHash == 0u) return false;
-
-    uint32_t invalidSentinel = 0xFFFFFFFFu;
-    (void)readU32AtVaGuarded(target.unlockVa(mm::kRvaInvalidTxSentinel), invalidSentinel);
-    txIdOut = invalidSentinel;
+bool writePersonalVehicleMetaInPlace(const mm::TargetImageMatch& target,
+                                     uint32_t slotHash,
+                                     uint32_t expectedItemHash,
+                                     uint64_t expectedGuidLo,
+                                     uint64_t expectedGuidHi,
+                                     const std::array<uint32_t, 13u>& metaWords,
+                                     std::array<uint32_t, 13u>& readbackWordsOut) noexcept {
+    readbackWordsOut.fill(0u);
+    if (!target.unlockMatched || target.imageBase == 0u ||
+        expectedItemHash == 0u || (expectedGuidLo == 0u && expectedGuidHi == 0u) ||
+        !isModifiablePersonalVehicleSlot(slotHash)) {
+        return false;
+    }
 
     void* inv      = nullptr;
     void* rootItem = nullptr;
@@ -1437,27 +1542,26 @@ bool submitDirectInventoryRemovePersonalSlot0(const mm::TargetImageMatch& target
     }
 
     PersonalVehicleSlotState state{};
-    void* slot0Ptr = nullptr;
+    void* slotItemPtr = nullptr;
     try {
-        if (!findPersonalVehicleSlotNode(rootItem, state, slot0Ptr)) return false;
+        if (!findPersonalVehicleSlotNode(rootItem, target.imageBase, slotHash, state, slotItemPtr)) {
+            return false;
+        }
     } catch (...) {
         return false;
     }
-    if (!state.slot0Found || !slot0Ptr || state.slot0ItemHash != expectedItemHash) {
+
+    const PersonalVehicleSlotEntry* slotEntry = state.findSlot(slotHash);
+    if (!slotEntry || !slotEntry->found || !slotItemPtr ||
+        slotEntry->itemHash != expectedItemHash ||
+        slotEntry->guidLo != expectedGuidLo ||
+        slotEntry->guidHi != expectedGuidHi) {
         return false;
     }
 
-    const auto removeFn = reinterpret_cast<InvRemoveItemFn>(target.vehicleRegVa(mm::kRvaInvRemoveItem));
-    if (!removeFn) return false;
-
-    void* invPlus190 = reinterpret_cast<uint8_t*>(inv) + 0x190u;
-    uint32_t submittedId = invalidSentinel;
-    if (!callRemoveItemGuarded(removeFn, invPlus190, slot0Ptr, kInvReasonRemoveItem, submittedId)) {
-        txIdOut = invalidSentinel;
-        return false;
-    }
-    txIdOut = submittedId;
-    return submittedId != invalidSentinel;
+    const uintptr_t itemVtbl = target.imageBase + kRvaInvVehicleItemVtable;
+    const uintptr_t dataVtbl = target.imageBase + kRvaInvVehicleDataVtable;
+    return writeInventoryVehicleMetaGuarded(slotItemPtr, itemVtbl, dataVtbl, metaWords, readbackWordsOut);
 }
 
 }  // namespace kuro

@@ -461,7 +461,7 @@ bool X64Detour::install(void* target,
 
                         DWORD restoreProt = 0;
                         (void)VirtualProtect(target, 8u, oldTargetProt, &restoreProt);
-                        FlushInstructionCache(GetCurrentProcess(), target, nearPatchLen);
+                        FlushInstructionCache(GetCurrentProcess(), target, atomic8Used_ ? 8u : nearPatchLen);
 
                         target_         = target;
                         allocBase_      = nearMem;

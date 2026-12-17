@@ -15,6 +15,7 @@ struct KuroConfig {
     int hotwireKey = 'L';              // VK 'L' (0 = disabled); vehicle hotwire bypass hotkey
     bool devMode = false;              // Default OFF; gates diagnostic dumps/observers and WIP features
     int cameraDumpKey = 'O';           // VK 'O' (0 = disabled); DevMode-only camera dump + -10s..+10s trace hotkey
+    int paynSprayObsKey = 0x77;        // VK_F8 (0 = disabled); DevMode-only Pay 'n' Spray observer start/stop hotkey
     bool cameraAutoGrab = true;        // DevMode only: auto-capture -10s..+10s rolling trace when cinematic/slow-mo triggers
     bool playerControlEnabled = true;  // Default ON
     pc2::Config playerControl{};

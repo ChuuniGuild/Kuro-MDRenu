@@ -33,30 +33,161 @@ inline constexpr uint32_t kItemCurrencyCash     = 0x7C407083u;  // CURRENCY_CASH
 inline constexpr uint32_t kInvReasonAddItem     = 0xE5191663u;  // Valid CInventory add-item reason hash
 inline constexpr uint32_t kInvReasonRemoveItem  = 0x8F86DE4Fu;  // Verified CInventory remove-item reason hash (0x04AA609C)
 
-// Verified 1.0.2.1 personal vehicle inventory container/slot hashes (exact JOAAT + live VehicleSaveDump verified).
-inline constexpr uint32_t kSlotVehicleStorageRoot     = 0x54952067u;  // SLOTID_VEHICLE_STORAGE
-inline constexpr uint32_t kSlotVehicleStoragePersonal = 0x55A21112u;  // container slot under SLOTID_VEHICLE_STORAGE
-inline constexpr uint32_t kItemVehicleStoragePersonal = 0x9D966C16u;  // joaat("vehicle_storage_personal")
-inline constexpr uint32_t kSlotIdVehicle0             = 0x2255FA35u;  // joaat("slotid_vehicle_0")
-inline constexpr uint32_t kSlotIdTrunk                = 0x23C538BEu;  // joaat("slotid_trunk")
-inline constexpr uint32_t kItemVehicleTrunkDefault    = 0x53511513u;  // Standard road-car trunk child item
+// Verified 1.0.2.1 personal/garage/exclusive vehicle inventory container & slot hashes (exact JOAAT + live RegTraceV4).
+inline constexpr uint32_t kSlotVehicleStorageRoot      = 0x54952067u;  // SLOTID_VEHICLE_STORAGE
+inline constexpr uint32_t kItemVehicleStorageRoot      = 0x87C367A9u;  // joaat("vehicle_storage")
+inline constexpr uint32_t kSlotVehicleStoragePersonal  = 0x55A21112u;  // container slot under SLOTID_VEHICLE_STORAGE
+inline constexpr uint32_t kItemVehicleStoragePersonal  = 0x9D966C16u;  // joaat("vehicle_storage_personal")
+inline constexpr uint32_t kSlotVehicleStorageGarage    = 0xF5D60055u;  // statically declared garage container slot
+inline constexpr uint32_t kItemVehicleStorageGarage    = 0xD74179C5u;  // statically declared garage container item
+inline constexpr uint32_t kSlotVehicleStorageExclusive = 0x6B5ED08Cu;  // exclusive container slot under SLOTID_VEHICLE_STORAGE
+inline constexpr uint32_t kItemVehicleStorageExclusive = 0xAB5BBF65u;  // joaat("vehicle_storage_exclusive")
+inline constexpr uint32_t kSlotIdVehicle0              = 0x2255FA35u;  // joaat("slotid_vehicle_0")
+inline constexpr uint32_t kSlotIdVehicle1              = 0x1142580Eu;  // joaat("slotid_vehicle_1") (Lucia story car - NEVER modify)
+inline constexpr uint32_t kSlotIdVehicle2              = 0xA772847Cu;  // joaat("slotid_vehicle_2")
+inline constexpr uint32_t kSlotIdVehicle3              = 0xD6AA62EBu;  // joaat("slotid_vehicle_3")
+inline constexpr uint32_t kSlotIdVehicle4              = 0xCBE84D67u;  // joaat("slotid_vehicle_4")
+inline constexpr uint32_t kSlotIdVehicle5              = 0xB687229Du;  // joaat("slotid_vehicle_5")
+inline constexpr uint32_t kSlotIdVehicle6              = 0xA5B88100u;  // joaat("slotid_vehicle_6")
+inline constexpr uint32_t kSlotIdVehicle7              = 0xDBFBED86u;  // joaat("slotid_vehicle_7")
+inline constexpr uint32_t kSlotIdVehicle8              = 0xC9B648FBu;  // joaat("slotid_vehicle_8")
+inline constexpr uint32_t kSlotIdVehicle9              = 0x80CDB72Bu;  // joaat("slotid_vehicle_9")
+inline constexpr uint32_t kSlotIdVehicle10             = 0x4B25ABEFu;  // joaat("slotid_vehicle_10")
+inline constexpr uint32_t kSlotIdVehicle11             = 0x9A02C9A8u;  // joaat("slotid_vehicle_11")
+inline constexpr uint32_t kSlotIdVehicle12             = 0xABB16D05u;  // joaat("slotid_vehicle_12")
+inline constexpr uint32_t kSlotIdVehicle13             = 0x080B25D3u;  // joaat("slotid_vehicle_13")
+inline constexpr uint32_t kSlotIdVehicle14             = 0x7140F841u;  // joaat("slotid_vehicle_14")
+inline constexpr uint32_t kSlotIdVehicle15             = 0x446B1E96u;  // joaat("slotid_vehicle_15")
+inline constexpr uint32_t kSlotIdVehicle16             = 0x4DDD317Au;  // joaat("slotid_vehicle_16")
+inline constexpr uint32_t kSlotIdVehicle17             = 0xCAF82BAEu;  // joaat("slotid_vehicle_17")
+inline constexpr uint32_t kSlotIdVehicle18             = 0x1CA74F0Bu;  // joaat("slotid_vehicle_18")
+inline constexpr uint32_t kSlotIdVehicle19             = 0x268462C5u;  // joaat("slotid_vehicle_19")
+inline constexpr uint32_t kSlotIdTrunk                 = 0x23C538BEu;  // joaat("slotid_trunk")
+inline constexpr uint32_t kItemVehicleTrunkDefault     = 0x53511513u;  // Standard road-car trunk fallback item
+inline constexpr uint32_t kSlotPropertyStorageRoot     = 0x7802A00Fu;  // Root slot 8: holds BOTH Jason & Lucia property stores
+inline constexpr uint32_t kItemPropertyStorageJason    = 0xBAD2E902u;  // Jason property storage root under slot 0x7802A00F
+inline constexpr uint32_t kItemPropertyStorageLucia    = 0xF773FC77u;  // Lucia property storage root under slot 0x7802A00F
+inline constexpr uint32_t kSlotPropertyEntry           = 0xE99F1E83u;  // Property entry slot under Jason/Lucia property store
+inline constexpr uint32_t kSlotGaragePrimary           = 0x8D67A626u;  // Primary garage slot under property entry
+inline constexpr uint32_t kSlotGarageSecondary         = 0xBBAA729Fu;  // Secondary garage slot under property entry
+inline constexpr uint32_t kSlotGarageVehicleList       = 0x48C26615u;  // slotid_garage vehicle list container
+inline constexpr uint32_t kItemPropertyGarageContainer = 0xB614395Bu;  // Property garage container item
+inline constexpr uint32_t kItemTagVehicle              = 0xBCB1B9BBu;  // ItemDB is-vehicle positive tag
+inline constexpr uint32_t kItemTagVehicleExclude       = 0xECD89B78u;  // ItemDB is-vehicle exclusion tag
+inline constexpr uint32_t kCharHashJason               = 0x072B3FF4u;  // joaat("player_jason")
+inline constexpr uint32_t kCharHashLucia               = 0xD058819Fu;  // joaat("player_lucia")
+inline constexpr uint32_t kRvaInvVehicleItemVtable     = 0x06396980u;  // CInventoryVehicleItem vtable (1.0.2.1; getItemData -> this+0x48)
+inline constexpr uint32_t kRvaInvVehicleDataVtable     = 0x0655D0B0u;  // CInventoryVehicleItemData vtable (1.0.2.1; typeHash 0xDD245B9C)
+
+inline constexpr bool isModifiablePersonalVehicleSlot(uint32_t slotHash) noexcept {
+    // Strictly excludes 0, slotid_none, slotid_vehicle_1 (Lucia's story slot), trunk/tracker, and container root slots.
+    if (slotHash == 0u ||
+        slotHash == 0xA1212100u ||
+        slotHash == kSlotIdVehicle1 ||
+        slotHash == kSlotIdTrunk ||
+        slotHash == 0x8C570222u ||
+        slotHash == kSlotVehicleStorageRoot ||
+        slotHash == kSlotVehicleStoragePersonal ||
+        slotHash == kSlotVehicleStorageGarage ||
+        slotHash == kSlotVehicleStorageExclusive) {
+        return false;
+    }
+    return true;
+}
+
+inline constexpr const char* personalVehicleSlotName(uint32_t slotHash) noexcept {
+    switch (slotHash) {
+    case kSlotIdVehicle0:  return "slotid_vehicle_0";
+    case kSlotIdVehicle1:  return "slotid_vehicle_1";
+    case kSlotIdVehicle2:  return "slotid_vehicle_2";
+    case kSlotIdVehicle3:  return "slotid_vehicle_3";
+    case kSlotIdVehicle4:  return "slotid_vehicle_4";
+    case kSlotIdVehicle5:  return "slotid_vehicle_5";
+    case kSlotIdVehicle6:  return "slotid_vehicle_6";
+    case kSlotIdVehicle7:  return "slotid_vehicle_7";
+    case kSlotIdVehicle8:  return "slotid_vehicle_8";
+    case kSlotIdVehicle9:  return "slotid_vehicle_9";
+    case kSlotIdVehicle10: return "slotid_vehicle_10";
+    case kSlotIdVehicle11: return "slotid_vehicle_11";
+    case kSlotIdVehicle12: return "slotid_vehicle_12";
+    case kSlotIdVehicle13: return "slotid_vehicle_13";
+    case kSlotIdVehicle14: return "slotid_vehicle_14";
+    case kSlotIdVehicle15: return "slotid_vehicle_15";
+    case kSlotIdVehicle16: return "slotid_vehicle_16";
+    case kSlotIdVehicle17: return "slotid_vehicle_17";
+    case kSlotIdVehicle18: return "slotid_vehicle_18";
+    case kSlotIdVehicle19: return "slotid_vehicle_19";
+    default:               return "slot_unknown";
+    }
+}
+
+struct PersonalVehicleSlotEntry {
+    uint32_t                   slotHash = 0u;
+    bool                       found    = false;
+    uint32_t                   itemHash = 0u;
+    uint64_t                   guidLo          = 0u;
+    uint64_t                   guidHi          = 0u;
+    uint8_t                    committedByte44 = 0u;  // CInventoryItem+0x44 readback
+    bool                       hasVehMeta      = false;
+    std::array<uint32_t, 13u>  vehMetaWords{};
+    std::vector<uint32_t>      childSlots{};
+
+    bool guidValid() const noexcept { return guidLo != 0u || guidHi != 0u; }
+    uint32_t vehOwnerChar() const noexcept { return hasVehMeta ? vehMetaWords[2u] : 0u; }
+    uint32_t vehInstId() const noexcept { return hasVehMeta ? vehMetaWords[3u] : 0u; }
+    uint32_t vehStateId() const noexcept { return hasVehMeta ? vehMetaWords[6u] : 0u; }
+    bool isDeadZeroMeta() const noexcept {
+        return found && (!hasVehMeta ||
+                         (vehMetaWords[3u] == 0u && vehMetaWords[6u] == 0u &&
+                          (vehMetaWords[12u] & 0xFFu) == 0u));
+    }
+    bool hasChildSlot(uint32_t childSlotHash) const noexcept {
+        for (uint32_t s : childSlots) {
+            if (s == childSlotHash) return true;
+        }
+        return false;
+    }
+};
 
 struct PersonalVehicleSlotState {
-    bool                  inventoryLoaded = false;
-    bool                  personalFound   = false;
-    uint64_t              personalGuidLo  = 0u;
-    uint64_t              personalGuidHi  = 0u;
-    bool                  slot0Found      = false;
-    uint32_t              slot0ItemHash   = 0u;
-    uint64_t              slot0GuidLo     = 0u;
-    uint64_t              slot0GuidHi     = 0u;
-    std::vector<uint32_t> slot0ChildSlots{};
+    bool                                 inventoryLoaded = false;
+    bool                                 personalFound   = false;
+    uint64_t                             personalGuidLo  = 0u;
+    uint64_t                             personalGuidHi  = 0u;
+    std::vector<PersonalVehicleSlotEntry> slots{};
+    // Non-zero vehMeta.f_14 instance IDs found in garage, exclusive, or protected (slotid_vehicle_1) containers.
+    std::vector<uint32_t>                otherContainerInstIds{};
 
     bool personalGuidValid() const noexcept { return personalGuidLo != 0u || personalGuidHi != 0u; }
-    bool slot0GuidValid() const noexcept { return slot0GuidLo != 0u || slot0GuidHi != 0u; }
-    bool slot0HasChildSlot(uint32_t slotHash) const noexcept {
-        for (uint32_t s : slot0ChildSlots) {
-            if (s == slotHash) return true;
+
+    const PersonalVehicleSlotEntry* findSlot(uint32_t slotHash) const noexcept {
+        for (const auto& s : slots) {
+            if (s.slotHash == slotHash) return &s;
+        }
+        return nullptr;
+    }
+
+    PersonalVehicleSlotEntry* findSlot(uint32_t slotHash) noexcept {
+        for (auto& s : slots) {
+            if (s.slotHash == slotHash) return &s;
+        }
+        return nullptr;
+    }
+
+    const PersonalVehicleSlotEntry* findModifiableByInstId(uint32_t instId) const noexcept {
+        if (instId == 0u) return nullptr;
+        for (const auto& s : slots) {
+            if (s.found && isModifiablePersonalVehicleSlot(s.slotHash) && s.vehInstId() == instId) {
+                return &s;
+            }
+        }
+        return nullptr;
+    }
+
+    bool hasInstIdInOtherContainers(uint32_t instId) const noexcept {
+        if (instId == 0u) return false;
+        for (uint32_t id : otherContainerInstIds) {
+            if (id == instId) return true;
         }
         return false;
     }
@@ -74,9 +205,15 @@ bool submitDirectInventoryAdd(const mm::TargetImageMatch& target,
                               uint32_t slotHash,
                               uint32_t& txIdOut) noexcept;
 
-bool submitDirectInventoryRemovePersonalSlot0(const mm::TargetImageMatch& target,
-                                              uint32_t expectedItemHash,
-                                              uint32_t& txIdOut) noexcept;
+// Writes the verified inline CInventoryVehicleItemData (+0x48, vtable 0x0655D0B0) fields on a materialized
+// modifiable personal vehicle node (dwords +0x08..+0x34 + single byte +0x38) and verifies exact readback.
+bool writePersonalVehicleMetaInPlace(const mm::TargetImageMatch& target,
+                                     uint32_t slotHash,
+                                     uint32_t expectedItemHash,
+                                     uint64_t expectedGuidLo,
+                                     uint64_t expectedGuidHi,
+                                     const std::array<uint32_t, 13u>& metaWords,
+                                     std::array<uint32_t, 13u>& readbackWordsOut) noexcept;
 
 struct BankCheckingTierDef {
     uint32_t boxItemHash  = 0u;
@@ -113,6 +250,17 @@ struct InventorySnapshotNode {
     uint64_t guidLo     = 0u;
     uint64_t guidHi     = 0u;
     uint16_t childCount = 0u;
+    // Optional inline CInventoryVehicleItemData (node+0x48, typeHash 0xDD245B9C -> script type_97D4E296CBEDE33A).
+    // Words cover data+0x08..data+0x38 (13 u32s):
+    //   [1]=f_C (slotHash), [3]=f_14 (vehInstanceId / decor 0x45EEBD7D),
+    //   [6]=f_20 (storedStateId), [10]=f_30 (variant / decor 0x8966D371),
+    //   [11]=f_34 (script f_38), [12]=f_38 (low byte -> script f_34).
+    bool                       hasVehMeta = false;
+    std::array<uint32_t, 13u>  vehMetaWords{};
+    uintptr_t nodePtr         = 0u;   // Live CInventoryItem* address (0 in offline tests)
+    int32_t   parentIndex     = -1;   // Parent index in the snapshot vector (-1 for root / unlinked)
+    uint16_t  childIndex      = 0u;   // Sibling index under parent's child array
+    uint8_t   committedByte44 = 0u;   // CInventoryItem+0x44 1-byte committed flag (0x011131D4 / 0x03EA80BB)
     bool operator==(const InventorySnapshotNode&) const = default;
 };
 
@@ -302,6 +450,12 @@ public:
                                  std::string& detailOut) noexcept = 0;
     virtual bool captureInventorySnapshot(std::vector<InventorySnapshotNode>& nodesOut,
                                           std::string& detailOut) noexcept = 0;
+    virtual bool captureInventorySnapshotEx(std::vector<InventorySnapshotNode>& nodesOut,
+                                            bool& truncatedOut,
+                                            std::string& detailOut) noexcept {
+        truncatedOut = false;
+        return captureInventorySnapshot(nodesOut, detailOut);
+    }
     virtual bool captureRuntimeDiagnostics(std::string& reportOut,
                                            std::string& detailOut) noexcept {
         reportOut.clear();
@@ -330,6 +484,9 @@ public:
                          std::string& detailOut) noexcept override;
     bool captureInventorySnapshot(std::vector<InventorySnapshotNode>& nodesOut,
                                   std::string& detailOut) noexcept override;
+    bool captureInventorySnapshotEx(std::vector<InventorySnapshotNode>& nodesOut,
+                                    bool& truncatedOut,
+                                    std::string& detailOut) noexcept override;
     bool captureRuntimeDiagnostics(std::string& reportOut,
                                    std::string& detailOut) noexcept override;
 

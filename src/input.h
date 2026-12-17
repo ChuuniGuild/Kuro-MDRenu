@@ -19,12 +19,15 @@ public:
     bool pollActionKey(int actionVk, bool menuOpen) noexcept;
     // Polls the DevMode camera dump/trace hotkey independently from hotwireKey.
     bool pollCameraDumpKey(int cameraDumpVk, bool menuOpen) noexcept;
+    // Polls the DevMode Pay 'n' Spray observer start/stop hotkey (default F8; menu closed).
+    bool pollPaynSprayObsKey(int paynSprayObsVk, bool menuOpen) noexcept;
 
 private:
     bool edgeDown(int vk, bool& prevState) noexcept;
     bool prevToggle_ = false;
     bool prevAction_ = false;
     bool prevCameraDump_ = false;
+    bool prevPaynSprayObs_ = false;
     bool prevEsc_ = false;
     bool prevUp_ = false;
     bool prevDown_ = false;

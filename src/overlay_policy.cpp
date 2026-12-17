@@ -116,6 +116,60 @@ OverlaySyncDecision evaluateOverlaySync(OverlaySyncState& state,
     return out;
 }
 
+bool shouldRedrawBackbuffer(const BackbufferSyncState& state, uint64_t currentGeneration) noexcept {
+    return !state.valid || state.generation != currentGeneration;
+}
+
+void markBackbufferRendered(BackbufferSyncState& state, uint64_t currentGeneration) noexcept {
+    state.valid      = true;
+    state.generation = currentGeneration;
+}
+
+void invalidateBackbuffer(BackbufferSyncState& state) noexcept {
+    state.valid      = false;
+    state.generation = 0u;
+}
+
+std::string shortRegRefusalToast(const std::string& summary, bool isGamePns) {
+    auto has = [&](const char* needle) -> bool {
+        return summary.find(needle) != std::string::npos;
+    };
+    // Preserve critical do-not-save / reload-backup-save warnings above all normal refusal labels.
+    if (has("do NOT save") || has("latched OFF") || has("faulted")) return "VM fault - do NOT save";
+    if (has("timed out")) return "Poll timeout - reload save";
+    if (has("WARNING:") || has("already mutated") || has("reload backup save")) {
+        return "Partial change - reload save";
+    }
+    if (has("DevMode")) return "DevMode required";
+    if (has("Story Lock")) return "Story Lock active";
+    if (has("already in progress")) return "Register busy - wait";
+    if (has("already has a personal car") || has("Park your current personal car")) {
+        return "Park personal car first";
+    }
+    if (has("already touched by")) return "Reload save before retry";
+    if (has("save is currently in progress") || has("_IS_SAVE_IN_PROGRESS")) {
+        return "Wait for save to finish";
+    }
+    if (has("malformed entity item binding")) return "Bad vehicle bind state";
+    if (has("already bound to another")) return "Car already bound";
+    if (has("script VM") || has("TLS") || has("manager") || has("func_3B079C") || has("thread identity")) {
+        return "Game script unavailable";
+    }
+    if (has("story/exclusive")) return "Protected story vehicle";
+    if (has("locked high-end tracker") || has("locked/story tracker")) return "High-end locked tracker";
+    if (has("already stored in a garage")) return "Car already in garage";
+    if (has("at cap") || has("/15")) return "Garage cap full (15/15)";
+    if (has("parked transport flag 60") || has("0x2819DF1C=1") || has("0xEFBEAB71=1")) {
+        return "Drive car out first";
+    }
+    if (has("Sit inside a road car") || has("civilian road") || has("not driveable") || has("IS_BIG_VEHICLE")) {
+        return "Need driveable road car";
+    }
+    if (has("player_jason") || has("Jason only")) return "Switch to Jason first";
+    if (has("tracker")) return "Tracker removal failed";
+    return isGamePns ? "Game PnS register failed" : "Car register refused";
+}
+
 bool OverlaySnapshotTracker::submit(const OverlaySnapshot& next) {
     if (hasValue_ && current_ == next) {
         return false;
@@ -212,10 +266,12 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Bypass Vehicle Hotwire")     return "steal cars without the minigame. skill issue.";
         if (label == "Unlock Bank Account")        return "buckme checking unlocked. zero effort.";
         if (label == "Unlock Workshops")           return "all configured shops open on demand.";
+        if (label == "Register Current Car")       return "claim your current street car as personal (park current car first).";
         if (label == "Record Unlock Polls")        return "15s read-only observer on unlock polls.";
         if (label == "Dump Unlock Snapshot")       return "read-only unlock + inventory tree dump.";
         if (label == "Dump Vehicle Info")          return "read-only car flags + storage dump.";
-        if (label == "Register Current Car (Exp)") return "dev exp: write road car into slot 0 (backup save!).";
+        if (label == "Register Car - Forced (Exp)") return "dev forced path: direct C++ engine/native registration (backup!).";
+        if (label == "Pay 'n' Spray Observer")     return "surgical 5-hook tree-add tracer + F8 hotkey, zero lag.";
         if (label == "Unlock Engine")              return "18/18 anchors verified. i counted.";
         if (label == "Reload Config")              return "same ini, again. love that for us.";
     } else if (page == Page::CyberpunkWip) {

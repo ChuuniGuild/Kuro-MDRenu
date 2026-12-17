@@ -94,6 +94,7 @@ if imp_rva:
         io += 20
 assert 'vise_plugin_init' in exports and 'vise_plugin_shutdown' in exports, f'Bad exports: {exports}'
 assert all('vicehook' not in d.lower() for d in imports), f'Forbidden ViceHook import: {imports}'
+assert all('vise_core' not in d.lower() for d in imports), f'Forbidden static vise_core import: {imports}'
 print(f'PE PASS exports={exports} imports={imports}')
 "@
     if ($LASTEXITCODE -ne 0) { throw 'PE export/import verification failed' }
@@ -120,7 +121,7 @@ print(f'PE PASS exports={exports} imports={imports}')
 # Kuro MDRenu v$version build report
 
 - Configuration: x64 $Configuration, MSVC /W4 /WX /utf-8, static CRT (/MT)
-- VISE: v0.3.2 / v0.4.0 C ABI 1.1; $peCheck
+- VISE: v0.3.2 / v0.4.0 / v0.5.0 C ABI 1.1-1.5; $peCheck
 - Unit & integration tests:
   - kuro_tests: $kuroOut
   - pc2_tests: $pc2Out

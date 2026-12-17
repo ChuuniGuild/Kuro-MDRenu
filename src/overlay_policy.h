@@ -75,6 +75,20 @@ struct OverlaySyncDecision {
     bool shouldInvalidate = false;
 };
 
+// Pure backbuffer cache validity state (separate valid flag avoids gen-0/gen-1 sentinel collisions).
+struct BackbufferSyncState {
+    bool     valid      = false;
+    uint64_t generation = 0u;
+};
+
+bool shouldRedrawBackbuffer(const BackbufferSyncState& state, uint64_t currentGeneration) noexcept;
+void markBackbufferRendered(BackbufferSyncState& state, uint64_t currentGeneration) noexcept;
+void invalidateBackbuffer(BackbufferSyncState& state) noexcept;
+
+// Maps verbose vehicle-registration refusal/failure summaries into concise actionable toast labels
+// guaranteed to fit cleanly inside the 280px bottom toast pill.
+std::string shortRegRefusalToast(const std::string& summary, bool isGamePns);
+
 // Computes top-left panel coordinates at (gameRc.left + margin, gameRc.top + margin),
 // clamped strictly onscreen inside monitorBounds. Never centers the menu.
 OverlayPoint computeOverlayPosition(const OverlayRect& gameRc,

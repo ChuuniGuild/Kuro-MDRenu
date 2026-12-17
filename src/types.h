@@ -109,12 +109,39 @@ inline constexpr uint32_t kRvaVehIdToKeysObj       = 0x050572A0u;  // void* __fa
 inline constexpr uint32_t kRvaVehIdToEventsObj     = 0x008A1820u;  // void* __fastcall(uint32_t entityId) -> events sub-object
 inline constexpr uint32_t kRvaStoredVehDetailed    = 0x01B67140u;  // anchor gating 0x0A4B9C2C / 0x0A4B9C30 reads
 
-// DevMode Experimental Vehicle Registration tier (2 .data globals + 3 code anchors; 45 unique anchors total):
+// DevMode Experimental Vehicle Registration tier (4 .data globals + 8 code anchors; 50 unique anchors pre-observer):
 inline constexpr uint32_t kRvaItemDbModelMgr       = 0x0A922F30u;  // ItemDB model->item-keys index manager ptr (read-only)
 inline constexpr uint32_t kRvaItemDbArena          = 0x0AB83EC0u;  // ItemDB offset-arena base ptr (read-only)
+inline constexpr uint32_t kRvaItemDbMgr            = 0x0ABB75A0u;  // ItemDB main sorted-row manager ptr (+0x58 rows, +0x60 u16 count, stride 0x68)
+inline constexpr uint32_t kRvaKeysEntitledTable    = 0x07C331C8u;  // uint8_t* vehicle keys entitlement byte table (indexed by entityId & 0x1FFFF)
 inline constexpr uint32_t kRvaVehIdToInvComp       = 0x04E68150u;  // void* __fastcall(uint32_t entityId) -> vehicle inv component (+0x2E0 item, +0x304/+0x308 mods)
 inline constexpr uint32_t kRvaModelItemKeysImpl    = 0x04AAFC20u;  // anchor gating 0x0A922F30 / 0x0AB83EC0 model->item lookup
 inline constexpr uint32_t kRvaInvRemoveItem        = 0x02EC0D10u;  // void __fastcall(void* invPlus190, uint32_t* outTxId, void* itemPtr, uint32_t reason)
+inline constexpr uint32_t kRvaItemDbFind           = 0x00B1ED80u;  // anchor gating 0x0ABB75A0 ItemDB sorted-row lookup
+inline constexpr uint32_t kRvaKeysSetEntitled      = 0x00767D60u;  // void __fastcall(void* keysObj, uint32_t entityId) -> syncs KeysObj bit 22 + callback
+inline constexpr uint32_t kRvaKeysEntitledSet      = 0x056F0CD0u;  // void __fastcall(uint32_t entityId, uint8_t entitled) -> sets bit 1 in 0x07C331C8 table
+inline constexpr uint32_t kRvaVehIdToBindComp      = 0x050DA490u;  // void* __fastcall(uint32_t entityId) -> slot-0x59 item-bind comp (+0x1030 invId, +0x1038 guid16; call in-place only)
+inline constexpr uint32_t kRvaVehBindSetter        = 0x05DE4A50u;  // void __fastcall(void* compSlot59, uint32_t invId, const void* rawGuid16) -> binds verbatim + slot-0x77 notify
+
+// DevMode read-only Pay 'n' Spray observer tier (4 additional 32B anchors; 54 unique anchors pre-ScriptVM; zero startup patches):
+inline constexpr uint32_t kRvaInvRemoveWorker      = 0x01794D60u;  // CInventory remove worker (8B atomic near-relay steal)
+inline constexpr uint32_t kRvaTreeAddEntry         = 0x01113190u;  // Vehicle/item tree-add entry (7B atomic near-relay steal)
+inline constexpr uint32_t kRvaTreeAddRecurse       = 0x02EB6790u;  // Recursive tree-add child worker (8B atomic near-relay steal)
+inline constexpr uint32_t kRvaTreeAddValidate      = 0x02EB65C0u;  // Per-line tree-add validator (6B atomic near-relay steal)
+inline constexpr std::size_t kInvAddOpInitNearPatchLen   = 8u;
+inline constexpr std::size_t kInvRemoveWorkNearPatchLen  = 8u;
+inline constexpr std::size_t kTreeAddEntryNearPatchLen   = 7u;
+inline constexpr std::size_t kTreeAddRecurseNearPatchLen = 8u;
+inline constexpr std::size_t kTreeAddValNearPatchLen     = 6u;
+
+// DevMode experimental Game PnS Script VM tier (2 code anchors around TLS load + 3 .data globals; 56 unique anchors total):
+inline constexpr uint32_t kRvaScriptCall               = 0x03DE1F10u;  // scrThread script_call entry (21B prefix before 9B TLS load)
+inline constexpr uint32_t kRvaScriptCallSuffix         = 0x03DE1F2Eu;  // script_call 16B suffix immediately after 9B TLS load
+inline constexpr uint32_t kRvaScriptTlsIndex           = 0x06E08B2Cu;  // PE TLS AddressOfIndex slot
+inline constexpr uint32_t kRvaScriptLoadedPrograms     = 0x0AB76980u;  // Diagnostic-only loaded scrProgram table pointer (16B entries)
+inline constexpr uint32_t kRvaScriptLoadedProgramCount = 0x0AB76988u;  // Diagnostic-only loaded scrProgram table count (u16)
+inline constexpr uint32_t kRvaScriptYoungHeap          = 0x0ABCE178u;  // Script VM young heap base pointer
+inline constexpr uint32_t kRvaScriptOldHeap            = 0x0ABCE1E8u;  // Script VM old heap base pointer
 
 // Byte-verified SwissTable & StoryCharacterRecord layout (proven from 0x141B36C20 & 0x1451CCAF0)
 inline constexpr uint32_t kMgrOffConfigObj      = 0x140u;
@@ -373,7 +400,7 @@ inline constexpr std::array<uint8_t, 16> kBytesStoredVehDetailed = {
     0xC0u, 0x74u, 0x21u, 0x48u, 0x8Bu, 0x15u, 0xDEu, 0x2Au
 };
 
-// Exact byte-verified 1.0.2.1 DevMode Vehicle Registration anchors (3 additional; 45 unique total)
+// Exact byte-verified 1.0.2.1 DevMode Vehicle Registration anchors (6 additional; 48 unique pre-observer)
 inline constexpr std::array<uint8_t, 32> kBytesVehIdToInvComp = {
     0x89u, 0xC8u, 0x25u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x3Du,
     0x00u, 0x00u, 0x04u, 0x00u, 0x75u, 0x3Au, 0x81u, 0xE1u,
@@ -393,6 +420,81 @@ inline constexpr std::array<uint8_t, 32> kBytesInvRemoveItem = {
     0x49u, 0x8Bu, 0x00u, 0x48u, 0x89u, 0xD6u, 0x48u, 0x89u,
     0xCBu, 0x4Cu, 0x89u, 0xC1u, 0xBAu, 0xD3u, 0x07u, 0xD3u,
     0x4Du, 0x44u, 0x89u, 0xCDu, 0x4Cu, 0x89u, 0xC7u, 0xFFu
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesItemDbFind = {
+    0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x28u, 0x89u, 0xD6u,
+    0x48u, 0x89u, 0xCFu, 0xE8u, 0x80u, 0xFBu, 0xE1u, 0xFFu,
+    0x84u, 0xC0u, 0x74u, 0x13u, 0x89u, 0xF1u, 0xE8u, 0x35u,
+    0xAAu, 0x81u, 0x02u, 0x48u, 0x85u, 0xFFu, 0x0Fu, 0x94u
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesKeysSetEntitled = {
+    0x41u, 0x56u, 0x56u, 0x57u, 0x53u, 0x48u, 0x83u, 0xECu,
+    0x28u, 0x48u, 0x89u, 0xCEu, 0x89u, 0xD1u, 0xE8u, 0xDDu,
+    0xB9u, 0x74u, 0x04u, 0x31u, 0xDBu, 0xBFu, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x48u, 0x85u, 0xC0u, 0x75u, 0x22u, 0x8Bu
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesKeysEntitledSet = {
+    0x81u, 0xE1u, 0xFFu, 0xFFu, 0x01u, 0x00u, 0x81u, 0xF9u,
+    0xFFu, 0xFFu, 0x01u, 0x00u, 0x74u, 0x17u, 0x48u, 0x8Bu,
+    0x05u, 0xE3u, 0x24u, 0x54u, 0x02u, 0x00u, 0xD2u, 0x44u,
+    0x8Au, 0x04u, 0x08u, 0x41u, 0x80u, 0xE0u, 0xFDu, 0x44u
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesVehIdToBindComp = {
+    0xB8u, 0x11u, 0x05u, 0x00u, 0x00u, 0x48u, 0x8Du, 0x15u,
+    0x14u, 0x4Fu, 0xAEu, 0x05u, 0xC4u, 0xE2u, 0x78u, 0xF7u,
+    0xC1u, 0x4Cu, 0x69u, 0xC0u, 0x38u, 0x02u, 0x00u, 0x00u,
+    0x41u, 0x8Bu, 0x44u, 0x10u, 0x14u, 0x85u, 0xC0u, 0x74u
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesVehBindSetter = {
+    0x48u, 0x83u, 0xECu, 0x28u, 0x89u, 0x91u, 0x30u, 0x10u,
+    0x00u, 0x00u, 0xC4u, 0xC1u, 0x78u, 0x10u, 0x00u, 0xC5u,
+    0xF8u, 0x11u, 0x81u, 0x38u, 0x10u, 0x00u, 0x00u, 0x48u,
+    0x8Bu, 0x41u, 0x08u, 0x48u, 0x83u, 0xE0u, 0xF0u, 0x74u
+};
+
+// Exact byte-verified 1.0.2.1 DevMode Pay 'n' Spray observer anchors (4 additional; 54 unique total)
+inline constexpr std::array<uint8_t, 32> kBytesInvRemoveWorker = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x55u, 0x41u, 0x54u,
+    0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u, 0xECu, 0x58u,
+    0x8Bu, 0x2Du, 0x0Au, 0x80u, 0x3Au, 0x09u, 0x4Cu, 0x8Bu,
+    0x71u, 0x08u, 0x48u, 0x89u, 0xD6u, 0x49u, 0x89u, 0xCFu
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesTreeAddEntry = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x56u, 0x57u, 0x53u, 0x48u,
+    0x83u, 0xECu, 0x40u, 0x4Cu, 0x89u, 0xCEu, 0x4Du, 0x89u,
+    0xC6u, 0x48u, 0x89u, 0xD7u, 0x48u, 0x89u, 0xCBu, 0xE8u,
+    0x64u, 0xB7u, 0x82u, 0xFFu, 0x84u, 0xC0u, 0x74u, 0x24u
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesTreeAddRecurse = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x54u, 0x56u, 0x57u,
+    0x55u, 0x53u, 0x48u, 0x81u, 0xECu, 0x30u, 0x01u, 0x00u,
+    0x00u, 0x48u, 0x8Bu, 0xBCu, 0x24u, 0x98u, 0x01u, 0x00u,
+    0x00u, 0x4Cu, 0x8Bu, 0xB4u, 0x24u, 0x90u, 0x01u, 0x00u
+};
+
+inline constexpr std::array<uint8_t, 32> kBytesTreeAddValidate = {
+    0x41u, 0x56u, 0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u,
+    0xECu, 0x20u, 0x48u, 0x83u, 0x79u, 0x10u, 0x00u, 0x4Cu,
+    0x89u, 0xC6u, 0x48u, 0x89u, 0xD7u, 0x48u, 0x89u, 0xCBu,
+    0x4Cu, 0x8Du, 0x71u, 0x10u, 0x74u, 0x22u, 0x48u, 0x83u
+};
+
+inline constexpr std::array<uint8_t, 21> kBytesScriptCall = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x54u, 0x56u, 0x57u,
+    0x55u, 0x53u, 0x48u, 0x83u, 0xECu, 0x30u, 0x48u, 0x8Bu,
+    0x41u, 0x08u, 0x48u, 0x89u, 0xCEu
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesScriptCallSuffix = {
+    0x4Cu, 0x89u, 0xCBu, 0x44u, 0x89u, 0xC5u, 0x49u, 0x89u,
+    0xD6u, 0x44u, 0x8Bu, 0xB8u, 0x48u, 0x03u, 0x00u, 0x00u
 };
 
 enum class Scope : uint8_t {

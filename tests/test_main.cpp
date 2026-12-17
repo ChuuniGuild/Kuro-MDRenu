@@ -8,12 +8,14 @@
 #include "integration.h"
 #include "menu_model.h"
 #include "overlay_policy.h"
+#include "paynspray_diag.h"
 #include "pc2/loader_guard.h"
 #include "pc2_fake_game.h"
 #include "target_image.h"
 #include "unlocks.h"
 #include "vehicle_diag.h"
 #include "vehicle_reg.h"
+#include "vehicle_reg_pns.h"
 
 #include <windows.h>
 
@@ -24,6 +26,8 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -250,8 +254,16 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
         v.bankBalance         = bankReady ? 1 : 0;
         v.pollRecording       = pollRecording;
         v.pollRemainingSec    = pollRecording ? 12u : 0u;
-        v.vehicleRegReady     = vehicleRegReady;
-        v.vehicleRegBusy      = vehicleRegBusy;
+        v.vehicleRegReady      = vehicleRegReady;
+        v.vehicleRegBusy       = vehicleRegBusy;
+        v.vehicleRegPnsReady   = vehicleRegPnsReady;
+        v.vehicleRegPnsBusy    = vehicleRegPnsBusy;
+        v.vehicleRegPnsFaulted = vehicleRegPnsFaulted;
+        v.paynSprayObsReady    = paynSprayObsReady;
+        v.paynSprayObsActive  = paynSprayObsActive;
+        v.paynSprayObsElapsedS = paynSprayObsActive ? 14u : 0u;
+        v.paynSprayObsEvents  = paynSprayObsActive ? 7u : 0u;
+        v.viseTracerAvailable = viseTracerAvailable;
         v.unlockEngineDetail  = unlockEngineReady ? "18/18 Unlock, BankTx & Poll anchors verified" : "Unavailable";
         return v;
     }
@@ -292,10 +304,30 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
 
     bool vehicleRegReady = true;
     bool vehicleRegBusy = false;
+    bool vehicleRegPnsReady = true;
+    bool vehicleRegPnsBusy = false;
+    bool vehicleRegPnsFaulted = false;
     int registerVehCalls = 0;
+    int registerVehPnsCalls = 0;
     bool registerCurrentVehicle(std::string& feedbackOut) override {
         ++registerVehCalls;
-        feedbackOut = "Car registered (Exp): item=0x207709B7";
+        feedbackOut = "Car registered (Exp v5.1): item=0x207709B7";
+        return true;
+    }
+    bool registerCurrentVehiclePns(std::string& feedbackOut) override {
+        ++registerVehPnsCalls;
+        feedbackOut = "Car registered (Game PnS): item=0x207709B7";
+        return true;
+    }
+
+    bool paynSprayObsReady = true;
+    bool paynSprayObsActive = false;
+    bool viseTracerAvailable = true;
+    int pnsToggleCalls = 0;
+    bool togglePaynSprayObserver(std::string& feedbackOut) override {
+        ++pnsToggleCalls;
+        paynSprayObsActive = !paynSprayObsActive;
+        feedbackOut = paynSprayObsActive ? "Pay 'n' Spray observer ACTIVE" : "Saved KuroPaynSprayTrace_test.txt";
         return true;
     }
 
@@ -1285,28 +1317,36 @@ markPersist = true
     CHECK(subs.unlockWorkshopCalls == 1);
     CHECK(subs.workshopsUnlocked == 9u);
 
-    // Tools & Unlocks menu page renders cleanly (9 rows when DevMode = true; 5 rows when DevMode = false)
+    // Tools & Unlocks menu page renders cleanly (9 rows when DevMode = true with legacy dev dumps disabled; 6 rows when DevMode = false)
     model.open = true;
     model.page = kuro::Page::ToolsUnlocks;
     const auto view = service.snapshot();
     model.rebuild(view);
-    CHECK(model.rows.size() == 9u);
+    CHECK(model.rows.size() == (kuro::kEnableLegacyDevDumps ? 11u : 9u));
     CHECK(model.rows.size() <= static_cast<size_t>(kuro::kMaxRows));
     CHECK(model.rows[0].label == "Bypass Vehicle Hotwire");
     CHECK(model.rows[1].label == "Unlock Bank Account");
     CHECK(model.rows[1].value == "Active ($1)");
     CHECK(model.rows[2].label == "Unlock Workshops");
     CHECK(model.rows[2].value == "9 / 9 unlocked");
-    CHECK(model.rows[3].label == "Record Unlock Polls");
-    CHECK(model.rows[3].value == "Recording (12s)");
-    CHECK(model.rows[4].label == "Dump Unlock Snapshot");
-    CHECK(model.rows[5].label == "Dump Vehicle Info");
-    CHECK(model.rows[5].value == "Write .txt");
-    CHECK(model.rows[5].detail.find(kuro::kDevModeWarning) != std::string::npos);
-    CHECK(model.rows[6].label == "Register Current Car (Exp)");
-    CHECK(model.rows[6].value == "Write Slot 0");
-    CHECK(model.rows[6].enabled);
-    CHECK(model.rows[6].detail.find(kuro::kDevModeWarning) != std::string::npos);
+    CHECK(model.rows[3].label == "Register Current Car");
+    CHECK(model.rows[3].value == "Ready");
+    CHECK(model.rows[3].enabled);
+    CHECK(model.rows[3].detail.find(kuro::kDevModeWarning) == std::string::npos);
+    const std::size_t dumpVehIdx   = kuro::kEnableLegacyDevDumps ? 6u : 4u;
+    const std::size_t regVehIdx    = kuro::kEnableLegacyDevDumps ? 7u : 5u;
+    if (kuro::kEnableLegacyDevDumps) {
+        CHECK(model.rows[4].label == "Record Unlock Polls");
+        CHECK(model.rows[4].value == "Recording (12s)");
+        CHECK(model.rows[5].label == "Dump Unlock Snapshot");
+    }
+    CHECK(model.rows[dumpVehIdx].label == "Dump Vehicle Info");
+    CHECK(model.rows[dumpVehIdx].value == "Write .txt");
+    CHECK(model.rows[dumpVehIdx].detail.find(kuro::kDevModeWarning) != std::string::npos);
+    CHECK(model.rows[regVehIdx].label == "Register Car - Forced (Exp)");
+    CHECK(model.rows[regVehIdx].value == "Auto Slot");
+    CHECK(model.rows[regVehIdx].enabled);
+    CHECK(model.rows[regVehIdx].detail.find(kuro::kDevModeWarning) != std::string::npos);
 
     service.apply({kuro::ActionType::DumpVehicleInfo, 0, -1, 0, 0.0f}, model);
     CHECK(subs.dumpVehicleCalls == 1);
@@ -1314,9 +1354,10 @@ markPersist = true
 
     subs.devMode = false;
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 5u);
-    CHECK(model.rows[3].label == "Unlock Engine");
-    CHECK(model.rows[4].label == "Reload Config");
+    CHECK(model.rows.size() == 6u);
+    CHECK(model.rows[3].label == "Register Current Car");
+    CHECK(model.rows[4].label == "Unlock Engine");
+    CHECK(model.rows[5].label == "Reload Config");
     service.apply({kuro::ActionType::DumpVehicleInfo, 0, -1, 0, 0.0f}, model);
     CHECK(subs.dumpVehicleCalls == 1);
     CHECK(model.feedback.find("DevMode") != std::string::npos);
@@ -1586,36 +1627,56 @@ void testDevModeAndCameraDiagnostics() {
     service.apply({kuro::ActionType::ToggleCameraAutoGrab, 0, -1, 0, 0.0f}, model);
     CHECK(subs.camAutoGrabToggleCalls == 0 && subs.camAutoGrab);
 
-    // DevMode=true exposes Cyberpunk (WIP) on Home, Camera dump/trace on CameraFix, with exact warning text
+    // DevMode=true hides legacy non-vehicle dumps when kEnableLegacyDevDumps==false (keep menu clean for vehicle tests)
     subs.devMode = true;
     model.page = kuro::Page::Home;
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 8u);
-    CHECK(model.rows[5].label == "Cyberpunk (WIP)");
-    CHECK(model.rows[5].detail.find(kuro::kDevModeWarning) != std::string::npos);
+    if (kuro::kEnableLegacyDevDumps) {
+        CHECK(model.rows.size() == 8u);
+        CHECK(model.rows[5].label == "Cyberpunk (WIP)");
+        CHECK(model.rows[5].detail.find(kuro::kDevModeWarning) != std::string::npos);
+    } else {
+        CHECK(model.rows.size() == 7u);
+        for (const auto& row : model.rows) {
+            CHECK(row.label != "Cyberpunk (WIP)");
+        }
+    }
 
     model.page = kuro::Page::CyberpunkWip;
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 3u);
-    CHECK(model.rows[0].detail == kuro::kDevModeWarning);
+    if (kuro::kEnableLegacyDevDumps) {
+        CHECK(model.rows.size() == 3u);
+        CHECK(model.rows[0].detail == kuro::kDevModeWarning);
+        // Turning DevMode OFF while on Page::CyberpunkWip bounces cleanly back to Home
+        subs.devMode = false;
+        model.rebuild(service.snapshot());
+        CHECK(model.page == kuro::Page::Home);
+    } else {
+        CHECK(model.page == kuro::Page::Home);
+        CHECK(model.rows.size() == 7u);
+    }
 
-    // Turning DevMode OFF while on Page::CyberpunkWip bounces cleanly back to Home
-    subs.devMode = false;
-    model.rebuild(service.snapshot());
-    CHECK(model.page == kuro::Page::Home);
-
-    // CameraFix page in DevMode shows Dump Camera State (Key: O), Camera Auto-Grab, and Record Camera Trace
+    // CameraFix page in DevMode hides legacy camera dumps when kEnableLegacyDevDumps==false
     subs.devMode = true;
     model.page = kuro::Page::CameraFix;
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 10u);
-    CHECK(model.rows[6].label == "Dump Camera State");
-    CHECK(model.rows[6].value == "Key: O");
-    CHECK(model.rows[6].detail.find(kuro::kDevModeWarning) != std::string::npos);
-    CHECK(model.rows[7].label == "Camera Auto-Grab");
-    CHECK(model.rows[7].value == "ON (Armed)");
-    CHECK(model.rows[8].label == "Record Camera Trace");
-    CHECK(model.rows[8].value == "Trigger -10s..+10s");
+    if (kuro::kEnableLegacyDevDumps) {
+        CHECK(model.rows.size() == 10u);
+        CHECK(model.rows[6].label == "Dump Camera State");
+        CHECK(model.rows[6].value == "Key: O");
+        CHECK(model.rows[6].detail.find(kuro::kDevModeWarning) != std::string::npos);
+        CHECK(model.rows[7].label == "Camera Auto-Grab");
+        CHECK(model.rows[7].value == "ON (Armed)");
+        CHECK(model.rows[8].label == "Record Camera Trace");
+        CHECK(model.rows[8].value == "Trigger -10s..+10s");
+    } else {
+        CHECK(model.rows.size() == 7u);
+        for (const auto& row : model.rows) {
+            CHECK(row.label != "Dump Camera State");
+            CHECK(row.label != "Camera Auto-Grab");
+            CHECK(row.label != "Record Camera Trace");
+        }
+    }
 
     service.apply({kuro::ActionType::DumpCameraSnapshot, 0, -1, 0, 0.0f}, model);
     CHECK(subs.dumpCamCalls == 1);
@@ -1624,8 +1685,10 @@ void testDevModeAndCameraDiagnostics() {
     service.apply({kuro::ActionType::ToggleCameraTraceRecord, 0, -1, 0, 0.0f}, model);
     CHECK(subs.camTraceToggleCalls == 1 && subs.camTraceRecording);
     model.rebuild(service.snapshot());
-    CHECK(model.rows[7].value == "OFF");
-    CHECK(model.rows[8].value == "Capturing (11s)");
+    if (kuro::kEnableLegacyDevDumps) {
+        CHECK(model.rows[7].value == "OFF");
+        CHECK(model.rows[8].value == "Capturing (11s)");
+    }
 
     // OverlaySnapshot tracks devMode change so warning bar repaints immediately
     kuro::OverlaySnapshotTracker tracker;
@@ -2390,19 +2453,29 @@ void testVehicleInfoDumpAndSplitTier() {
 }
 
 void testExperimentalVehicleRegistration() {
-    // 1. 6th split target identity tier: VehicleReg (3/3 anchors) degrades independently
+    // 1. 6th split target identity tier: VehicleReg (8/8 anchors) degrades independently
     mm::PeIdentity goodPe{true, 0x8664u, mm::kExpectedCoffStamp, mm::kExpectedPeImageSize};
-    const auto partialReg = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 2u);
+    const auto partialReg = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 7u);
     CHECK(partialReg.coreMatched && partialReg.cameraDetourMatched && partialReg.unlockMatched &&
           partialReg.cameraDiagMatched && partialReg.vehicleDiagMatched && !partialReg.vehicleRegMatched);
     CHECK(partialReg.vehicleRegVa(mm::kRvaVehIdToInvComp) == 0u);
     CHECK(partialReg.vehicleRegVa(mm::kRvaInvRemoveItem) == 0u);
+    CHECK(partialReg.vehicleRegVa(mm::kRvaItemDbFind) == 0u);
+    CHECK(partialReg.vehicleRegVa(mm::kRvaKeysSetEntitled) == 0u);
+    CHECK(partialReg.vehicleRegVa(mm::kRvaKeysEntitledSet) == 0u);
+    CHECK(partialReg.vehicleRegVa(mm::kRvaVehIdToBindComp) == 0u);
+    CHECK(partialReg.vehicleRegVa(mm::kRvaVehBindSetter) == 0u);
 
-    const auto fullReg = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 3u);
+    const auto fullReg = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 8u);
     CHECK(fullReg.vehicleRegMatched);
     CHECK(fullReg.vehicleRegVa(mm::kRvaVehIdToInvComp) == 0x144E68150ull);
     CHECK(fullReg.vehicleRegVa(mm::kRvaModelItemKeysImpl) == 0x144AAFC20ull);
     CHECK(fullReg.vehicleRegVa(mm::kRvaInvRemoveItem) == 0x142EC0D10ull);
+    CHECK(fullReg.vehicleRegVa(mm::kRvaItemDbFind) == 0x140B1ED80ull);
+    CHECK(fullReg.vehicleRegVa(mm::kRvaKeysSetEntitled) == 0x140767D60ull);
+    CHECK(fullReg.vehicleRegVa(mm::kRvaKeysEntitledSet) == 0x1456F0CD0ull);
+    CHECK(fullReg.vehicleRegVa(mm::kRvaVehIdToBindComp) == 0x1450DA490ull);
+    CHECK(fullReg.vehicleRegVa(mm::kRvaVehBindSetter) == 0x145DE4A50ull);
 
     // 2. DevMode + Story Lock gating for ActionType::RegisterCurrentVehicle
     FakeBridge bridge;
@@ -2412,55 +2485,215 @@ void testExperimentalVehicleRegistration() {
     model.open = true;
     model.page = kuro::Page::ToolsUnlocks;
 
-    // DevMode OFF: hidden on menu and refused even in free roam
+    // DevMode OFF: Forced path hidden & refused; promoted Register Current Car visible & runs in free roam (Story Lock still gates it!)
     subs.devMode = false;
     bridge.story = {true, false, false};
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 5u);
+    CHECK(model.rows.size() == 6u);
+    CHECK(model.rows[3].label == "Register Current Car" && model.rows[3].value == "Ready" && model.rows[3].enabled);
     service.apply({kuro::ActionType::RegisterCurrentVehicle, 0, -1, 0, 0.0f}, model);
     CHECK(subs.registerVehCalls == 0);
     CHECK(model.feedback.find("DevMode") != std::string::npos);
+    service.apply({kuro::ActionType::RegisterCurrentVehiclePns, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.registerVehPnsCalls == 1);
+    CHECK(model.feedback.find("Car registered (Game PnS)") != std::string::npos);
 
-    // DevMode ON + Story Lock active (mission): row shows Blocked & disabled; action refused
+    // DevMode OFF + Story Lock active (mission): promoted Register Current Car shows Blocked & refused
+    bridge.story = {true, true, false};
+    model.rebuild(service.snapshot());
+    CHECK(model.rows[3].label == "Register Current Car" && model.rows[3].value == "Blocked" && !model.rows[3].enabled);
+    service.apply({kuro::ActionType::RegisterCurrentVehiclePns, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.registerVehPnsCalls == 1);
+    CHECK(model.feedback.find("Story Lock blocked") != std::string::npos);
+
+    // DevMode ON + Story Lock active (mission): both registration rows show Blocked & disabled; actions refused
     subs.devMode = true;
     bridge.story = {true, true, false};
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 9u);
-    CHECK(model.rows[6].label == "Register Current Car (Exp)");
-    CHECK(model.rows[6].value == "Blocked");
-    CHECK(!model.rows[6].enabled);
+    const std::size_t regPnsIdx = 3u;
+    const std::size_t regIdx    = kuro::kEnableLegacyDevDumps ? 7u : 5u;
+    CHECK(model.rows.size() == (kuro::kEnableLegacyDevDumps ? 11u : 9u));
+    CHECK(model.rows[regIdx].label == "Register Car - Forced (Exp)");
+    CHECK(model.rows[regIdx].value == "Blocked");
+    CHECK(!model.rows[regIdx].enabled);
+    CHECK(model.rows[regPnsIdx].label == "Register Current Car");
+    CHECK(model.rows[regPnsIdx].value == "Blocked");
+    CHECK(!model.rows[regPnsIdx].enabled);
     service.apply({kuro::ActionType::RegisterCurrentVehicle, 0, -1, 0, 0.0f}, model);
     CHECK(subs.registerVehCalls == 0);
     CHECK(model.feedback.find("Story Lock blocked") != std::string::npos);
+    service.apply({kuro::ActionType::RegisterCurrentVehiclePns, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.registerVehPnsCalls == 1);
+    CHECK(model.feedback.find("Story Lock blocked") != std::string::npos);
 
-    // DevMode ON + Busy / Unavailable states disable row cleanly
+    // DevMode ON + Busy / Mutual Exclusion / Faulted / Unavailable states disable rows cleanly
     bridge.story = {true, false, false};
     subs.vehicleRegBusy = true;
     model.rebuild(service.snapshot());
-    CHECK(model.rows[6].value == "Busy..." && !model.rows[6].enabled);
+    CHECK(model.rows[regIdx].value == "Running..." && !model.rows[regIdx].enabled);
+    CHECK(model.rows[regPnsIdx].value == "Locked" && !model.rows[regPnsIdx].enabled);
     subs.vehicleRegBusy = false;
+    subs.vehicleRegPnsBusy = true;
+    model.rebuild(service.snapshot());
+    CHECK(model.rows[regIdx].value == "Locked" && !model.rows[regIdx].enabled);
+    CHECK(model.rows[regPnsIdx].value == "Running..." && !model.rows[regPnsIdx].enabled);
+    subs.vehicleRegPnsBusy = false;
+    subs.vehicleRegPnsFaulted = true;
+    model.rebuild(service.snapshot());
+    CHECK(model.rows[regPnsIdx].value == "Faulted" && !model.rows[regPnsIdx].enabled);
+    subs.vehicleRegPnsFaulted = false;
     subs.vehicleRegReady = false;
+    subs.vehicleRegPnsReady = false;
     model.rebuild(service.snapshot());
-    CHECK(model.rows[6].value == "Unavailable" && !model.rows[6].enabled);
+    CHECK(model.rows[regIdx].value == "Unavailable" && !model.rows[regIdx].enabled);
+    CHECK(model.rows[regPnsIdx].value == "Unavailable" && !model.rows[regPnsIdx].enabled);
 
-    // DevMode ON + free roam + ready: executes cleanly
+    // DevMode ON + free roam + ready: both buttons execute cleanly
     subs.vehicleRegReady = true;
+    subs.vehicleRegPnsReady = true;
     model.rebuild(service.snapshot());
-    CHECK(model.rows[6].value == "Write Slot 0" && model.rows[6].enabled);
+    CHECK(model.rows[regIdx].value == "Auto Slot" && model.rows[regIdx].enabled);
+    CHECK(model.rows[regPnsIdx].value == "Ready" && model.rows[regPnsIdx].enabled);
     service.apply({kuro::ActionType::RegisterCurrentVehicle, 0, -1, 0, 0.0f}, model);
     CHECK(subs.registerVehCalls == 1);
-    CHECK(model.feedback.find("Car registered (Exp)") != std::string::npos);
+    CHECK(model.feedback.find("Car registered (Exp v5.1)") != std::string::npos);
+    service.apply({kuro::ActionType::RegisterCurrentVehiclePns, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.registerVehPnsCalls == 2);
+    CHECK(model.feedback.find("Car registered (Game PnS)") != std::string::npos);
 
-    // 3. Road vehicle class filter
-    CHECK(kuro::isSupportedRoadVehicleClass(0));   // Compacts
-    CHECK(kuro::isSupportedRoadVehicleClass(6));   // Sports
-    CHECK(kuro::isSupportedRoadVehicleClass(8));   // Motorcycles
-    CHECK(kuro::isSupportedRoadVehicleClass(18));  // Emergency
+    // 3. Road vehicle class filter (civilian road only; rejects boats/aircraft/trains/emergency/military)
+    CHECK(kuro::isSupportedRoadVehicleClass(0));    // Compacts
+    CHECK(kuro::isSupportedRoadVehicleClass(6));    // Sports
+    CHECK(kuro::isSupportedRoadVehicleClass(8));    // Motorcycles
+    CHECK(!kuro::isSupportedRoadVehicleClass(18));  // Emergency/Police excluded
+    CHECK(!kuro::isSupportedRoadVehicleClass(19));  // Military excluded
     CHECK(!kuro::isSupportedRoadVehicleClass(-1));
-    CHECK(!kuro::isSupportedRoadVehicleClass(14)); // Boats
-    CHECK(!kuro::isSupportedRoadVehicleClass(15)); // Helicopters
-    CHECK(!kuro::isSupportedRoadVehicleClass(16)); // Planes
-    CHECK(!kuro::isSupportedRoadVehicleClass(21)); // Trains
+    CHECK(!kuro::isSupportedRoadVehicleClass(14));  // Boats
+    CHECK(!kuro::isSupportedRoadVehicleClass(15));  // Helicopters
+    CHECK(!kuro::isSupportedRoadVehicleClass(16));  // Planes
+    CHECK(!kuro::isSupportedRoadVehicleClass(21));  // Trains
+    CHECK(kuro::isExclusiveStoryInstId(0xFBC312FDu));
+    CHECK(kuro::isExclusiveStoryInstId(0xFDC63D86u));
+    CHECK(kuro::isExclusiveStoryInstId(0x58AA0CBEu));
+    CHECK(!kuro::isExclusiveStoryInstId(0x55456CD8u));
+    CHECK(kuro::isLockedTrackerMod(kuro::kTrackerModLockedA));
+    CHECK(kuro::isLockedTrackerMod(kuro::kTrackerModLockedB));
+    CHECK(!kuro::isLockedTrackerMod(0x3A402C7Eu));
+    CHECK(kuro::isSupportedOwnerCharHash(kuro::kCharHashJason));
+    CHECK(kuro::isSupportedOwnerCharHash(kuro::kCharHashLucia));
+    CHECK(!kuro::isSupportedOwnerCharHash(0u));
+    CHECK(!kuro::isSupportedOwnerCharHash(0xDEADBEEFu));
+
+    // 3b. ItemDB 0x68-stride liveKey (+0x30) -> storageItem (+0x00) resolver strictly filtered by class 0xDD245B9C (+0x18)
+    {
+        struct TestRow {
+            uint32_t storageItem;
+            uint32_t classHash;
+            uint32_t liveKey;
+        };
+        const std::vector<TestRow> fixtures = {
+            // Decoy non-vehicle row with matching liveKey MUST be rejected!
+            {0xBAD00001u, 0x11223344u, 0xD558906Au},
+            // Verified 1.0.2.1 vehicle mappings from live captures + catalog_sp
+            {0x3262A68Du, kuro::kItemClassVehicle, 0x31064503u},  // PreOwnedSUV
+            {0xCAC34113u, kuro::kItemClassVehicle, 0xD558906Au},  // SmallRed
+            {0x0D9C71B0u, kuro::kItemClassVehicle, 0xAB64413Bu},  // SmallBlack
+            {0x34F0C579u, kuro::kItemClassVehicle, 0xAFA90497u},  // bogan
+            {0x2D22FA8Du, kuro::kItemClassVehicle, 0x55A7A961u},  // truck
+            {0x92ED7092u, kuro::kItemClassVehicle, 0xFC517ACCu},  // Lucia
+            {0x207709B7u, kuro::kItemClassVehicle, 0xE9AC8678u},  // starter
+        };
+        std::vector<uint8_t> table(fixtures.size() * kuro::kItemDbRowStride, 0u);
+        for (size_t i = 0u; i < fixtures.size(); ++i) {
+            uint8_t* row = table.data() + i * kuro::kItemDbRowStride;
+            std::memcpy(row + kuro::kItemDbRowOffItemHash,  &fixtures[i].storageItem, 4u);
+            std::memcpy(row + kuro::kItemDbRowOffClassHash, &fixtures[i].classHash,   4u);
+            std::memcpy(row + kuro::kItemDbRowOffLiveKey,   &fixtures[i].liveKey,     4u);
+        }
+        CHECK(kuro::resolveVehicleStorageItemFromRows(nullptr, 8u, 0xD558906Au) == 0u);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), 0u, 0xD558906Au) == 0u);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), 70000u, 0xD558906Au) == 0u);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0u) == 0u);
+        // Must skip decoy row 0 and return true storage item 0xCAC34113
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0xD558906Au) == 0xCAC34113u);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0x31064503u) == 0x3262A68Du);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0xAB64413Bu) == 0x0D9C71B0u);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0xAFA90497u) == 0x34F0C579u);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0x55A7A961u) == 0x2D22FA8Du);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0xFC517ACCu) == 0x92ED7092u);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0xE9AC8678u) == 0x207709B7u);
+        CHECK(kuro::resolveVehicleStorageItemFromRows(table.data(), static_cast<uint32_t>(fixtures.size()), 0xDEADBEEFu) == 0u);
+    }
+
+    // 3c. Personal vehicle slot protection & non-destructive v4 slot selection (NEVER evicts, NEVER touches Lucia/garage/exclusive)
+    {
+        CHECK(kuro::isModifiablePersonalVehicleSlot(kuro::kSlotIdVehicle0));
+        CHECK(!kuro::isModifiablePersonalVehicleSlot(kuro::kSlotIdVehicle1));
+        CHECK(kuro::isModifiablePersonalVehicleSlot(kuro::kSlotIdVehicle2));
+        CHECK(kuro::isModifiablePersonalVehicleSlot(kuro::kSlotIdVehicle3));
+        CHECK(kuro::isModifiablePersonalVehicleSlot(kuro::kSlotIdVehicle4));
+        CHECK(kuro::isModifiablePersonalVehicleSlot(kuro::kSlotIdVehicle13));
+        CHECK(!kuro::isModifiablePersonalVehicleSlot(kuro::kSlotVehicleStorageGarage));
+        CHECK(!kuro::isModifiablePersonalVehicleSlot(kuro::kSlotVehicleStorageExclusive));
+        CHECK(!kuro::isModifiablePersonalVehicleSlot(0u));
+
+        auto makeEntry = [](uint32_t slot, uint32_t item, uint32_t instId, uint32_t stateId, uint8_t b38) {
+            kuro::PersonalVehicleSlotEntry e{};
+            e.slotHash         = slot;
+            e.found            = true;
+            e.itemHash         = item;
+            e.guidLo           = 0x1000ull + slot;
+            e.guidHi           = 0x2000ull;
+            e.hasVehMeta       = true;
+            e.vehMetaWords[3u] = instId;
+            e.vehMetaWords[6u] = stateId;
+            e.vehMetaWords[12u] = b38;
+            return e;
+        };
+
+        kuro::PersonalVehicleSlotState tree{};
+        tree.inventoryLoaded = true;
+        tree.personalFound   = true;
+        tree.personalGuidLo  = 0x1111ull;
+        tree.personalGuidHi  = 0x2222ull;
+        tree.slots.push_back(makeEntry(kuro::kSlotIdVehicle1, 0x92ED7092u, 0xFDADCF0Eu, 0xF851126Bu, 1u));
+        tree.slots.push_back(makeEntry(kuro::kSlotIdVehicle3, 0x3262A68Du, 0xD7D1FB9Eu, 0x4444BB6Bu, 1u));
+        tree.otherContainerInstIds = {0xFDADCF0Eu, 0x437C95CCu};  // Lucia + garage car
+
+        const std::vector<uint32_t> declared5 = {
+            kuro::kSlotIdVehicle0, kuro::kSlotIdVehicle1, kuro::kSlotIdVehicle2,
+            kuro::kSlotIdVehicle3, kuro::kSlotIdVehicle4
+        };
+
+        // Empty or protected-only declared-slot list MUST fail closed (no hardcoded fallback!)
+        kuro::SlotSelectionResult sel{};
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, {}, 0x55456CD8u, sel) == 0u && sel.noDeclaredSlots);
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, {kuro::kSlotIdVehicle1}, 0x55456CD8u, sel) == 0u && sel.noDeclaredSlots);
+
+        // Exclusive story instId -> blocked fail-closed
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, declared5, 0xFBC312FDu, sel) == 0u && sel.blockedExclusive);
+        // Car already stored in garage/Lucia -> blocked fail-closed
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, declared5, 0x437C95CCu, sel) == 0u && sel.blockedOtherContainer);
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, declared5, 0xFDADCF0Eu, sel) == 0u && sel.blockedOtherContainer);
+
+        // Fresh car -> picks free slot 0
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, declared5, 0x55456CD8u, sel) == kuro::kSlotIdVehicle0 && !sel.reusedExisting);
+        // Exact instId match -> reuses slot 3 idempotently
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, declared5, 0xD7D1FB9Eu, sel) == kuro::kSlotIdVehicle3 && sel.reusedExisting);
+
+        // Occupy slots 0 (dead v3 leftover), 2 (dead v3 leftover), 4 (real car) -> ALL 4 modifiable slots full!
+        tree.slots.push_back(makeEntry(kuro::kSlotIdVehicle0, 0x55CA9055u, 0u, 0u, 0u));
+        tree.slots.push_back(makeEntry(kuro::kSlotIdVehicle2, 0x5D8D764Du, 0u, 0u, 0u));
+        tree.slots.push_back(makeEntry(kuro::kSlotIdVehicle4, 0x6F433A91u, 0x55456CD8u, 0x59567482u, 1u));
+        // MUST FAIL CLOSED (returns 0, allSlotsFull=true, reports 2 dead zero-meta leftovers, NEVER evicts slot 0!)
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, declared5, 0x99887766u, sel) == 0u &&
+              sel.allSlotsFull && sel.occupiedSlotCount == 4u && sel.deadZeroMetaCount == 2u);
+
+        // If container dynamically declares extra slot (e.g. slotid_vehicle_5) -> selects it without hardcoding 4 slots!
+        std::vector<uint32_t> declared6 = declared5;
+        declared6.push_back(kuro::kSlotIdVehicle5);
+        CHECK(kuro::choosePersonalVehicleTargetSlotV4(tree, declared6, 0x99887766u, sel) == kuro::kSlotIdVehicle5 && !sel.allSlotsFull);
+    }
 
     // 4. pickVehicleCatalogItem: prefers verified currentVehItem, falls back to verified ItemDB candidate
     auto fakeModelLookup = [](uint32_t itemKey, uint64_t& modelOut) -> bool {
@@ -2472,9 +2705,12 @@ void testExperimentalVehicleRegistration() {
     CHECK(kuro::pickVehicleCatalogItem(0u, {0xDEADBEEFu, 0x1C50690Bu}, 0xAABBCCDDEEFF0011ull, fakeModelLookup) == 0x1C50690Bu);
     CHECK(kuro::pickVehicleCatalogItem(0x1C50690Bu, {0xDEADBEEFu}, 0x1122334455667788ull, fakeModelLookup) == 0u);
 
-    // 5. planVehicleRegStep multi-phase state machine
+    // 5. planVehicleRegStep v4 non-destructive + inline vehMeta state machine
     kuro::VehicleRegSession sess{};
-    sess.targetItemHash = 0x207709B7u;
+    sess.targetItemHash = 0xCAC34113u;
+    sess.targetSlotHash = kuro::kSlotIdVehicle0;
+    sess.vehInstanceId  = 0x55456CD8u;
+    sess.storedStateId  = 0x59567482u;
     sess.mods.push_back({0xAAA10001u, 0x11110001u, false, 0xFFFFFFFFu});
     sess.mods.push_back({0xAAA20002u, 0x22220002u, false, 0xFFFFFFFFu});
 
@@ -2485,28 +2721,55 @@ void testExperimentalVehicleRegistration() {
         CHECK(p.failed && !p.finished);
     }
 
-    // 5b. Occupied slot 0 with old car -> submit remove once, then wait
+    // 5a2. Protected slotid_vehicle_1 or zero instId/stateId -> strictly fails closed!
     {
         kuro::PersonalVehicleSlotState tree{};
         tree.inventoryLoaded = true;
         tree.personalFound   = true;
         tree.personalGuidLo  = 0x1111ull;
         tree.personalGuidHi  = 0x2222ull;
-        tree.slot0Found      = true;
-        tree.slot0ItemHash   = 0xD5F56270u; // old starter car
-        tree.slot0GuidLo     = 0x3333ull;
-        tree.slot0GuidHi     = 0x4444ull;
+        kuro::VehicleRegSession badSlotSess = sess;
+        badSlotSess.targetSlotHash = kuro::kSlotIdVehicle1;
+        CHECK(kuro::planVehicleRegStep(tree, badSlotSess).failed);
 
-        const auto p1 = kuro::planVehicleRegStep(tree, sess);
-        CHECK(!p1.failed && !p1.finished && p1.submitRemoveOldSlot0 && p1.oldSlot0ItemHash == 0xD5F56270u);
+        kuro::VehicleRegSession zeroInstSess = sess;
+        zeroInstSess.vehInstanceId = 0u;
+        CHECK(kuro::planVehicleRegStep(tree, zeroInstSess).failed);
 
-        sess.removeSubmitted = true;
-        const auto p2 = kuro::planVehicleRegStep(tree, sess);
-        CHECK(!p2.failed && !p2.finished && !p2.submitRemoveOldSlot0 && !p2.submitAddVehicle);
+        kuro::VehicleRegSession zeroStateSess = sess;
+        zeroStateSess.storedStateId = 0u;
+        CHECK(kuro::planVehicleRegStep(tree, zeroStateSess).failed);
     }
 
-    // 5c. Empty slot 0 -> submit add vehicle once, then wait
+    // 5b. Occupied slot 0 with different car OR different instId -> STRICTLY FAILS CLOSED (never removes!)
     {
+        kuro::PersonalVehicleSlotState tree{};
+        tree.inventoryLoaded = true;
+        tree.personalFound   = true;
+        tree.personalGuidLo  = 0x1111ull;
+        tree.personalGuidHi  = 0x2222ull;
+        kuro::PersonalVehicleSlotEntry s0{};
+        s0.slotHash = kuro::kSlotIdVehicle0;
+        s0.found    = true;
+        s0.itemHash = 0xD5F56270u; // different car
+        s0.guidLo   = 0x3333ull;
+        s0.guidHi   = 0x4444ull;
+        tree.slots.push_back(s0);
+
+        const auto p1 = kuro::planVehicleRegStep(tree, sess);
+        CHECK(p1.failed && !p1.finished && !p1.submitAddVehicle && !p1.writeVehMeta);
+
+        // Same model itemHash but DIFFERENT non-zero instId -> also fails closed!
+        tree.slots[0].itemHash         = 0xCAC34113u;
+        tree.slots[0].hasVehMeta       = true;
+        tree.slots[0].vehMetaWords[3u] = 0xDEADBEEFu;
+        const auto p2 = kuro::planVehicleRegStep(tree, sess);
+        CHECK(p2.failed && !p2.finished && !p2.writeVehMeta);
+    }
+
+    // 5c. Empty slot 2 -> submit add vehicle once, then wait
+    {
+        sess.targetSlotHash  = kuro::kSlotIdVehicle2;
         kuro::PersonalVehicleSlotState tree{};
         tree.inventoryLoaded = true;
         tree.personalFound   = true;
@@ -2514,30 +2777,37 @@ void testExperimentalVehicleRegistration() {
         tree.personalGuidHi  = 0x2222ull;
 
         const auto p1 = kuro::planVehicleRegStep(tree, sess);
-        CHECK(!p1.failed && !p1.finished && p1.submitAddVehicle);
+        CHECK(!p1.failed && !p1.finished && p1.submitAddVehicle && p1.targetSlotHash == kuro::kSlotIdVehicle2);
 
         sess.addVehSubmitted = true;
         const auto p2 = kuro::planVehicleRegStep(tree, sess);
         CHECK(!p2.failed && !p2.finished && !p2.submitAddVehicle);
     }
 
-    // 5d. Materialized target vehicle -> submit trunk + both mods; once present -> finished
+    // 5d. Materialized target vehicle in slot 2 -> MUST write inline vehMeta BEFORE adding children!
     {
         kuro::PersonalVehicleSlotState tree{};
         tree.inventoryLoaded = true;
         tree.personalFound   = true;
         tree.personalGuidLo  = 0x1111ull;
         tree.personalGuidHi  = 0x2222ull;
-        tree.slot0Found      = true;
-        tree.slot0ItemHash   = 0x207709B7u;
-        tree.slot0GuidLo     = 0x5555ull;
-        tree.slot0GuidHi     = 0x6666ull;
+        kuro::PersonalVehicleSlotEntry s2{};
+        s2.slotHash = kuro::kSlotIdVehicle2;
+        s2.found    = true;
+        s2.itemHash = 0xCAC34113u;
+        s2.guidLo   = 0x5555ull;
+        s2.guidHi   = 0x6666ull;
+        tree.slots.push_back(s2);
 
+        const auto pMeta = kuro::planVehicleRegStep(tree, sess);
+        CHECK(!pMeta.failed && !pMeta.finished && pMeta.writeVehMeta && !pMeta.submitAddTrunk && pMeta.submitModIndices.empty());
+
+        sess.vehMetaWritten = true;
         const auto p1 = kuro::planVehicleRegStep(tree, sess);
-        CHECK(!p1.failed && !p1.finished && p1.submitAddTrunk && p1.submitModIndices.size() == 2u);
+        CHECK(!p1.failed && !p1.finished && !p1.writeVehMeta && p1.submitAddTrunk && p1.submitModIndices.size() == 2u);
 
         // Idempotent partial state: trunk + mod 0 present, mod 1 still missing
-        tree.slot0ChildSlots = {kuro::kSlotIdTrunk, 0x11110001u};
+        tree.slots[0].childSlots = {kuro::kSlotIdTrunk, 0x11110001u};
         sess.trunkSubmitted = true;
         sess.mods[0].submitted = true;
         sess.modsSubmittedCount = 1u;
@@ -2546,17 +2816,16 @@ void testExperimentalVehicleRegistration() {
               p2.submitModIndices.size() == 1u && p2.submitModIndices[0] == 1u);
 
         // All children present -> finished
-        tree.slot0ChildSlots.push_back(0x22220002u);
+        tree.slots[0].childSlots.push_back(0x22220002u);
         const auto p3 = kuro::planVehicleRegStep(tree, sess);
         CHECK(!p3.failed && p3.finished);
     }
 
-    // 6. Fake-host native ABI cell-layout test for all 7 new VehicleReg natives
+    // 6. Fake-host native ABI cell-layout test for VehicleReg natives
     struct RegMockState {
         kuro::EntityHandle16 veh{0x5005ull, 0x6006ull};
         bool stolenOk     = false;
         bool ownedOk      = false;
-        bool missionOk    = false;
         bool storedOk     = false;
         bool modelFromOk  = false;
         bool modSlotOk    = false;
@@ -2589,15 +2858,6 @@ void testExperimentalVehicleRegistration() {
                                  ctx->args[0] == g_regMock.veh.lo &&
                                  ctx->args[1] == g_regMock.veh.hi &&
                                  ctx->args[2] == 1ull);
-            ctx->return_count = 0u;
-            return VISE_OK;
-        }
-        if (hash == kuro::kNatEntSetAsMissionEntity) {
-            g_regMock.missionOk = (ctx->arg_count == 4u &&
-                                   ctx->args[0] == g_regMock.veh.lo &&
-                                   ctx->args[1] == g_regMock.veh.hi &&
-                                   ctx->args[2] == 1ull &&
-                                   ctx->args[3] == 1ull);
             ctx->return_count = 0u;
             return VISE_OK;
         }
@@ -2646,7 +2906,6 @@ void testExperimentalVehicleRegistration() {
     CHECK(ctrl.isProbed());
     CHECK(ctrl.callSetVehicleIsStolen(g_regMock.veh, false) && g_regMock.stolenOk);
     CHECK(ctrl.callSetVehicleHasBeenOwned(g_regMock.veh, true) && g_regMock.ownedOk);
-    CHECK(ctrl.callSetEntityAsMissionEntity(g_regMock.veh, true, true) && g_regMock.missionOk);
     uint32_t stateId = 0u;
     CHECK(ctrl.callAddVehicleToStoredStates(g_regMock.veh, true, stateId) && g_regMock.storedOk && stateId == 0x91FBB2B0u);
     uint64_t modelOut = 0u;
@@ -2657,15 +2916,25 @@ void testExperimentalVehicleRegistration() {
     CHECK(ctrl.callGetCurrentVehicleItem(g_regMock.veh, curItemOut) && g_regMock.curVehItemOk && curItemOut == 0x207709B7u);
 
     // 7. Report formatter smoke test
-    sess.phase         = kuro::VehicleRegPhase::Completed;
-    sess.storedStateId = 0x91FBB2B0u;
-    sess.setStolenOk   = true;
-    sess.setOwnedOk    = true;
-    sess.setMissionOk  = true;
-    sess.summary       = "Car registered (Exp): item=0x207709B7";
+    sess.phase               = kuro::VehicleRegPhase::Completed;
+    sess.entityId            = 0x00001234u;
+    sess.activeCharHash      = kuro::kCharHashJason;
+    sess.liveVehicleKey      = 0xD558906Au;
+    sess.itemDbRowCount      = 27112u;
+    sess.storedStateId       = 0x91FBB2B0u;
+    sess.setStolenOk         = true;
+    sess.setOwnedOk          = true;
+    sess.keysEntitledApplied = true;
+    sess.keysFlagsBefore     = 0x00000001u;
+    sess.keysFlagsAfter      = 0x00400001u;
+    sess.summary             = "Car registered (Exp v4): slotid_vehicle_2 item=0xCAC34113";
     const std::string regRep = kuro::formatVehicleRegReport(sess);
     CHECK(regRep.find("phase=Completed") != std::string::npos);
-    CHECK(regRep.find("targetCatalogItem=0x207709B7") != std::string::npos);
+    CHECK(regRep.find("liveVehicleKey=0xD558906A") != std::string::npos);
+    CHECK(regRep.find("resolvedStorageItem=0xCAC34113") != std::string::npos);
+    CHECK(regRep.find("activeChar=0x072B3FF4(player_jason)") != std::string::npos);
+    CHECK(regRep.find("targetSlot=0xA772847C(slotid_vehicle_2,reused=0)") != std::string::npos);
+    CHECK(regRep.find("keysEntitled=1 keysFlags=0x00000001->0x00400001") != std::string::npos);
     CHECK(regRep.find("storedStateId=0x91FBB2B0") != std::string::npos);
     CHECK(regRep.find("item=0xAAA10001 slot=0x11110001") != std::string::npos);
 }
@@ -2691,7 +2960,8 @@ void testWin98UiOverhaulHelpers() {
     CHECK(kuro::formatHitCounterDigits(480u) == "000480");
     CHECK(kuro::formatHitCounterDigits(1000480u) == "000480");
     CHECK(kuro::lookupKuroRowBlurb(kuro::Page::Home, "No Forced Cam", "fallback") == "the camera is drunk. i fix it.");
-    CHECK(kuro::lookupKuroRowBlurb(kuro::Page::ToolsUnlocks, "Register Current Car (Exp)", "fallback").find("slot 0") != std::string::npos);
+    CHECK(kuro::lookupKuroRowBlurb(kuro::Page::ToolsUnlocks, "Register Current Car", "fallback").find("personal") != std::string::npos);
+    CHECK(kuro::lookupKuroRowBlurb(kuro::Page::ToolsUnlocks, "Register Car - Forced (Exp)", "fallback").find("C++") != std::string::npos);
     CHECK(kuro::lookupKuroRowBlurb(kuro::Page::Home, "Unknown Row", "my fallback") == "my fallback");
 
     // 3. 4x4 ordered Bayer 256/16-bit dithered gradient produces valid 6-level quantized RGB colors
@@ -2802,6 +3072,2775 @@ void testCriminalProfileSyncAndClarity() {
     CHECK(model.rows[4].value == "-26 (Hardened) | live -25");
 }
 
+void testVise05VehicleDiagAndPaynSprayObserver() {
+    // 1. 7th split anchor tier (Pay 'n' Spray Observer: 4/4 surgical anchors) fails closed independently of other tiers
+    mm::PeIdentity goodPe{};
+    goodPe.valid       = true;
+    goodPe.machine     = 0x8664u;
+    goodPe.coffStamp   = mm::kExpectedCoffStamp;
+    goodPe.sizeOfImage = mm::kExpectedPeImageSize;
+
+    const auto missPns = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 8u, 3u);
+    CHECK(missPns.coreMatched && missPns.unlockMatched && missPns.vehicleRegMatched);
+    CHECK(!missPns.paynSprayObsMatched);
+    CHECK(missPns.paynSprayObsVa(mm::kRvaInvRemoveWorker) == 0u);
+    CHECK(missPns.paynSprayObsVa(mm::kRvaTreeAddEntry) == 0u);
+    CHECK(missPns.paynSprayObsVa(mm::kRvaTreeAddRecurse) == 0u);
+    CHECK(missPns.paynSprayObsVa(mm::kRvaTreeAddValidate) == 0u);
+
+    const auto fullPns = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 8u, 4u);
+    CHECK(fullPns.paynSprayObsMatched);
+    CHECK(fullPns.paynSprayObsVa(mm::kRvaInvRemoveWorker) == 0x141794D60ull);
+    CHECK(fullPns.paynSprayObsVa(mm::kRvaTreeAddEntry) == 0x141113190ull);
+    CHECK(fullPns.paynSprayObsVa(mm::kRvaTreeAddRecurse) == 0x142EB6790ull);
+    CHECK(fullPns.paynSprayObsVa(mm::kRvaTreeAddValidate) == 0x142EB65C0ull);
+
+    // 1b. Verify all 3 surgical tree-add prologues relocate cleanly AND live-installed sub-8B atomic patches preserve suffix bytes!
+    {
+        uint8_t relocOut[64]{};
+        const auto rEntry = cf::relocateX64Prologue(
+            mm::kBytesTreeAddEntry.data(), 7u,
+            mm::kPreferredImageBase + mm::kRvaTreeAddEntry, relocOut, sizeof(relocOut));
+        CHECK(rEntry.ok && rEntry.outBytes == 7u && rEntry.relocCount == 0u);
+
+        const auto rRecurse = cf::relocateX64Prologue(
+            mm::kBytesTreeAddRecurse.data(), 8u,
+            mm::kPreferredImageBase + mm::kRvaTreeAddRecurse, relocOut, sizeof(relocOut));
+        CHECK(rRecurse.ok && rRecurse.outBytes == 8u && rRecurse.relocCount == 0u);
+
+        const auto rVal = cf::relocateX64Prologue(
+            mm::kBytesTreeAddValidate.data(), 6u,
+            mm::kPreferredImageBase + mm::kRvaTreeAddValidate, relocOut, sizeof(relocOut));
+        CHECK(rVal.ok && rVal.outBytes == 6u && rVal.relocCount == 0u);
+
+        // Regression test for sub-8B atomic near-relay install: verify patched target bytes at [nearPatchLen..7]
+        // and the full instruction at target + nearPatchLen remain byte-for-byte intact, and trampoline jumps back
+        // to target + nearPatchLen cleanly (TreeAddEntry 7B -> `48 83 EC 40`, TreeAddValidate 6B -> `48 83 EC 20`).
+        void* synthPage = VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        CHECK(synthPage != nullptr);
+        if (synthPage) {
+            auto* entrySlot = static_cast<uint8_t*>(synthPage);
+            auto* valSlot   = entrySlot + 128u;
+            std::memcpy(entrySlot, mm::kBytesTreeAddEntry.data(), mm::kBytesTreeAddEntry.size());
+            std::memcpy(valSlot, mm::kBytesTreeAddValidate.data(), mm::kBytesTreeAddValidate.size());
+
+            // 7-byte atomic patch on TreeAddEntry: [0..4]=E9 rel32, [5..6]=90 90, [7..10]=48 83 EC 40 (sub rsp, 0x40)
+            cf::X64Detour dEntry;
+            std::atomic<void*> origEntry{nullptr};
+            std::string err;
+            CHECK(dEntry.install(entrySlot, reinterpret_cast<void*>(&testVise05VehicleDiagAndPaynSprayObserver),
+                                 mm::kBytesTreeAddEntry, mm::kTreeAddEntryNearPatchLen, mm::kTreeAddEntryNearPatchLen,
+                                 &origEntry, &err, false, true));
+            CHECK(dEntry.mode() == cf::DetourMode::NearRelayAtomic);
+            CHECK(entrySlot[0] == 0xE9u);
+            CHECK(entrySlot[5] == 0x90u && entrySlot[6] == 0x90u);
+            CHECK(entrySlot[7] == 0x48u && entrySlot[8] == 0x83u && entrySlot[9] == 0xECu && entrySlot[10] == 0x40u);
+            const auto* trampEntry = static_cast<const uint8_t*>(origEntry.load(std::memory_order_acquire));
+            CHECK(trampEntry != nullptr);
+            if (trampEntry) {
+                CHECK(std::memcmp(trampEntry, mm::kBytesTreeAddEntry.data(), 7u) == 0);
+                CHECK(trampEntry[7] == 0xFFu && trampEntry[8] == 0x25u);
+                uint64_t retTarget = 0u;
+                std::memcpy(&retTarget, trampEntry + 13u, sizeof(retTarget));
+                CHECK(retTarget == reinterpret_cast<uint64_t>(entrySlot + 7u));
+            }
+            CHECK(dEntry.restoreTargetBytes());
+            CHECK(std::memcmp(entrySlot, mm::kBytesTreeAddEntry.data(), mm::kBytesTreeAddEntry.size()) == 0);
+            CHECK(dEntry.releaseTrampoline(&origEntry, nullptr));
+
+            // 6-byte atomic patch on TreeAddValidate: [0..4]=E9 rel32, [5]=90, [6..9]=48 83 EC 20 (sub rsp, 0x20)
+            cf::X64Detour dVal;
+            std::atomic<void*> origVal{nullptr};
+            CHECK(dVal.install(valSlot, reinterpret_cast<void*>(&testVise05VehicleDiagAndPaynSprayObserver),
+                               mm::kBytesTreeAddValidate, mm::kTreeAddValNearPatchLen, mm::kTreeAddValNearPatchLen,
+                               &origVal, &err, false, true));
+            CHECK(dVal.mode() == cf::DetourMode::NearRelayAtomic);
+            CHECK(valSlot[0] == 0xE9u);
+            CHECK(valSlot[5] == 0x90u);
+            CHECK(valSlot[6] == 0x48u && valSlot[7] == 0x83u && valSlot[8] == 0xECu && valSlot[9] == 0x20u);
+            const auto* trampVal = static_cast<const uint8_t*>(origVal.load(std::memory_order_acquire));
+            CHECK(trampVal != nullptr);
+            if (trampVal) {
+                CHECK(std::memcmp(trampVal, mm::kBytesTreeAddValidate.data(), 6u) == 0);
+                CHECK(trampVal[6] == 0xFFu && trampVal[7] == 0x25u);
+                uint64_t retTarget = 0u;
+                std::memcpy(&retTarget, trampVal + 12u, sizeof(retTarget));
+                CHECK(retTarget == reinterpret_cast<uint64_t>(valSlot + 6u));
+            }
+            CHECK(dVal.restoreTargetBytes());
+            CHECK(std::memcmp(valSlot, mm::kBytesTreeAddValidate.data(), mm::kBytesTreeAddValidate.size()) == 0);
+            CHECK(dVal.releaseTrampoline(&origVal, nullptr));
+
+            (void)VirtualFree(synthPage, 0u, MEM_RELEASE);
+        }
+    }
+
+    // 1c. paynSprayObsKey INI default (F8 = 0x77), parsing, NONE disable, strict failure, and reload propagation
+    {
+        kuro::KuroConfig defCfg{};
+        CHECK(defCfg.paynSprayObsKey == VK_F8);
+
+        std::string err;
+        kuro::KuroConfig cfg{};
+        CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = true\npaynSprayObsKey = F9\n", cfg, &err));
+        CHECK(cfg.paynSprayObsKey == VK_F9);
+
+        const auto merged = kuro::mergeUnifiedConfigReload(defCfg, cfg, defCfg);
+        CHECK(merged.paynSprayObsKey == VK_F9);
+
+        CHECK(kuro::parseUnifiedConfigText("[General]\npaynSprayObsKey = NONE\n", cfg, &err));
+        CHECK(cfg.paynSprayObsKey == 0);
+
+        cfg.paynSprayObsKey = VK_F8;
+        CHECK(!kuro::parseUnifiedConfigText("[General]\npaynSprayObsKey = BADKEY\n", cfg, &err));
+        CHECK(cfg.paynSprayObsKey == VK_F8);
+    }
+
+    // 2. Known vehicle storage hash labels, 64-bit model labels, and vehicle-slot filter
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x2255FA35u)) == "slotid_vehicle_0");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x3262A68Du)) == "suv_storage_item");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xCAC34113u)) == "small_red_storage_item");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x0D9C71B0u)) == "small_black_storage_item");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x05A6C39Du)) == "reason_mirrored_add");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x82F1E033u)) == "reason_veh_store_add");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xECEB95A9u)) == "reason_veh_store_sub");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xCBE84D67u)) == "slotid_vehicle_4");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xB687229Du)) == "slotid_vehicle_5");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x7A5E4819u)) == "class_vehicle_mod");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x8C570222u)) == "slot_tracker");
+    CHECK(kuro::isVehicleStorageSlotHash(0xCBE84D67u));
+    CHECK(kuro::isVehicleStorageSlotHash(0xB687229Du));
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x1142580Eu)) == "slotid_vehicle_1");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xA772847Cu)) == "slotid_vehicle_2");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xD6AA62EBu)) == "slotid_vehicle_3");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x23C538BEu)) == "slotid_trunk");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x9D966C16u)) == "vehicle_storage_personal");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x34F0C579u)) == "bogan_storage_item");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xAFA90497u)) == "bogan_live_key");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x2D22FA8Du)) == "truck_storage_item");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0x55A7A961u)) == "truck_live_key");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xD9F82267u)) == "truck_trunk_item");
+    CHECK(std::string(kuro::labelKnownVehicleHash(0xDD245B9Cu)) == "class_vehicle_item");
+    CHECK(kuro::labelKnownVehicleHash(0x12345678u) == nullptr);
+    CHECK(std::string(kuro::labelKnownVehicleModel64(0xF2AE22B4FF884488ull)) == "bogan");
+    CHECK(std::string(kuro::labelKnownVehicleModel64(0xD955DFF62D34D472ull)) == "meritlx");
+    CHECK(kuro::labelKnownVehicleModel64(0x0123456789ABCDEFull) == nullptr);
+    CHECK(kuro::isVehicleStorageSlotHash(0x2255FA35u));
+    CHECK(kuro::isVehicleStorageSlotHash(0xA772847Cu));
+    CHECK(kuro::isVehicleStorageSlotHash(0x54952067u));
+    CHECK(kuro::isVehicleStorageSlotHash(0x23C538BEu));
+    CHECK(!kuro::isVehicleStorageSlotHash(0xA1212100u));
+    CHECK(!kuro::isVehicleStorageSlotHash(0xC4DE1C03u));
+
+    // 3. Upgraded VISE 0.5.0 VehicleInfoSnapshot formatting
+    kuro::VehicleInfoSnapshot vs{};
+    vs.timestampMs         = 12345u;
+    vs.hostAbiMajor        = 1u;
+    vs.hostAbiMinor        = 5u;
+    vs.hasHostTargetInfo   = true;
+    vs.hostTargetBuild     = "1.0.2.1";
+    vs.hostTargetBase      = 0x140000000ull;
+    vs.hostTargetSize      = 184995840ull;
+    vs.hostTargetStamp     = 0x6AF783D4u;
+    vs.hasStoredCurrentVeh = true;
+    vs.storedCurrentVeh    = true;
+    vs.targetSource        = "current";
+    vs.targetVeh           = {0x1111ull, 0x2222ull};
+    vs.hasModelHash        = true;
+    vs.modelHash           = 0xF2AE22B4FF884488ull;
+    vs.hasParkedUnclaimed  = true;
+    vs.parkedUnclaimed     = false;
+    vs.hasCurrentVehItem   = true;
+    vs.currentVehItem      = 0xAFA90497u;
+    vs.hasScriptModItems   = true;
+    vs.scriptModItemCount  = 2u;
+    vs.scriptModItems      = {0x7C3AA78Fu, 0x1CEE5A42u};
+    vs.structs.hasKeys     = true;
+    vs.structs.keysPtr     = 0x26CED47B0ull;
+    vs.structs.keysFlags10 = 0x00404024u;
+    vs.structs.hasInvComp  = true;
+    vs.structs.invCompPtr  = 0x269000100ull;
+    vs.structs.invCompBoundKey = 0xAFA90497u;
+    vs.structs.invCompModCount = 1u;
+    vs.structs.invCompModItems = {0x7C3AA78Fu};
+    CHECK(vs.structs.entitledBit22());
+    CHECK(!vs.structs.bit23());
+
+    kuro::InventorySnapshotNode node{};
+    node.depth = 3u;
+    node.slotHash = 0xA772847Cu;
+    node.itemHash = 0x34F0C579u;
+    node.quantity = 1;
+    vs.inventoryLoaded = true;
+    vs.vehicleStorageNodes.push_back(node);
+
+    const std::string vehTxt = kuro::formatVehicleInfoReport(vs);
+    CHECK(vehTxt.find("hostAbi=1.5") != std::string::npos);
+    CHECK(vehTxt.find("viseTarget=1.0.2.1") != std::string::npos);
+    CHECK(vehTxt.find("hasPlayerStoredCurrentVeh=1") != std::string::npos);
+    CHECK(vehTxt.find("parkedUnclaimed=0") != std::string::npos);
+    CHECK(vehTxt.find("currentVehItem=0xAFA90497") != std::string::npos);
+    CHECK(vehTxt.find("scriptModItems(GET_MOD_ITEMS_ON_VEHICLE total=2, dumped=2)") != std::string::npos);
+    CHECK(vehTxt.find("entitledBit22(b22)=1 bit23(b23)=0") != std::string::npos);
+    CHECK(vehTxt.find("CVehicleInvComp=0x269000100 boundKey(+0x2E0)=0xAFA90497") != std::string::npos);
+    CHECK(vehTxt.find("[slotid_vehicle_2 / bogan_storage_item]") != std::string::npos);
+
+    // 4. Lock-free PaynSprayEventRing + full 5-event report formatting
+    kuro::PaynSprayEventRing<8u> ring{};
+    for (uint32_t i = 0u; i < 10u; ++i) {
+        kuro::PaynSprayEvent e{};
+        e.timestampMs = 1000u + i;
+        e.kind        = kuro::PaynSprayEventKind::InvTxSubmit;
+        e.txIdOrFilter = i;
+        ring.push(e);
+    }
+    uint64_t dropped = 0u;
+    const auto snapEvs = ring.snapshot(dropped);
+    CHECK(snapEvs.size() == 8u);
+    CHECK(dropped == 2u);
+    ring.clear();
+    CHECK(ring.totalCount() == 0u);
+
+    kuro::PaynSprayCaptureReport rep{};
+    rep.startedAtMs         = 10000u;
+    rep.stoppedAtMs         = 22500u;
+    rep.hostAbiMajor        = 1u;
+    rep.hostAbiMinor        = 5u;
+    rep.hooksInstalled      = 5u;
+    rep.hooksTotal          = 5u;
+    rep.viseTracerAvailable = false;
+    rep.viseTracerGameHook  = false;
+    rep.viseTracerHits      = 0u;
+    rep.viseTracerUnique    = 0u;
+
+    kuro::PaynSprayEvent eAdd{};
+    eAdd.timestampMs = 11000u;
+    eAdd.kind        = kuro::PaynSprayEventKind::InvAddOpInit;
+    eAdd.callerRva   = 0x01234567u;
+    eAdd.itemHash    = 0x34F0C579u;
+    eAdd.slotHash    = 0xA772847Cu;
+    eAdd.reason      = 0x2B95CC1Du;
+    eAdd.quantity    = 1u;
+    rep.events.push_back(eAdd);
+
+    kuro::PaynSprayEvent eRem{};
+    eRem.timestampMs = 11500u;
+    eRem.kind        = kuro::PaynSprayEventKind::InvRemoveWorker;
+    eRem.itemHash    = 0x207709B7u;
+    eRem.slotHash    = 0x2255FA35u;
+    eRem.reason      = 0x1FD3F26Bu;
+    eRem.txIdOrFilter = 0x00010002u;
+    rep.events.push_back(eRem);
+
+    kuro::PaynSprayEvent eTreeEntry{};
+    eTreeEntry.timestampMs = 12000u;
+    eTreeEntry.kind        = kuro::PaynSprayEventKind::TreeAddEntry;
+    eTreeEntry.callerRva   = 0x01112E10u;
+    eTreeEntry.itemHash    = 0x2D22FA8Du;
+    eTreeEntry.slotHash    = 0x2255FA35u;
+    eTreeEntry.reason      = 0x2B95CC1Du;
+    eTreeEntry.quantity    = 1u;
+    eTreeEntry.guidLo      = 0x1111222233334444ull;
+    eTreeEntry.guidHi      = 0x5555666677778888ull;
+    eTreeEntry.objPtr      = 0x269010000ull;
+    eTreeEntry.flagsBefore = 0u;
+    eTreeEntry.flagsAfter  = 0u;
+    rep.events.push_back(eTreeEntry);
+
+    kuro::PaynSprayEvent eTreeRec{};
+    eTreeRec.timestampMs  = 12010u;
+    eTreeRec.kind         = kuro::PaynSprayEventKind::TreeAddRecurse;
+    eTreeRec.callerRva    = 0x0111329Au;
+    eTreeRec.itemHash     = 0x2D22FA8Du;
+    eTreeRec.slotHash     = 0x2255FA35u;
+    eTreeRec.reason       = 0x2B95CC1Du;
+    eTreeRec.quantity     = 1u;
+    eTreeRec.entityId     = 19u;
+    eTreeRec.txIdOrFilter = 1u;
+    eTreeRec.guidLo       = 0x1111222233334444ull;
+    eTreeRec.guidHi       = 0x5555666677778888ull;
+    eTreeRec.objPtr       = 0x269020000ull;
+    eTreeRec.flagsBefore  = 0u;
+    eTreeRec.flagsAfter   = 0u;
+    rep.events.push_back(eTreeRec);
+
+    kuro::PaynSprayEvent eTreeVal{};
+    eTreeVal.timestampMs  = 12020u;
+    eTreeVal.kind         = kuro::PaynSprayEventKind::TreeAddValidate;
+    eTreeVal.callerRva    = 0x02EB6A04u;
+    eTreeVal.itemHash     = 0x2D22FA8Du;
+    eTreeVal.slotHash     = 0x2255FA35u;
+    eTreeVal.txIdOrFilter = 1u;
+    eTreeVal.objPtr       = 0x269020000ull;
+    eTreeVal.guidLo       = 0x1111222233334444ull;
+    eTreeVal.guidHi       = 0x5555666677778888ull;
+    eTreeVal.flagsBefore  = 0u;
+    rep.events.push_back(eTreeVal);
+
+    rep.defSample.valid    = true;
+    rep.defSample.itemKey  = 0x2D22FA8Du;
+    rep.defSample.slotHash = 0x2255FA35u;
+    rep.defSample.defPtr   = 0x269020000ull;
+    rep.defSample.bodyPtr  = 0x269030000ull;
+    rep.defSample.defBytes[0]  = 0x00u;
+    rep.defSample.defBytes[1]  = 0x00u;
+    rep.defSample.defBytes[2]  = 0x03u;
+    rep.defSample.defBytes[3]  = 0x69u;
+    rep.defSample.bodyValid = true;
+    // Plant truck live key 0x55A7A961 at body +0x50 to verify little-endian dword formatting
+    rep.defSample.bodyBytes[0x50] = 0x61u;
+    rep.defSample.bodyBytes[0x51] = 0xA9u;
+    rep.defSample.bodyBytes[0x52] = 0xA7u;
+    rep.defSample.bodyBytes[0x53] = 0x55u;
+
+    const std::string pnsTxt = kuro::formatPaynSprayReport(rep);
+    CHECK(pnsTxt.find("hostAbi=1.5") != std::string::npos);
+    CHECK(pnsTxt.find("engineHooks=5/5") != std::string::npos);
+    CHECK(pnsTxt.find("drainIncomplete=0") != std::string::npos);
+    CHECK(pnsTxt.find("viseNativeTracer=OFF (disabled; zero-lag surgical mode)") != std::string::npos);
+
+    // Explicitly verify incomplete-drain warning surfaces in formatted report (never silently complete)
+    {
+        kuro::PaynSprayCaptureReport incRep = rep;
+        incRep.drainIncomplete = true;
+        const std::string incTxt = kuro::formatPaynSprayReport(incRep);
+        CHECK(incTxt.find("drainIncomplete=1 (WARNING:") != std::string::npos);
+    }
+    CHECK(pnsTxt.find("item=0x34F0C579(bogan_storage_item)") != std::string::npos);
+    CHECK(pnsTxt.find("slot=0xA772847C(slotid_vehicle_2)") != std::string::npos);
+    CHECK(pnsTxt.find("reason=0x1FD3F26B(reason_remove_items_plural)") != std::string::npos);
+    CHECK(pnsTxt.find("TREE_ADD_ENTRY  (0x01113190)") != std::string::npos);
+    CHECK(pnsTxt.find("item=0x2D22FA8D(truck_storage_item)") != std::string::npos);
+    CHECK(pnsTxt.find("TREE_ADD_RECUR  (0x02EB6790)") != std::string::npos);
+    CHECK(pnsTxt.find("children=19 arg3=0x00000001") != std::string::npos);
+    CHECK(pnsTxt.find("TREE_ADD_VALID  (0x02EB65C0)") != std::string::npos);
+    CHECK(pnsTxt.find("ok=1 optDef=0x269020000") != std::string::npos);
+    CHECK(pnsTxt.find("[Resolved Vehicle Def Sample (Read-Only SEH, 96B)]") != std::string::npos);
+    CHECK(pnsTxt.find("optDef[+0x00..+0x5F]:") != std::string::npos);
+    CHECK(pnsTxt.find("body(*optDef)[+0x00..+0x5F]:") != std::string::npos);
+    CHECK(pnsTxt.find("0x55A7A961") != std::string::npos);
+
+    // 4b. Atomic tuple coalescer: initial (0,0,0), complete 128-bit guidHi sensitivity, reset, and multi-thread concurrency
+    {
+        kuro::PaynSprayCaptureReport defRep{};
+        CHECK(defRep.hooksTotal == 5u);
+
+        kuro::ConsecutiveTupleCoalescer coal{};
+        // Initial zero tuple must be recorded, then consecutive duplicate suppressed
+        CHECK(coal.shouldRecord(0u, 0u, 0u));
+        CHECK(!coal.shouldRecord(0u, 0u, 0u));
+        // Distinct guidHi with identical guidLo and key MUST NOT be collapsed
+        CHECK(coal.shouldRecord(0x1111ull, 0xAAAAull, 0xAFA90497u));
+        CHECK(!coal.shouldRecord(0x1111ull, 0xAAAAull, 0xAFA90497u));
+        CHECK(coal.shouldRecord(0x1111ull, 0xBBBBull, 0xAFA90497u));
+        CHECK(!coal.shouldRecord(0x1111ull, 0xBBBBull, 0xAFA90497u));
+        // Distinct key with same 128-bit handle must be recorded
+        CHECK(coal.shouldRecord(0x1111ull, 0xBBBBull, 0xE9AC8678u));
+        // Reset allows the same tuple to be recorded again
+        coal.reset();
+        CHECK(coal.shouldRecord(0x1111ull, 0xBBBBull, 0xE9AC8678u));
+
+        // Multi-threaded concurrency regression: 4 threads hammering 16 unique tuples across 400 rounds.
+        // Every unique tuple emitted in every round MUST be recorded at least once (zero lost distinct events).
+        kuro::ConsecutiveTupleCoalescer mtCoal{};
+        constexpr uint32_t kThreads = 4u;
+        constexpr uint32_t kRounds  = 400u;
+        std::atomic<uint32_t> ready{0u};
+        std::atomic<bool> go{false};
+        std::array<std::atomic<uint32_t>, kThreads * kRounds> recordedCounts{};
+        for (auto& c : recordedCounts) c.store(0u, std::memory_order_relaxed);
+
+        std::vector<std::thread> workers;
+        workers.reserve(kThreads);
+        for (uint32_t t = 0u; t < kThreads; ++t) {
+            workers.emplace_back([&, t]() {
+                ready.fetch_add(1u, std::memory_order_acq_rel);
+                while (!go.load(std::memory_order_acquire)) {}
+                for (uint32_t r = 0u; r < kRounds; ++r) {
+                    const uint32_t id = r * kThreads + t;
+                    // Share guidLo across threads in the same round to stress guidHi + key discrimination
+                    const uint64_t a = 0xCAFE0000ull | static_cast<uint64_t>(r);
+                    const uint64_t b = 0xBEEF0000ull | static_cast<uint64_t>(t);
+                    const uint64_t c = static_cast<uint64_t>(0x34F00000u + (id & 0xFFu));
+                    if (mtCoal.shouldRecord(a, b, c)) {
+                        recordedCounts[id].fetch_add(1u, std::memory_order_relaxed);
+                    }
+                }
+            });
+        }
+        while (ready.load(std::memory_order_acquire) < kThreads) {}
+        go.store(true, std::memory_order_release);
+        for (auto& w : workers) w.join();
+
+        uint32_t missedDistinct = 0u;
+        for (uint32_t i = 0u; i < kThreads * kRounds; ++i) {
+            if (recordedCounts[i].load(std::memory_order_relaxed) == 0u) {
+                ++missedDistinct;
+            }
+        }
+        CHECK(missedDistinct == 0u);
+
+        // Also stress colliding-field interleaving: 2 keys x 2 results across 4 threads
+        kuro::ConsecutiveTupleCoalescer collideCoal{};
+        std::array<std::atomic<uint32_t>, 4u> pairHits{};
+        for (auto& h : pairHits) h.store(0u, std::memory_order_relaxed);
+        constexpr std::array<std::pair<uint64_t, uint64_t>, 4u> kPairs = {{
+            {0x34F0C579ull, 0xF2AE22B4FF884488ull},
+            {0x34F0C579ull, 0xD955DFF62D34D472ull},
+            {0x207709B7ull, 0xF2AE22B4FF884488ull},
+            {0x207709B7ull, 0xD955DFF62D34D472ull},
+        }};
+        std::atomic<uint32_t> ready2{0u};
+        std::atomic<bool> go2{false};
+        std::vector<std::thread> workers2;
+        workers2.reserve(4u);
+        for (uint32_t t = 0u; t < 4u; ++t) {
+            workers2.emplace_back([&, t]() {
+                ready2.fetch_add(1u, std::memory_order_acq_rel);
+                while (!go2.load(std::memory_order_acquire)) {}
+                for (uint32_t r = 0u; r < 500u; ++r) {
+                    const uint32_t idx = (r + t) & 3u;
+                    if (collideCoal.shouldRecord(kPairs[idx].first, kPairs[idx].second, 0u)) {
+                        pairHits[idx].fetch_add(1u, std::memory_order_relaxed);
+                    }
+                }
+            });
+        }
+        while (ready2.load(std::memory_order_acquire) < 4u) {}
+        go2.store(true, std::memory_order_release);
+        for (auto& w : workers2) w.join();
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            CHECK(pairHits[i].load(std::memory_order_relaxed) > 0u);
+        }
+    }
+
+    // 5. DevMode menu row + Story Lock independence (read-only observer must still run during Story Lock!)
+    FakeBridge bridge;
+    FakeSubmodules subs;
+    kuro::FeatureService service(bridge, &subs);
+    kuro::MenuModel model;
+    model.open = true;
+    model.page = kuro::Page::ToolsUnlocks;
+
+    // DevMode OFF: hidden & refused
+    subs.devMode = false;
+    service.apply({kuro::ActionType::TogglePaynSprayObserver, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.pnsToggleCalls == 0);
+    CHECK(model.feedback.find("DevMode") != std::string::npos);
+
+    // DevMode ON + Story Lock active (mission): read-only observer stays enabled & toggles cleanly
+    subs.devMode = true;
+    bridge.story = {true, true, false};
+    model.rebuild(service.snapshot());
+    const std::size_t pnsIdx = kuro::kEnableLegacyDevDumps ? 8u : 6u;
+    CHECK(model.rows[pnsIdx].label == "Pay 'n' Spray Observer");
+    CHECK(model.rows[pnsIdx].value == "Start [F8]");
+    CHECK(model.rows[pnsIdx].enabled);
+    service.apply({kuro::ActionType::TogglePaynSprayObserver, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.pnsToggleCalls == 1 && subs.paynSprayObsActive);
+    model.rebuild(service.snapshot());
+    CHECK(model.rows[pnsIdx].value == "Stop [F8] (14s / 7 ev)");
+    service.apply({kuro::ActionType::TogglePaynSprayObserver, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.pnsToggleCalls == 2 && !subs.paynSprayObsActive);
+}
+
+void testVise052Abi16HooksGating() {
+    CHECK(VISE_ABI_MAJOR == 1);
+    CHECK(VISE_ABI_MINOR == 7);
+
+    // 1. ABI 1.5 host table (truncated before register_hook) must safely report unsupported without out-of-bounds read
+    {
+        vise_host_api_v1 host15{};
+        host15.abi_major = 1u;
+        host15.abi_minor = 5u;
+        host15.size      = static_cast<uint32_t>(offsetof(vise_host_api_v1, register_hook));
+        vise::Host api(&host15);
+        CHECK(!api.has_hooks());
+        vise_hook_desc_v1 desc{};
+        desc.size = sizeof(desc);
+        vise_handle_t h{};
+        CHECK(api.register_hook(&desc, &h) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(api.unregister_hook(h) == VISE_ERR_NOT_SUPPORTED);
+        uint64_t lastSeq = 0u;
+        CHECK(api.read_log(0u, nullptr, nullptr, &lastSeq) == VISE_ERR_NOT_SUPPORTED);
+    }
+
+    // 1b. ABI 1.6 host table (truncated before read_log) must safely reject ABI 1.7 read_log without OOB read
+    {
+        vise_host_api_v1 host16Trunc{};
+        host16Trunc.abi_major = 1u;
+        host16Trunc.abi_minor = 6u;
+        host16Trunc.size      = static_cast<uint32_t>(offsetof(vise_host_api_v1, read_log));
+        vise::Host api(&host16Trunc);
+        uint64_t lastSeq = 0u;
+        CHECK(api.read_log(0u, nullptr, nullptr, &lastSeq) == VISE_ERR_NOT_SUPPORTED);
+    }
+
+    // 2. ABI 1.7 host with "hooks" + "log_read" forwards register_hook / unregister_hook and read_log cleanly
+    struct HookMockState {
+        bool     registered   = false;
+        bool     unregistered = false;
+        uint64_t targetRva    = 0u;
+        uint32_t expectedLen  = 0u;
+        uint32_t lastHandleId = 0u;
+        int      readLogCalls = 0;
+    };
+    static HookMockState g_hookMock;
+    g_hookMock = {};
+
+    auto dummyDetour = +[](int x) -> int { return x + 1; };
+    using DummyFn = int(int);
+
+    vise_host_api_v1 host17{};
+    host17.abi_major = VISE_ABI_MAJOR;
+    host17.abi_minor = VISE_ABI_MINOR;
+    host17.size      = static_cast<uint32_t>(sizeof(host17));
+    host17.ctx       = &g_hookMock;
+    host17.query_capability = +[](void*, vise_str_view_t cap, int32_t* outPresent) -> vise_status_t {
+        if (!outPresent) return VISE_ERR_INVALID_ARG;
+        const std::string_view sv(cap.data ? cap.data : "", cap.len);
+        *outPresent = (sv == "hooks" || sv == "log_read") ? 1 : 0;
+        return VISE_OK;
+    };
+    host17.register_hook = +[](void* ctx, const vise_hook_desc_v1* desc, vise_handle_t* outHandle) -> vise_status_t {
+        auto* st = static_cast<HookMockState*>(ctx);
+        if (!st || !desc || desc->size != sizeof(vise_hook_desc_v1) || !desc->detour || !outHandle) {
+            return VISE_ERR_INVALID_ARG;
+        }
+        st->registered  = true;
+        st->targetRva   = desc->target_rva;
+        st->expectedLen = desc->expected_len;
+        if (desc->original) *desc->original = desc->detour;
+        outHandle->id = 42u;
+        return VISE_OK;
+    };
+    host17.unregister_hook = +[](void* ctx, vise_handle_t handle) -> vise_status_t {
+        auto* st = static_cast<HookMockState*>(ctx);
+        if (!st) return VISE_ERR_INVALID_ARG;
+        st->unregistered = true;
+        st->lastHandleId = static_cast<uint32_t>(handle.id);
+        return VISE_OK;
+    };
+    host17.read_log = +[](void* ctx, uint64_t afterSeq, vise_log_line_fn fn, void* user, uint64_t* outLast) -> vise_status_t {
+        auto* st = static_cast<HookMockState*>(ctx);
+        if (!st || !fn) return VISE_ERR_INVALID_ARG;
+        ++st->readLogCalls;
+        const char msg[] = "vise 0.6.0 abi 1.7";
+        fn(user, afterSeq + 1u, VISE_LOG_INFO, {msg, sizeof(msg) - 1u});
+        if (outLast) *outLast = afterSeq + 1u;
+        return VISE_OK;
+    };
+
+    vise::Host api17(&host17);
+    CHECK(api17.has_hooks());
+    DummyFn* orig = nullptr;
+    vise_handle_t hookHandle{};
+    static constexpr std::array<uint8_t, 6> kSampleBytes = {0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x28u};
+    CHECK(api17.register_hook<DummyFn>(0x00B1ED80ull, dummyDetour, &orig, &hookHandle, kSampleBytes) == VISE_OK);
+    CHECK(g_hookMock.registered && g_hookMock.targetRva == 0x00B1ED80ull && g_hookMock.expectedLen == 6u);
+    CHECK(orig != nullptr && hookHandle.id == 42u);
+    CHECK(api17.unregister_hook(hookHandle) == VISE_OK);
+    CHECK(g_hookMock.unregistered && g_hookMock.lastHandleId == 42u);
+
+    std::string capturedLog;
+    uint64_t lastSeq = 0u;
+    auto onLogLine = +[](void* u, uint64_t seq, vise_log_level_t lvl, vise_str_view_t m) {
+        if (seq == 8u && lvl == VISE_LOG_INFO && u && m.data) {
+            *static_cast<std::string*>(u) = std::string(m.data, m.len);
+        }
+    };
+    CHECK(api17.read_log(7u, onLogLine, &capturedLog, &lastSeq) == VISE_OK);
+    CHECK(g_hookMock.readLogCalls == 1 && lastSeq == 8u && capturedLog == "vise 0.6.0 abi 1.7");
+}
+
+void testVehicleRegV3TrackerModsAndDiagUpgrades() {
+    // 1. buildStorageModSlotPairs follows shared.cs:602889 (skip 0 / slotid_none / trunk / tracker; first child wins)
+    {
+        const std::vector<uint32_t> items = {
+            0x00000000u,  // zero item -> skipped
+            0x164C49D1u,  // real mod 1 -> 0x1096182C
+            0x99D6475Au,  // real mod 2 -> 0x30880B5C
+            0xAAAAAAAAu,  // duplicate slot 0x1096182C -> first child wins!
+            0xBBBBBBBBu,  // resolves to slotid_none (0xA1212100) -> skipped
+            0xCCCCCCCCu,  // resolves to slotid_trunk (0x23C538BE) -> skipped
+            0x3A402C7Eu,  // resolves to slot_tracker (0x8C570222) -> skipped
+            0xDDDDDDDDu,  // lookup returns false -> skipped
+        };
+        auto resolver = [](uint32_t item, uint32_t& slotOut) -> bool {
+            switch (item) {
+            case 0x164C49D1u: slotOut = 0x1096182Cu; return true;
+            case 0x99D6475Au: slotOut = 0x30880B5Cu; return true;
+            case 0xAAAAAAAAu: slotOut = 0x1096182Cu; return true;
+            case 0xBBBBBBBBu: slotOut = kuro::kSlotIdNone; return true;
+            case 0xCCCCCCCCu: slotOut = kuro::kSlotIdTrunk; return true;
+            case 0x3A402C7Eu: slotOut = kuro::kVehSlotTracker; return true;
+            default:          return false;
+            }
+        };
+        const auto pairs = kuro::buildStorageModSlotPairs(items, resolver);
+        CHECK(pairs.size() == 2u);
+        CHECK(pairs[0].itemHash == 0x164C49D1u && pairs[0].slotHash == 0x1096182Cu);
+        CHECK(pairs[1].itemHash == 0x99D6475Au && pairs[1].slotHash == 0x30880B5Cu);
+    }
+
+    // 2. Offline fake-host ABI tests for all v3 tracker, mod-slot, tracking, transport-flag & decorator wrappers
+    {
+        struct V3MockState {
+            uint64_t lastHash   = 0u;
+            uint32_t lastArgc   = 0u;
+            uint64_t lastArgs[4]{};
+            bool     decorReg   = true;
+            bool     decorExist = true;
+            bool     decorSetOk = true;
+            int      setCalls   = 0;
+        };
+        static V3MockState g_v3Mock;
+        g_v3Mock = {};
+
+        vise_host_api_v1 host{};
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.size      = static_cast<uint32_t>(sizeof(host));
+        host.ctx       = &g_v3Mock;
+        host.query_capability = +[](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+            if (!out) return VISE_ERR_INTERNAL;
+            const std::string_view sv(cap.data ? cap.data : "", cap.len);
+            *out = (sv == "natives") ? 1 : 0;
+            return VISE_OK;
+        };
+        host.resolve_native_name = +[](void*, vise_str_view_t, uint64_t*) -> vise_status_t {
+            return VISE_ERR_NOT_FOUND;  // triggers fallback exact-hash verification
+        };
+        host.invoke_native = +[](void* ctx, uint64_t hash, vise_native_ctx_v1* nctx) -> vise_status_t {
+            auto* st = static_cast<V3MockState*>(ctx);
+            if (!st || !nctx) return VISE_ERR_INTERNAL;
+            st->lastHash = hash;
+            st->lastArgc = nctx->arg_count;
+            for (uint32_t i = 0u; i < 4u; ++i) st->lastArgs[i] = (i < nctx->arg_count) ? nctx->args[i] : 0u;
+            nctx->returns[0]   = 0u;
+            nctx->return_count = 1u;
+
+            if (hash == kuro::kNatVehGetItemVariant) {
+                nctx->returns[0] = (nctx->args[0] == 0xF5CC1166u) ? 0xA2B0B1D7ull : 0xFFFFFFFFull;
+            } else if (hash == kuro::kNatVehGetCurrentModInSlot) {
+                nctx->returns[0] = (nctx->args[2] == kuro::kVehSlotTracker) ? 0x3A402C7Eull : 0ull;
+            } else if (hash == kuro::kNatItemDbGetDefaultItemSlot) {
+                nctx->returns[0] = (nctx->args[0] == 0x164C49D1u && nctx->args[1] == 0xA2B0B1D7u && nctx->args[2] == 0u) ? 0x1096182Cull : 0ull;
+            } else if (hash == kuro::kNatDecorIsRegisteredAsType) {
+                nctx->returns[0] = st->decorReg ? 1ull : 0ull;
+            } else if (hash == kuro::kNatDecorExistOn) {
+                nctx->returns[0] = st->decorExist ? 1ull : 0ull;
+            } else if (hash == kuro::kNatDecorSetBool) {
+                ++st->setCalls;
+                nctx->returns[0] = st->decorSetOk ? 1ull : 0ull;
+            }
+            return VISE_OK;
+        };
+
+        kuro::VehicleRegController ctrl(&host);
+        ctrl.ensureProbed();
+        const kuro::EntityHandle16 veh{0x1122334455667788ull, 0x99AABBCCDDEEFF00ull};
+
+        uint32_t variant = 0u;
+        CHECK(ctrl.callGetItemVariant(0xF5CC1166u, variant) && variant == 0xA2B0B1D7u);
+        CHECK(!ctrl.callGetItemVariant(0xDEADBEEFu, variant));
+
+        uint32_t trk = 0u;
+        CHECK(ctrl.callGetCurrentModItemInSlot(veh, kuro::kVehSlotTracker, trk) && trk == 0x3A402C7Eu);
+        CHECK(g_v3Mock.lastArgc == 3u && g_v3Mock.lastArgs[2] == kuro::kVehSlotTracker);
+
+        CHECK(ctrl.callRemoveModItemFromVehicle(veh, 0x3A402C7Eu));
+        CHECK(g_v3Mock.lastHash == kuro::kNatVehRemoveModItem && g_v3Mock.lastArgc == 3u && g_v3Mock.lastArgs[2] == 0x3A402C7Eu);
+
+        CHECK(ctrl.callSetVehicleNeedsToBeHotwired(veh, false));
+        CHECK(g_v3Mock.lastHash == kuro::kNatVehSetNeedsHotwired && g_v3Mock.lastArgc == 3u && g_v3Mock.lastArgs[2] == 0u);
+
+        uint32_t defSlot = 0u;
+        CHECK(ctrl.callItemDbGetDefaultItemSlot(0x164C49D1u, 0xA2B0B1D7u, defSlot) && defSlot == 0x1096182Cu);
+        CHECK(g_v3Mock.lastArgc == 3u && g_v3Mock.lastArgs[0] == 0x164C49D1u &&
+              g_v3Mock.lastArgs[1] == 0xA2B0B1D7u && g_v3Mock.lastArgs[2] == 0u);
+
+        CHECK(ctrl.callTrackVehiclePosition(veh, true));
+        CHECK(g_v3Mock.lastHash == kuro::kNatVehTrackPosition && g_v3Mock.lastArgc == 3u && g_v3Mock.lastArgs[2] == 1u);
+
+        CHECK(ctrl.callSetTransportConfigFlag(veh, 60, true));
+        CHECK(g_v3Mock.lastHash == kuro::kNatAiTransportSetConfigFlag && g_v3Mock.lastArgc == 4u &&
+              g_v3Mock.lastArgs[2] == 60u && g_v3Mock.lastArgs[3] == 1u);
+
+        // Decor bool guard: fails closed when unregistered or when requireExisting=true and absent
+        g_v3Mock.decorReg = false;
+        CHECK(!ctrl.callSetDecorBoolIfRegistered(veh, kuro::kDecorVehForceTracker, false, true));
+        CHECK(g_v3Mock.setCalls == 0);
+        g_v3Mock.decorReg   = true;
+        g_v3Mock.decorExist = false;
+        CHECK(!ctrl.callSetDecorBoolIfRegistered(veh, kuro::kDecorVehForceTracker, false, true));
+        CHECK(g_v3Mock.setCalls == 0);
+        CHECK(ctrl.callSetDecorBoolIfRegistered(veh, kuro::kDecorVehRegistered, true, false));
+        CHECK(g_v3Mock.setCalls == 1 && g_v3Mock.lastArgs[2] == kuro::kDecorVehRegistered && g_v3Mock.lastArgs[3] == 1u);
+        // Must honor DECOR_SET_BOOL false return even when invoke_native returns VISE_OK
+        g_v3Mock.decorSetOk = false;
+        CHECK(!ctrl.callSetDecorBoolIfRegistered(veh, kuro::kDecorVehRegistered, true, false));
+        CHECK(g_v3Mock.setCalls == 2);
+        g_v3Mock.decorSetOk = true;
+
+        // Fail-closed storage-item selector: ItemDB miss NEVER falls back to unverified _GET_ITEM_VARIANT
+        const char* src = nullptr;
+        CHECK(kuro::selectVerifiedVehicleStorageItem(0u, 0xA2B0B1D7u, src) == 0u);
+        CHECK(src != nullptr && std::string(src) == "none_failed_closed");
+        CHECK(kuro::selectVerifiedVehicleStorageItem(0xA2B0B1D7u, 0xDEADBEEFu, src) == 0xA2B0B1D7u);
+        CHECK(src != nullptr && std::string(src) == "itemdb_0x0ABB75A0");
+    }
+
+    // 3. VehicleInfoSnapshot formatting covers all new diagnostic fields + vehMeta <-> storedState cross-ref
+    {
+        kuro::VehicleInfoSnapshot snap{};
+        snap.targetSource        = "current";
+        snap.targetVeh           = {0x1111ull, 0x2222ull};
+        snap.ownedVeh            = {0x1111ull, 0x2222ull};
+        snap.ownedVehMatch       = true;
+        snap.hasCurrentVehItem   = true;
+        snap.currentVehItem      = 0xF5CC1166u;
+        snap.hasItemVariant      = true;
+        snap.itemVariant         = 0xA2B0B1D7u;
+        snap.hasTrackerModItem   = true;
+        snap.trackerModItem      = 0x3A402C7Eu;
+        snap.hasTransportFlag40  = true; snap.transportFlag40 = true;
+        snap.hasTransportFlag48  = true; snap.transportFlag48 = false;
+        snap.hasTransportFlag60  = true; snap.transportFlag60 = true;
+        snap.decorForceTracker   = {true, true, true, true, true};
+        snap.decorRegistered     = {true, true, true, false, false};  // probed && exists && !readOk -> ERR!
+        snap.decorUnregistered   = {true, true, false, false, false};
+        snap.decorInstanceId     = {true, true, true, true, static_cast<int32_t>(0x12345678u)};
+        snap.decorVariant        = {true, true, true, false, 0};      // probed && exists && !readOk -> ERR!
+        snap.structs.hasInvComp  = true;
+        snap.structs.invCompBoundKey = 0xF5CC1166u;
+        snap.structs.invCompModCount = 1u;
+        snap.structs.invCompModItems.push_back(0x41D84C72u);
+        snap.structs.invCompStorageItems.push_back(0x164C49D1u);
+
+        kuro::StoredVehicleEntryDiag se{};
+        se.index   = 0u;
+        se.stateId = 0x1582DC8Bu;
+        snap.hasStoredRegistry   = true;
+        snap.storedRegistryCount = 1u;
+        snap.storedEntries.push_back(se);
+
+        kuro::InventorySnapshotNode vn{};
+        vn.depth       = 2u;
+        vn.slotHash    = kuro::kSlotIdVehicle4;
+        vn.itemHash    = 0xA2B0B1D7u;
+        vn.quantity    = 1;
+        vn.hasVehMeta  = true;
+        vn.vehMetaWords[1u]  = kuro::kSlotIdVehicle0;
+        vn.vehMetaWords[2u]  = kuro::kCharHashJason;
+        vn.vehMetaWords[3u]  = 0x12345678u;
+        vn.vehMetaWords[6u]  = 0x1582DC8Bu;
+        vn.vehMetaWords[7u]  = 0x00000830u;
+        vn.vehMetaWords[10u] = 7u;
+        vn.vehMetaWords[11u] = 0x5869FB39u;
+        vn.vehMetaWords[12u] = 0x00000001u;
+        snap.inventoryLoaded = true;
+        snap.vehicleStorageNodes.push_back(vn);
+
+        snap.hasPlayerIndex    = true;
+        snap.playerIndex       = 0;
+        snap.hasActiveCharHash = true;
+        snap.activeCharHash    = kuro::kCharHashJason;
+        snap.hasIsBigVehicle   = true;
+        snap.isBigVehicle      = false;
+        snap.hasRadioIsOn      = true;
+        snap.radioIsOn         = true;
+        snap.hasRadioStation   = true;
+        snap.radioStation      = 0x5869FB39u;
+        snap.decorPersonalFlag = {true, true, true, true, true};
+        snap.decorIneligible   = {true, true, false, false, false};
+        snap.pedOwnedComp      = {true, 0x7FF00010ull, 0x00010002u, true, 0x7FF00090ull, 0x00000005u, 0x1122334455667788ull};
+        snap.containerSlots.push_back({kuro::kItemVehicleStoragePersonal, true, 0xABCDEF01u, 5u,
+                                       {kuro::kSlotIdVehicle0, kuro::kSlotIdVehicle1, kuro::kSlotIdVehicle2,
+                                        kuro::kSlotIdVehicle3, kuro::kSlotIdVehicle4}});
+
+        const std::string rep = kuro::formatVehicleInfoReport(snap);
+        CHECK(rep.find("activeChar=0x072B3FF4(player_jason)") != std::string::npos);
+        CHECK(rep.find("ownedVehMatch=1") != std::string::npos);
+        CHECK(rep.find("ownedVeh(GET_OWNED_ENTITY)=0x0000000000001111:0000000000002222") != std::string::npos);
+        CHECK(rep.find("itemVariant=0xA2B0B1D7") != std::string::npos);
+        CHECK(rep.find("trackerMod=0x3A402C7E") != std::string::npos);
+        CHECK(rep.find("transportFlags: f40=1 f48=0 f60=1 isBigVeh=0 radioOn=1 radioStation=0x5869FB39") != std::string::npos);
+        CHECK(rep.find("forceTracker(0x4B4CB035)=1") != std::string::npos);
+        CHECK(rep.find("registered(0x2819DF1C)=ERR") != std::string::npos);
+        CHECK(rep.find("unregistered(0xEFBEAB71)=ABSENT") != std::string::npos);
+        CHECK(rep.find("personalFlag(0x05C88851)=1") != std::string::npos);
+        CHECK(rep.find("ineligible(0x34482059)=ABSENT") != std::string::npos);
+        CHECK(rep.find("instId(0x45EEBD7D)=0x12345678") != std::string::npos);
+        CHECK(rep.find("variant(0x8966D371)=ERR") != std::string::npos);
+        CHECK(rep.find("PlayerPedComp511: ped=0x7FF00010 entId=0x00010002 comp=0x7FF00090 owned24=0x00000005 owned28=0x1122334455667788") != std::string::npos);
+        CHECK(rep.find("invCompStorageItems([[+0x10]+0x10] CInventory):") != std::string::npos);
+        CHECK(rep.find("0x164C49D1") != std::string::npos);
+        CHECK(rep.find("<- invSlot=0xCBE84D67(slotid_vehicle_4) item=0xA2B0B1D7") != std::string::npos);
+        CHECK(rep.find("vehMeta(+0x48): f8=0x00000000 slot_fC=0x2255FA35 owner_f10=0x072B3FF4(player_jason) instId_f14=0x12345678 "
+                       "f18=0x00000000 f1C=0x00000000 stateId_f20=0x1582DC8B flags_f24=0x00000830 f28=0x00000000 dmg_f2C=0x00000000 "
+                       "variant_f30=0x00000007 radio_f34=0x5869FB39 b38=0x01") != std::string::npos);
+        CHECK(rep.find("[ItemDB Declared Vehicle Container Slots]") != std::string::npos);
+        CHECK(rep.find("item=0x9D966C16(vehicle_storage_personal) filloutOk=1 defGroup=0xABCDEF01 declaredCount=5 dumped=5") != std::string::npos);
+    }
+
+    // 4. VehicleRegSession report covers v4 tracker/transport/personalFlag/vehMeta fields
+    {
+        kuro::VehicleRegSession s{};
+        s.phase               = kuro::VehicleRegPhase::Completed;
+        s.activeCharHash      = kuro::kCharHashJason;
+        s.vehInstanceId       = 0x55456CD8u;
+        s.storedStateId       = 0x59567482u;
+        s.currentVehItem      = 0xF5CC1166u;
+        s.itemVariant         = 0xA2B0B1D7u;
+        s.liveVehicleKey      = 0xF5CC1166u;
+        s.targetItemHash      = 0xA2B0B1D7u;
+        s.storageItemSource   = "itemdb_0x0ABB75A0";
+        s.targetSlotHash      = kuro::kSlotIdVehicle4;
+        s.trackerModBefore    = 0x3A402C7Eu;
+        s.trackerModAfter     = 0u;
+        s.trackerRemoveCalled = true;
+        s.trackerStillPresent = false;
+        s.trackerDecorCleared = true;
+        s.hotwireCleared      = true;
+        s.trackPosOk          = true;
+        s.transportFlag48Ok   = true;
+        s.personalFlagDecorOk = true;
+        s.vehMetaWritten      = true;
+        s.dirtyTxAfterMeta    = true;
+        s.resolvedTrunkItem   = 0x37055C7Cu;
+        s.trunkItemFromVehicle = true;
+        s.plannedVehMeta = kuro::buildPersonalVehicleMetaWords(
+            kuro::kCharHashJason, 0x55456CD8u, 0x59567482u, 0u, 0x5869FB39u, true, true, false, {});
+        s.writtenVehMeta = s.plannedVehMeta;
+        const std::string rep = kuro::formatVehicleRegReport(s);
+        CHECK(rep.find("itemVariant=0xA2B0B1D7") != std::string::npos);
+        CHECK(rep.find("resolvedStorageItem=0xA2B0B1D7(itemdb_0x0ABB75A0)") != std::string::npos);
+        CHECK(rep.find("tracker: before=0x3A402C7E after=0x00000000 removeCalled=1 stillPresent=0 decorCleared=1 hotwireCleared=1") != std::string::npos);
+        CHECK(rep.find("trackPos=1 transport48=1") != std::string::npos);
+        CHECK(rep.find("personalDecor05C88851=1") != std::string::npos);
+        CHECK(rep.find("vehMetaWritten=1 dirtyTxAfterMeta=1 trunkItem=0x37055C7C(fromVeh=1)") != std::string::npos);
+        CHECK(rep.find("readbackVehMeta(+0x48):") != std::string::npos);
+    }
+
+    // 5. v4 helpers: buildPersonalVehicleMetaWords, mintUniqueVehicleInstId, per-model trunk & 256-mod buffer, v4 native ABIs
+    {
+        // Fresh registration writes zeros in f_18/f_1C, clears 0x400/0x4000/0x40, sets 0x800|0x20|0x10, cross-wires f_34/f_38
+        std::array<uint32_t, 13u> zeroPrev{};
+        const auto freshMeta = kuro::buildPersonalVehicleMetaWords(
+            kuro::kCharHashJason, 0x55456CD8u, 0x59567482u, 0x00000003u, 0x5869FB39u, true, true, false, zeroPrev);
+        CHECK(freshMeta[0u] == 0u && freshMeta[1u] == 0u);
+        CHECK(freshMeta[2u] == kuro::kCharHashJason);
+        CHECK(freshMeta[3u] == 0x55456CD8u);
+        CHECK(freshMeta[4u] == 0u && freshMeta[5u] == 0u);
+        CHECK(freshMeta[6u] == 0x59567482u);
+        CHECK(freshMeta[7u] == (kuro::kVehMetaFlagStoredPersonal | kuro::kVehMetaFlagPersonalDecor | kuro::kVehMetaFlagRadioOn));
+        CHECK(freshMeta[10u] == 0x00000003u);
+        CHECK(freshMeta[11u] == 0x5869FB39u);
+        CHECK((freshMeta[12u] & 0xFFu) == 0x01u);
+
+        // Update path preserves existing f_18/f_1C and clears spawned (0x400) & 0x4000 & radio (when off)
+        std::array<uint32_t, 13u> prev{};
+        prev[4u] = 0x11112222u;
+        prev[5u] = 0x33334444u;
+        prev[7u] = kuro::kVehMetaFlagSpawned | kuro::kVehMetaFlagClear16384 | kuro::kVehMetaFlagRadioOn | kuro::kVehMetaFlagTagGate;
+        const auto updMeta = kuro::buildPersonalVehicleMetaWords(
+            kuro::kCharHashLucia, 0x11223344u, 0x55667788u, 0u, 0u, false, true, true, prev);
+        CHECK(updMeta[2u] == kuro::kCharHashLucia);
+        CHECK(updMeta[4u] == 0x11112222u && updMeta[5u] == 0x33334444u);
+        CHECK(updMeta[7u] == (kuro::kVehMetaFlagStoredPersonal | kuro::kVehMetaFlagPersonalDecor));
+
+        // mintUniqueVehicleInstId avoids collisions & exclusive IDs
+        const uint32_t idA = kuro::mintUniqueVehicleInstId(0xD955DFF62D34D472ull, 123456ull, {});
+        CHECK(idA != 0u && !kuro::isExclusiveStoryInstId(idA));
+        const uint32_t idB = kuro::mintUniqueVehicleInstId(0xD955DFF62D34D472ull, 123456ull, {idA});
+        CHECK(idB != 0u && idB != idA && !kuro::isExclusiveStoryInstId(idB));
+
+        // buildStorageModSlotPairs captures per-model trunk & supports >64 mods (cap 256)
+        std::vector<uint32_t> manyMods;
+        manyMods.push_back(0x37055C7Cu);  // per-model trunk item
+        for (uint32_t i = 1u; i <= 150u; ++i) {
+            manyMods.push_back(0x50000000u + i);
+        }
+        uint32_t resolvedTrunk = 0u;
+        const auto pairs = kuro::buildStorageModSlotPairs(
+            manyMods,
+            [](uint32_t item, uint32_t& slotOut) -> bool {
+                if (item == 0x37055C7Cu) { slotOut = kuro::kSlotIdTrunk; return true; }
+                slotOut = item + 0x10000000u;
+                return true;
+            },
+            &resolvedTrunk);
+        CHECK(resolvedTrunk == 0x37055C7Cu);
+        CHECK(pairs.size() == 150u);
+
+        // Fake-host ABI check for all new v4 natives (GET_PLAYER_INDEX, _GET_PLAYER_CHARACTER_HASH, IS_BIG_VEHICLE,
+        // _GET_ENTITY_RADIO_IS_ON, _GET_ENTITY_RADIO_STATION, DECOR_SET_INT, FILLOUT_ITEM_INFO, GET_HAS_SLOT_COUNT/INFO)
+        struct V4MockState {
+            bool filloutOk   = false;
+            bool slotCountOk = false;
+            bool slotInfoOk  = false;
+            bool decorIntOk  = false;
+        };
+        static V4MockState g_v4Mock{};
+        g_v4Mock = {};
+
+        vise_host_api_v1 v4Host{};
+        v4Host.size      = sizeof(vise_host_api_v1);
+        v4Host.abi_major = VISE_ABI_MAJOR;
+        v4Host.abi_minor = VISE_ABI_MINOR;
+        v4Host.query_capability = [](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+            if (!out) return VISE_ERR_INTERNAL;
+            *out = (std::string_view(cap.data ? cap.data : "", cap.len) == "natives") ? 1 : 0;
+            return VISE_OK;
+        };
+        v4Host.resolve_native_name = [](void*, vise_str_view_t, uint64_t*) -> vise_status_t {
+            return VISE_ERR_NOT_FOUND;
+        };
+        v4Host.invoke_native = [](void*, uint64_t hash, vise_native_ctx_v1* ctx) -> vise_status_t {
+            if (!ctx) return VISE_ERR_INTERNAL;
+            ctx->return_count = 1u;
+            ctx->returns[0]   = 0ull;
+            if (hash == kuro::kNatPlayerGetIndex) {
+                ctx->returns[0] = 0ull;
+            } else if (hash == kuro::kNatPlayerGetCharHash) {
+                ctx->returns[0] = (ctx->arg_count == 1u && ctx->args[0] == 0ull) ? kuro::kCharHashJason : 0ull;
+            } else if (hash == kuro::kNatVehIsBigVehicle) {
+                ctx->returns[0] = (ctx->arg_count == 2u) ? 1ull : 0ull;
+            } else if (hash == kuro::kNatAudioGetEntityRadioIsOn) {
+                ctx->returns[0] = (ctx->arg_count == 3u && ctx->args[2] == 1ull) ? 1ull : 0ull;
+            } else if (hash == kuro::kNatAudioGetEntityRadioStat) {
+                ctx->returns[0] = (ctx->arg_count == 2u) ? 0x5869FB39ull : 0ull;
+            } else if (hash == kuro::kNatDecorIsRegisteredAsType) {
+                ctx->returns[0] = 1ull;
+            } else if (hash == kuro::kNatDecorSetInt) {
+                g_v4Mock.decorIntOk = (ctx->arg_count == 4u && ctx->args[2] == kuro::kDecorVehInstanceId &&
+                                       static_cast<uint32_t>(ctx->args[3]) == 0x55456CD8u);
+                ctx->returns[0] = g_v4Mock.decorIntOk ? 1ull : 0ull;
+            } else if (hash == kuro::kNatItemDbFilloutItemInfo) {
+                if (ctx->arg_count == 3u && ctx->args[0] == kuro::kItemVehicleStoragePersonal && ctx->args[2] == 0ull) {
+                    auto* info = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ctx->args[1]));
+                    info[1u] = 0x77778888u;
+                    g_v4Mock.filloutOk = true;
+                    ctx->returns[0] = 1ull;
+                }
+            } else if (hash == kuro::kNatItemDbGetHasSlotCount) {
+                if (ctx->arg_count == 2u && ctx->args[0] == 0x77778888u && ctx->args[1] == 0ull) {
+                    g_v4Mock.slotCountOk = true;
+                    ctx->returns[0] = 2ull;
+                }
+            } else if (hash == kuro::kNatItemDbGetHasSlotInfo) {
+                if (ctx->arg_count == 4u && ctx->args[0] == 0x77778888u && ctx->args[3] == 0ull) {
+                    auto* outInfo = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ctx->args[2]));
+                    outInfo[0u] = (ctx->args[1] == 0ull) ? kuro::kSlotIdVehicle0 : kuro::kSlotIdVehicle5;
+                    g_v4Mock.slotInfoOk = true;
+                    ctx->returns[0] = 1ull;
+                }
+            }
+            return VISE_OK;
+        };
+
+        kuro::VehicleRegController v4Ctrl(&v4Host);
+        v4Ctrl.ensureProbed();
+        const kuro::EntityHandle16 veh{0x1111ull, 0x2222ull};
+        uint32_t ch = 0u;
+        CHECK(v4Ctrl.callGetActiveCharHash(ch) && ch == kuro::kCharHashJason);
+        bool isBig = false;
+        CHECK(v4Ctrl.callIsBigVehicle(veh, isBig) && isBig);
+        bool rOn = false;
+        uint32_t rStat = 0u;
+        CHECK(v4Ctrl.callGetRadioState(veh, rOn, rStat) && rOn && rStat == 0x5869FB39u);
+        CHECK(v4Ctrl.callSetDecorIntIfRegistered(veh, kuro::kDecorVehInstanceId, static_cast<int32_t>(0x55456CD8u)) && g_v4Mock.decorIntOk);
+        const auto declSlots = v4Ctrl.enumerateDeclaredItemSlots(kuro::kItemVehicleStoragePersonal);
+        CHECK(g_v4Mock.filloutOk && g_v4Mock.slotCountOk && g_v4Mock.slotInfoOk);
+        CHECK(declSlots.size() == 2u && declSlots[0] == kuro::kSlotIdVehicle0 && declSlots[1] == kuro::kSlotIdVehicle5);
+
+        // 6. Fake-host fail-closed eligibility regression tests: EVERY missing or failed required probe MUST reject
+        // inside beginRegistration BEFORE any mutation or stored-state native is invoked!
+        struct FailClosedMock {
+            bool failIsBig     = false;
+            bool failTracker   = false;
+            int  mutationCalls = 0;
+        };
+        static FailClosedMock g_fcMock{};
+        g_fcMock = {};
+
+        vise_host_api_v1 fcHost{};
+        fcHost.size      = sizeof(vise_host_api_v1);
+        fcHost.abi_major = VISE_ABI_MAJOR;
+        fcHost.abi_minor = VISE_ABI_MINOR;
+        fcHost.query_capability = [](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+            if (!out) return VISE_ERR_INTERNAL;
+            *out = (std::string_view(cap.data ? cap.data : "", cap.len) == "natives") ? 1 : 0;
+            return VISE_OK;
+        };
+        fcHost.resolve_native_name = [](void*, vise_str_view_t, uint64_t*) -> vise_status_t {
+            return VISE_ERR_NOT_FOUND;
+        };
+        fcHost.invoke_native = [](void*, uint64_t hash, vise_native_ctx_v1* ctx) -> vise_status_t {
+            if (!ctx) return VISE_ERR_INTERNAL;
+            ctx->return_count = 1u;
+            ctx->returns[0]   = 0ull;
+            if (hash == kuro::kNatVehIsBigVehicle) {
+                return g_fcMock.failIsBig ? VISE_ERR_INTERNAL : VISE_OK;
+            }
+            if (hash == kuro::kNatScriptGetIdOfThisThread) {
+                ctx->returns[0] = 0x00001234ull;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatScriptGetHashOfThisScript) {
+                ctx->returns[0] = 0x5B5EEFFEull;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehGetCurrentModInSlot) {
+                return g_fcMock.failTracker ? VISE_ERR_INTERNAL : VISE_OK;
+            }
+            if (hash == kuro::kNatVehSetIsStolen || hash == kuro::kNatVehSetHasBeenOwnedByPlayer ||
+                hash == kuro::kNatVehAddToStoredStates || hash == kuro::kNatVehRemoveModItem ||
+                hash == kuro::kNatVehSetNeedsHotwired || hash == kuro::kNatVehTrackPosition ||
+                hash == kuro::kNatAiTransportSetConfigFlag || hash == kuro::kNatDecorSetBool ||
+                hash == kuro::kNatDecorSetInt) {
+                ++g_fcMock.mutationCalls;
+            }
+            return VISE_OK;
+        };
+
+        mm::TargetImageMatch fakeTarget{};
+        fakeTarget.coreMatched        = true;
+        fakeTarget.matched            = true;
+        fakeTarget.unlockMatched      = true;
+        fakeTarget.vehicleDiagMatched = true;
+        fakeTarget.vehicleRegMatched  = true;
+
+        auto makeBaseSnap = []() {
+            kuro::VehicleInfoSnapshot s{};
+            s.inventoryLoaded         = true;
+            s.inventoryTruncated      = false;
+            s.playerPed               = {0xAAAAull, 0xBBBBull};
+            s.hasPlayerInvId          = true;
+            s.playerInvId             = 0xC0000003u;
+            s.currentVeh              = {0x1111ull, 0x2222ull};
+            s.hasModelHash            = true;
+            s.modelHash               = 0xD955DFF62D34D472ull;
+            s.hasVehClass             = true;
+            s.vehClass                = 6;
+            s.hasDriveable            = true;
+            s.driveable               = true;
+            s.hasIsBigVehicle         = true;
+            s.isBigVehicle            = false;
+            s.decorIneligible         = {true, true, false, false, false};  // probed & absent
+            s.decorForceTracker       = {true, true, false, false, false};
+            s.decorBlocked50B8        = {true, true, false, false, false};
+            s.decorUnregistered       = {true, true, false, false, false};
+            s.decorRegistered         = {true, true, false, false, false};
+            s.hasTransportFlag60      = true;
+            s.transportFlag60         = false;
+            s.entityItemBinding.probed = true;
+            s.structs.hasBindComp     = false;
+            s.structs.bindCompPtr     = 0u;
+            s.decorInstanceId         = {true, true, true, true, 0x55456CD8};
+            s.hasTrackerModItem       = true;
+            s.trackerModItem          = 0u;
+            s.hasActiveCharHash       = true;
+            s.activeCharHash          = kuro::kCharHashJason;
+            return s;
+        };
+
+        kuro::VehicleRegController fcCtrl(&fcHost);
+        std::string fb;
+
+        // 6a. Missing hasDriveable -> fail closed
+        {
+            auto s = makeBaseSnap();
+            s.hasDriveable = false;
+            CHECK(!fcCtrl.beginRegistration(fakeTarget, s, 1000u, fb));
+            CHECK(fb.find("driveable") != std::string::npos);
+        }
+        // 6b. Missing hasIsBigVehicle + IS_BIG_VEHICLE invoke failure -> fail closed
+        {
+            auto s = makeBaseSnap();
+            s.hasIsBigVehicle = false;
+            g_fcMock.failIsBig = true;
+            CHECK(!fcCtrl.beginRegistration(fakeTarget, s, 1000u, fb));
+            CHECK(fb.find("IS_BIG_VEHICLE") != std::string::npos);
+            g_fcMock.failIsBig = false;
+        }
+        // 6c. Unprobed decorIneligible (failed native probe) -> fail closed
+        {
+            auto s = makeBaseSnap();
+            s.decorIneligible = {};  // probed=false
+            CHECK(!fcCtrl.beginRegistration(fakeTarget, s, 1000u, fb));
+            CHECK(fb.find("0x34482059") != std::string::npos);
+        }
+        // 6d. Unprobed decorInstanceId (failed native probe) -> fail closed
+        {
+            auto s = makeBaseSnap();
+            s.decorInstanceId = {};  // probed=false
+            CHECK(!fcCtrl.beginRegistration(fakeTarget, s, 1000u, fb));
+            CHECK(fb.find("0x45EEBD7D") != std::string::npos);
+        }
+        // 6e. Existing decorInstanceId with readOk=false -> fail closed
+        {
+            auto s = makeBaseSnap();
+            s.decorInstanceId = {true, true, true, false, 0};
+            CHECK(!fcCtrl.beginRegistration(fakeTarget, s, 1000u, fb));
+            CHECK(fb.find("0x45EEBD7D") != std::string::npos);
+        }
+        // 6f. Missing hasTrackerModItem + tracker slot native failure -> fail closed
+        {
+            auto s = makeBaseSnap();
+            s.hasTrackerModItem = false;
+            g_fcMock.failTracker = true;
+            CHECK(!fcCtrl.beginRegistration(fakeTarget, s, 1000u, fb));
+            CHECK(fb.find("0x8C570222") != std::string::npos);
+            g_fcMock.failTracker = false;
+        }
+        // 6g. Locked tracker variant -> fail closed
+        {
+            auto s = makeBaseSnap();
+            g_fcMock.failTracker = true;  // fallback to snapshot's trackerModItem
+            s.trackerModItem = kuro::kTrackerModLockedA;
+            CHECK(!fcCtrl.beginRegistration(fakeTarget, s, 1000u, fb));
+            CHECK(fb.find("locked high-end tracker") != std::string::npos);
+            g_fcMock.failTracker = false;
+        }
+        // Zero mutations allowed across every single rejected eligibility check!
+        CHECK(g_fcMock.mutationCalls == 0);
+
+        // 7. VehicleDiagCapture::capture distinguishes decorator probe failure (probed=false -> PROBE_ERR)
+        // from verified unregistered (probed=true, registered=false -> UNREG)
+        {
+            struct DiagDecorMock {
+                bool failDecorReg = false;
+            };
+            static DiagDecorMock g_ddMock{};
+            g_ddMock = {};
+
+            vise_host_api_v1 ddHost{};
+            ddHost.size      = sizeof(vise_host_api_v1);
+            ddHost.abi_major = VISE_ABI_MAJOR;
+            ddHost.abi_minor = VISE_ABI_MINOR;
+            ddHost.query_capability = [](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+                if (!out) return VISE_ERR_INTERNAL;
+                *out = (std::string_view(cap.data ? cap.data : "", cap.len) == "natives") ? 1 : 0;
+                return VISE_OK;
+            };
+            ddHost.resolve_native_name = [](void*, vise_str_view_t, uint64_t*) -> vise_status_t {
+                return VISE_ERR_NOT_FOUND;
+            };
+            ddHost.invoke_native = [](void*, uint64_t hash, vise_native_ctx_v1* ctx) -> vise_status_t {
+                if (!ctx) return VISE_ERR_INTERNAL;
+                ctx->return_count = 1u;
+                ctx->returns[0]   = 0ull;
+                if (hash == kuro::kNatVehPlayerPedId || hash == kuro::kNatVehGetPedVehicleUsing) {
+                    ctx->returns[0]   = 0x1111ull;
+                    ctx->returns[1]   = 0x2222ull;
+                    ctx->return_count = 2u;
+                    return VISE_OK;
+                }
+                if (hash == kuro::kNatVehDoesEntityExist) {
+                    ctx->returns[0] = 1ull;
+                    return VISE_OK;
+                }
+                if (hash == kuro::kNatDecorIsRegisteredAsType) {
+                    if (g_ddMock.failDecorReg) return VISE_ERR_INTERNAL;
+                    ctx->returns[0] = 0ull;  // verified unregistered
+                    return VISE_OK;
+                }
+                return VISE_OK;
+            };
+
+            kuro::VehicleDiagCapture cap(&ddHost);
+            mm::TargetImageMatch emptyTarget{};
+            kuro::StoryState st{};
+
+            g_ddMock.failDecorReg = true;
+            const auto snapFail = cap.capture(emptyTarget, true, st, {}, false);
+            CHECK(!snapFail.decorIneligible.probed && !snapFail.decorInstanceId.probed);
+            CHECK(kuro::formatVehicleInfoReport(snapFail).find("ineligible(0x34482059)=PROBE_ERR") != std::string::npos);
+
+            g_ddMock.failDecorReg = false;
+            const auto snapUnreg = cap.capture(emptyTarget, true, st, {}, false);
+            CHECK(snapUnreg.decorIneligible.probed && !snapUnreg.decorIneligible.registered);
+            CHECK(snapUnreg.decorInstanceId.probed && !snapUnreg.decorInstanceId.registered);
+            CHECK(kuro::formatVehicleInfoReport(snapUnreg).find("ineligible(0x34482059)=UNREG") != std::string::npos);
+        }
+    }
+}
+
+void testVehicleDiagV5AndPaynSprayV3() {
+    // 1. Property-garage subtree extraction: enumerates BOTH Jason (0xBAD2E902) & Lucia (0xF773FC77)
+    //    siblings sharing root slot 0x7802A00F, primary + secondary-only garages, and same-slot stacks.
+    std::vector<kuro::InventorySnapshotNode> fullInv;
+    auto pushNode = [&](uint32_t depth, uint32_t slot, uint32_t item, uint64_t glo, uint64_t ghi,
+                        int32_t parentIdx, uint16_t childIdx, uint8_t b44, bool hasMeta = false,
+                        uint32_t instId = 0u, uint32_t stateId = 0u) -> int32_t {
+        kuro::InventorySnapshotNode n{};
+        n.depth           = depth;
+        n.slotHash        = slot;
+        n.itemHash        = item;
+        n.quantity        = 1;
+        n.guidLo          = glo;
+        n.guidHi          = ghi;
+        n.nodePtr         = 0x7FF00000ull + static_cast<uintptr_t>(fullInv.size()) * 0x80u;
+        n.parentIndex     = parentIdx;
+        n.childIndex      = childIdx;
+        n.committedByte44 = b44;
+        n.hasVehMeta      = hasMeta;
+        if (hasMeta) {
+            n.vehMetaWords[1u]  = slot;
+            n.vehMetaWords[2u]  = kuro::kCharHashJason;
+            n.vehMetaWords[3u]  = instId;
+            n.vehMetaWords[6u]  = stateId;
+            n.vehMetaWords[12u] = 1u;
+        }
+        const int32_t id = static_cast<int32_t>(fullInv.size());
+        fullInv.push_back(n);
+        return id;
+    };
+
+    const int32_t rootId     = pushNode(0u, 0u, 0x00000001u, 1u, 1u, -1, 0u, 1u);
+    const int32_t vehStorId  = pushNode(1u, kuro::kSlotIdVehicleStorage, kuro::kItemVehicleStorageRoot, 2u, 2u, rootId, 7u, 1u);
+    const int32_t persContId = pushNode(2u, kuro::kSlotVehicleStoragePersonal, kuro::kItemVehicleStoragePersonal, 3u, 3u, vehStorId, 0u, 1u);
+    (void)pushNode(3u, kuro::kSlotIdVehicle0, 0x34F0C579u, 0x101u, 0x201u, persContId, 0u, 1u, true, 0x11112222u, 0x55AA0001u);
+
+    // Root slot 8: Jason AND Lucia sibling stores (exact DFS pre-order)
+    const int32_t jasonStore = pushNode(1u, kuro::kSlotPropertyStorageRoot, kuro::kItemPropertyStorageJason, 0x800u, 0x801u, rootId, 8u, 1u);
+    const int32_t prop1      = pushNode(2u, kuro::kSlotPropertyEntry, 0x40D8AFD4u, 0x810u, 0x811u, jasonStore, 0u, 1u);
+    const int32_t primGar    = pushNode(3u, kuro::kSlotGaragePrimary, kuro::kItemPropertyGarageContainer, 0x830u, 0x831u, prop1, 0u, 1u);
+    const int32_t garList1   = pushNode(4u, kuro::kSlotGarageVehicleList, 0x94EEF809u, 0x840u, 0x841u, primGar, 0u, 1u);
+    // 2 vehicles stacked on the SAME slotid_vehicle_0 under garList1 (anomaly!)
+    (void)pushNode(5u, kuro::kSlotIdVehicle0, 0x3262A68Du, 0x901u, 0x902u, garList1, 0u, 1u, true, 0x33334444u, 0x55AA0001u);
+    (void)pushNode(5u, kuro::kSlotIdVehicle0, 0xCAC34113u, 0x903u, 0x904u, garList1, 1u, 0u, true, 0x33335555u, 0x55AA0002u);
+
+    // Secondary-only garage on prop2 (no primary garage!)
+    const int32_t prop2      = pushNode(2u, kuro::kSlotPropertyEntry, 0x87D55CDEu, 0x820u, 0x821u, jasonStore, 1u, 1u);
+    const int32_t secGar     = pushNode(3u, kuro::kSlotGarageSecondary, kuro::kItemPropertyGarageContainer, 0x850u, 0x851u, prop2, 0u, 1u);
+    const int32_t garList2   = pushNode(4u, kuro::kSlotGarageVehicleList, 0x94EEF809u, 0x860u, 0x861u, secGar, 0u, 1u);
+    (void)pushNode(5u, kuro::kSlotIdVehicle0, 0x0D9C71B0u, 0x905u, 0x906u, garList2, 0u, 1u, true, 0x44445555u, 0x55AA0003u);
+
+    // Lucia store sharing root slot 0x7802A00F
+    const int32_t luciaStore = pushNode(1u, kuro::kSlotPropertyStorageRoot, kuro::kItemPropertyStorageLucia, 0x870u, 0x871u, rootId, 9u, 1u);
+    (void)pushNode(2u, kuro::kSlotPropertyEntry, 0x1234ABCDu, 0x880u, 0x881u, luciaStore, 0u, 1u);
+
+    const auto propSub = kuro::filterPropertyGarageSubtrees(fullInv);
+    CHECK(propSub.size() == 12u);
+    CHECK(propSub[0].itemHash == kuro::kItemPropertyStorageJason);
+    CHECK(propSub[10].itemHash == kuro::kItemPropertyStorageLucia);
+    CHECK(propSub[11].itemHash == 0x1234ABCDu);
+
+    // Parent path formatting walks remapped parentIndex all the way to character store
+    const std::string stackedPath = kuro::buildNodeInventoryPath(propSub, 4u);
+    CHECK(stackedPath.find("property_storage_jason") != std::string::npos);
+    CHECK(stackedPath.find("slot_garage_primary") != std::string::npos);
+    CHECK(stackedPath.find("slotid_garage") != std::string::npos);
+    CHECK(stackedPath.find("slotid_vehicle_0") != std::string::npos);
+
+    const std::string secPath = kuro::buildNodeInventoryPath(propSub, 9u);
+    CHECK(secPath.find("slot_garage_secondary") != std::string::npos);
+
+    // Same-slot anomaly detector catches the 2-car stack on slotid_vehicle_0, and ignores normal 2x 0xE99F1E83 properties
+    const auto anoms = kuro::detectSameSlotSiblingAnomalies(propSub);
+    CHECK(anoms.size() == 1u);
+    CHECK(anoms[0].slotHash == kuro::kSlotIdVehicle0);
+    CHECK(anoms[0].childIndices.size() == 2u);
+
+    // 2. Fake-host VehicleDiagCapture v5 test: invokes _INVENTORY_GET_INVENTORY_ID_FROM_PED,
+    //    _GET_INFO_FOR_ITEM_ON_ENTITY (zero-init 32B out-params), _ITEMDATABASE_DOES_ITEM_HAVE_TAG, and flag 77.
+    struct V5Mock {
+        kuro::EntityHandle16 ped{0xA1A1ull, 0xB2B2ull};
+        kuro::EntityHandle16 veh{0xC3C3ull, 0xD4D4ull};
+        bool failEntityBinding = false;
+        int  invIdCalls        = 0;
+        int  bindingCalls      = 0;
+        int  flag77Calls       = 0;
+        int  hasTagCalls       = 0;
+    };
+    static V5Mock g_v5Mock{};
+    g_v5Mock = {};
+
+    vise_host_api_v1 host{};
+    host.size      = sizeof(host);
+    host.abi_major = 1u;
+    host.abi_minor = 6u;
+    host.query_capability = [](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+        const std::string_view sv(cap.data ? cap.data : "", cap.len);
+        *out = (sv == "natives") ? 1 : 0;
+        return VISE_OK;
+    };
+    host.resolve_native_name = [](void*, vise_str_view_t, uint64_t*) -> vise_status_t {
+        return VISE_ERR_NOT_FOUND;
+    };
+    host.invoke_native = [](void*, uint64_t hash, vise_native_ctx_v1* ctx) -> vise_status_t {
+        ctx->return_count = 1u;
+        ctx->returns[0]   = 0ull;
+        if (hash == kuro::kNatVehPlayerPedId) {
+            ctx->return_count = 2u;
+            ctx->returns[0] = g_v5Mock.ped.lo;
+            ctx->returns[1] = g_v5Mock.ped.hi;
+            return VISE_OK;
+        }
+        if (hash == kuro::kNatVehDoesEntityExist) {
+            const bool ok = (ctx->args[0] == g_v5Mock.ped.lo && ctx->args[1] == g_v5Mock.ped.hi) ||
+                            (ctx->args[0] == g_v5Mock.veh.lo && ctx->args[1] == g_v5Mock.veh.hi);
+            ctx->returns[0] = ok ? 1ull : 0ull;
+            return VISE_OK;
+        }
+        if (hash == kuro::kNatVehGetPedVehicleUsing) {
+            ctx->return_count = 2u;
+            ctx->returns[0] = g_v5Mock.veh.lo;
+            ctx->returns[1] = g_v5Mock.veh.hi;
+            return VISE_OK;
+        }
+        if (hash == kuro::kNatInvGetInventoryIdFromPed) {
+            ++g_v5Mock.invIdCalls;
+            ctx->returns[0] = 0xC0000003ull;
+            return VISE_OK;
+        }
+        if (hash == kuro::kNatAiTransportGetConfigFlag) {
+            if (static_cast<int32_t>(ctx->args[2]) == 77) {
+                ++g_v5Mock.flag77Calls;
+                ctx->returns[0] = 1ull;
+            }
+            return VISE_OK;
+        }
+        if (hash == kuro::kNatEntGetInfoForItemOnEntity) {
+            ++g_v5Mock.bindingCalls;
+            if (g_v5Mock.failEntityBinding) return VISE_ERR_INTERNAL;
+            if (ctx->arg_count == 4u && ctx->args[2] != 0ull && ctx->args[3] != 0ull) {
+                auto* outInv  = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ctx->args[2]));
+                auto* outGuid = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(ctx->args[3]));
+                *outInv     = 0xC0000003u;
+                outGuid[0]  = 0x1122334455667788ull;
+                outGuid[1]  = 0x99AABBCCDDEEFF00ull;
+            }
+            ctx->return_count = 0u;
+            return VISE_OK;
+        }
+        if (hash == kuro::kNatItemDbDoesItemHaveTag) {
+            ++g_v5Mock.hasTagCalls;
+            const uint32_t item = static_cast<uint32_t>(ctx->args[0]);
+            const uint32_t tag  = static_cast<uint32_t>(ctx->args[1]);
+            const bool isCar = (item == 0x34F0C579u || item == 0x3262A68Du || item == 0xCAC34113u || item == 0x0D9C71B0u);
+            if (tag == kuro::kItemTagVehicle) {
+                ctx->returns[0] = isCar ? 1ull : 0ull;
+            } else if (tag == kuro::kItemTagVehicleExclude) {
+                ctx->returns[0] = (item == 0xCAC34113u) ? 1ull : 0ull;  // excluded item tests !exclude predicate
+            }
+            return VISE_OK;
+        }
+        return VISE_OK;
+    };
+
+    kuro::VehicleDiagCapture cap(&host);
+    mm::TargetImageMatch emptyTarget{};
+    kuro::StoryState st{true, false, false};
+
+    // First capture: _GET_INFO_FOR_ITEM_ON_ENTITY fails -> MUST print UNAVAILABLE, never UNBOUND
+    g_v5Mock.failEntityBinding = true;
+    const auto snapUnavail = cap.capture(emptyTarget, true, st, fullInv, true, /*inventoryTruncated=*/true);
+    CHECK(g_v5Mock.invIdCalls == 1);
+    CHECK(g_v5Mock.flag77Calls == 1);
+    CHECK(g_v5Mock.bindingCalls == 1);
+    CHECK(g_v5Mock.hasTagCalls > 0);
+    CHECK(snapUnavail.hasPlayerInvId && snapUnavail.playerInvId == 0xC0000003u);
+    CHECK(snapUnavail.hasTransportFlag77 && snapUnavail.transportFlag77);
+    CHECK(!snapUnavail.entityItemBinding.probed);
+    CHECK(snapUnavail.inventoryTruncated);
+    const std::string unavailTxt = kuro::formatVehicleInfoReport(snapUnavail);
+    CHECK(unavailTxt.find("Dump v5") != std::string::npos);
+    CHECK(unavailTxt.find("playerInvId=0xC0000003") != std::string::npos);
+    CHECK(unavailTxt.find("f77=1") != std::string::npos);
+    CHECK(unavailTxt.find("entityItemBinding(ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY, slot0x59 comp+0x1030/+0x1038): UNAVAILABLE") != std::string::npos);
+    CHECK(unavailTxt.find("UNBOUND") == std::string::npos);
+
+    // Second capture: bound + StoredVehicleState multi-ref (both personal & property) + twin candidates
+    g_v5Mock.failEntityBinding = false;
+    auto snapBound = cap.capture(emptyTarget, true, st, fullInv, true, /*inventoryTruncated=*/true);
+    CHECK(snapBound.entityItemBinding.probed && snapBound.entityItemBinding.bound());
+    CHECK(snapBound.entityItemBinding.invId == 0xC0000003u);
+    CHECK(snapBound.entityItemBinding.guidLo == 0x1122334455667788ull);
+    CHECK(snapBound.entityItemBinding.guidHi == 0x99AABBCCDDEEFF00ull);
+
+    snapBound.hasStoredRegistry   = true;
+    snapBound.storedRegistryCount = 2u;
+    kuro::StoredVehicleEntryDiag se0{};
+    se0.index = 0u; se0.entryPtr = 0x70010000ull; se0.detailedActive = true; se0.stateId = 0x55AA0001u;
+    se0.entityFieldF8 = 0x0042u; se0.itemKey18 = 0xAFA90497u; se0.variantKey1C = 0x11223344u;
+    kuro::StoredVehicleEntryDiag se1{};
+    se1.index = 1u; se1.entryPtr = 0x70020000ull; se1.detailedActive = true; se1.stateId = 0x55AA0002u;
+    se1.entityFieldF8 = 0x0043u; se1.itemKey18 = 0xAFA90497u; se1.variantKey1C = 0x11223344u;
+    snapBound.storedEntries.push_back(se0);
+    snapBound.storedEntries.push_back(se1);
+
+    const std::string boundTxt = kuro::formatVehicleInfoReport(snapBound);
+    CHECK(boundTxt.find("BOUND invId=0xC0000003 guid=0x1122334455667788:99AABBCCDDEEFF00 raw32=[") != std::string::npos);
+    CHECK(boundTxt.find("detailedActive=2/50") != std::string::npos);
+    CHECK(boundTxt.find("WARNING: inventory snapshot truncated") != std::string::npos);
+    CHECK(boundTxt.find("entF8(+0x14)=0x0042 itemKey(+0x18)=0xAFA90497 varKey(+0x1C)=0x11223344") != std::string::npos);
+    // Both personal AND property references for stateId 0x55AA0001 must appear (no break;)
+    CHECK(boundTxt.find("[personal]") != std::string::npos);
+    CHECK(boundTxt.find("[property]") != std::string::npos);
+    CHECK(boundTxt.find("[Stored State Twin Candidates (same +0x18/+0x1C, candidates only)]") != std::string::npos);
+    CHECK(boundTxt.find("entries=[0, 1]") != std::string::npos);
+    CHECK(boundTxt.find("[Inventory Property Garages") != std::string::npos);
+    CHECK(boundTxt.find("propTag=1(b=1,x=0)") != std::string::npos);
+    CHECK(boundTxt.find("propTag=0(b=1,x=1)") != std::string::npos);
+    CHECK(boundTxt.find("persistentVehCount=") != std::string::npos);
+    CHECK(boundTxt.find("blocked50B8(0x50B8B193)=") != std::string::npos);
+    CHECK(boundTxt.find("BindComp59=") != std::string::npos);
+    CHECK(boundTxt.find("byte44=0x01") != std::string::npos);
+    CHECK(boundTxt.find("byte44=0x00") != std::string::npos);
+    CHECK(boundTxt.find("[Same-Slot Sibling Anomalies") != std::string::npos);
+    CHECK(boundTxt.find("[property] count=2 slot=0x2255FA35(slotid_vehicle_0)") != std::string::npos);
+
+    // 3. Pay 'n' Spray Observer v3 report enrichment: captureComplete, caller counts, resolvedParent, Before->After moves
+    kuro::PaynSprayCaptureReport pns{};
+    pns.startedAtMs     = 1000u;
+    pns.stoppedAtMs     = 5000u;
+    pns.hooksInstalled  = 5u;
+    pns.hooksTotal      = 5u;
+    pns.droppedEvents   = 0u;
+    pns.drainIncomplete = false;
+    pns.hasBeforeSnap   = true;
+    pns.beforeSnap      = snapBound;
+    pns.hasAfterSnap    = true;
+    pns.afterSnap       = snapBound;
+    // Simulate moving the personal car (0x101:0x201) into property garage in afterSnap
+    if (!pns.afterSnap.vehicleStorageNodes.empty()) {
+        auto movedCar = pns.afterSnap.vehicleStorageNodes.back();
+        pns.afterSnap.vehicleStorageNodes.pop_back();
+        movedCar.parentIndex = 3;  // under garList1 in propSub (0=jasonStore,1=prop1,2=primGar,3=garList1)
+        movedCar.slotHash    = kuro::kSlotIdVehicle2;
+        pns.afterSnap.propertyGarageNodes.push_back(movedCar);
+    }
+
+    kuro::PaynSprayEvent ev{};
+    ev.timestampMs = 2000u;
+    ev.kind        = kuro::PaynSprayEventKind::InvAddOpInit;
+    ev.callerRva   = 0x02ED6A01u;
+    ev.itemHash    = 0x34F0C579u;
+    ev.slotHash    = kuro::kSlotIdVehicle2;
+    ev.reason      = 0xDFADCFB3u;
+    ev.quantity    = 1u;
+    ev.guidLo      = 0x840u;
+    ev.guidHi      = 0x841u;  // garList1 parent GUID in property tree
+    pns.events.push_back(ev);
+
+    const std::string pnsTxt = kuro::formatPaynSprayReport(pns);
+    CHECK(pnsTxt.find("captureComplete=1") != std::string::npos);
+    CHECK(pnsTxt.find("[Event Counts by Kind & Caller]") != std::string::npos);
+    CHECK(pnsTxt.find("caller=base+0x02ED6A01") != std::string::npos);
+    CHECK(pnsTxt.find("[eviction/move caller]") != std::string::npos);
+    CHECK(pnsTxt.find("reason=0xDFADCFB3(reason_move_item)") != std::string::npos);
+    CHECK(pnsTxt.find("resolvedParent=[before:property:") != std::string::npos);
+    CHECK(pnsTxt.find("[Observed Vehicle Moves (Before -> After)]") != std::string::npos);
+    CHECK(pnsTxt.find("MOVED (same GUID 0x0000000000000101:0000000000000201") != std::string::npos);
+
+    pns.droppedEvents = 3u;
+    CHECK(kuro::formatPaynSprayReport(pns).find("captureComplete=0") != std::string::npos);
+}
+
+void testVehicleRegV5DeepTraceParity() {
+    // 1. unrotateScriptGuidHalf matches all 4 live V5.7z bound vehicles (rotl64/rotr64 per 64-bit half)
+    CHECK(kuro::unrotateScriptGuidHalf(0x0000000080000000ull) == 0x8000000000000000ull);
+    CHECK(kuro::unrotateScriptGuidHalf(0x3F1BABAF40D8AFD4ull) == 0x40D8AFD43F1BABAFull);  // PreOwnedSUV
+    CHECK(kuro::unrotateScriptGuidHalf(0x32110C5DCD2E02DCull) == 0xCD2E02DC32110C5Dull);  // SilverCar
+    CHECK(kuro::unrotateScriptGuidHalf(0x565EBB4275DDE79Cull) == 0x75DDE79C565EBB42ull);  // BlackCar
+    CHECK(kuro::unrotateScriptGuidHalf(0x904C3404DEF55234ull) == 0xDEF55234904C3404ull);  // RedCar
+
+    // 2. resolveLiveStoredVehicleStateV5: RedCar same-model twin distinction, ambiguous fail-closed, 0-match cap count
+    {
+        kuro::VehicleInfoSnapshot snap{};
+        snap.structs.hasEntity        = true;
+        snap.structs.hasEntityFieldF8 = true;
+        snap.structs.entityFieldF8    = 0x062Cu;
+        snap.hasCurrentVehItem        = true;
+        snap.currentVehItem           = 0xAFA90497u;
+
+        // Property garage references twin [6] (0x7D5FA026, entF8=0x16B2); live RedCar is unreferenced [18] (0x2814E858, entF8=0x062C).
+        kuro::InventorySnapshotNode ownedTwin{};
+        ownedTwin.hasVehMeta        = true;
+        ownedTwin.vehMetaWords[3u]  = 0x11111111u;
+        ownedTwin.vehMetaWords[6u]  = 0x7D5FA026u;
+        snap.propertyGarageNodes.push_back(ownedTwin);
+
+        kuro::StoredVehicleEntryDiag eTwin{};
+        eTwin.index = 6u; eTwin.stateId = 0x7D5FA026u; eTwin.detailedActive = false;
+        eTwin.entityFieldF8 = 0x16B2u; eTwin.itemKey18 = 0xAFA90497u;
+        kuro::StoredVehicleEntryDiag eLive{};
+        eLive.index = 18u; eLive.stateId = 0x2814E858u; eLive.detailedActive = true;
+        eLive.entityFieldF8 = 0x062Cu; eLive.itemKey18 = 0xAFA90497u;
+        snap.storedEntries.push_back(eTwin);
+        snap.storedEntries.push_back(eLive);
+
+        const auto dOk = kuro::resolveLiveStoredVehicleStateV5(snap, 0xAFA90497u);
+        CHECK(dOk.reused && !dOk.ambiguous && dOk.matchCount == 1u && dOk.stateId == 0x2814E858u && dOk.detailedActiveCount == 1u);
+
+        // LIVE TARGET MATCH tag in Dump v5 report
+        const std::string dumpTxt = kuro::formatVehicleInfoReport(snap);
+        CHECK(dumpTxt.find("entityFieldF8(+0xF8)=0x062C") != std::string::npos);
+
+        // Duplicate unreferenced entry matching same +0xF8/+0x18 -> fail closed (ambiguous)
+        kuro::StoredVehicleEntryDiag eDup = eLive;
+        eDup.index = 19u; eDup.stateId = 0x2814E859u;
+        snap.storedEntries.push_back(eDup);
+        const auto dAmb = kuro::resolveLiveStoredVehicleStateV5(snap, 0xAFA90497u);
+        CHECK(!dAmb.reused && dAmb.ambiguous && dAmb.matchCount == 2u && dAmb.stateId == 0u && dAmb.detailedActiveCount == 2u);
+
+        // 0 matches -> reused=false, ambiguous=false, alreadyReferenced=false
+        snap.structs.entityFieldF8 = 0x9999u;
+        const auto dNone = kuro::resolveLiveStoredVehicleStateV5(snap, 0xAFA90497u);
+        CHECK(!dNone.reused && !dNone.ambiguous && !dNone.alreadyReferenced && dNone.matchCount == 0u && dNone.detailedActiveCount == 2u);
+
+        // Matches an ALREADY-REFERENCED StoredVehicleState (twin [6], entF8=0x16B2) -> alreadyReferenced=true (fail closed!)
+        snap.structs.entityFieldF8 = 0x16B2u;
+        const auto dRef = kuro::resolveLiveStoredVehicleStateV5(snap, 0xAFA90497u);
+        CHECK(!dRef.reused && !dRef.ambiguous && dRef.alreadyReferenced && dRef.referencedStateId == 0x7D5FA026u);
+    }
+
+    // 3. checkActivePersonalOccupancyV5: park-first no-eviction rule + Lucia isolation + idempotent same-instId allow
+    {
+        kuro::PersonalVehicleSlotState tree{};
+        kuro::PersonalVehicleSlotEntry lucia{};
+        lucia.slotHash = kuro::kSlotIdVehicle1; lucia.found = true; lucia.hasVehMeta = true;
+        lucia.vehMetaWords[2u] = kuro::kCharHashLucia;
+        lucia.vehMetaWords[3u] = 0xAAAAAAAAu;
+        tree.slots.push_back(lucia);
+
+        std::string reason;
+        // Only Lucia present -> Jason is free to register!
+        CHECK(kuro::checkActivePersonalOccupancyV5(tree, kuro::kCharHashJason, 0x12345678u, reason));
+
+        // Add Jason's active personal car in slotid_vehicle_0 -> DIFFERENT instId MUST fail closed!
+        kuro::PersonalVehicleSlotEntry jasonCar{};
+        jasonCar.slotHash = kuro::kSlotIdVehicle0; jasonCar.found = true; jasonCar.hasVehMeta = true;
+        jasonCar.vehMetaWords[2u] = kuro::kCharHashJason;
+        jasonCar.vehMetaWords[3u] = 0xDEADBEEFu;
+        tree.slots.push_back(jasonCar);
+
+        CHECK(!kuro::checkActivePersonalOccupancyV5(tree, kuro::kCharHashJason, 0x12345678u, reason));
+        CHECK(reason.find("Park your current personal car in a garage first") != std::string::npos);
+
+        // Same instId (idempotent re-register) -> allowed!
+        CHECK(kuro::checkActivePersonalOccupancyV5(tree, kuro::kCharHashJason, 0xDEADBEEFu, reason));
+    }
+
+    // 4. countPersistentOwnedVehicles + hasInstIdInPropertyTree (excludes exclusive & 0x2000/0x10000 flags)
+    {
+        kuro::VehicleInfoSnapshot snap{};
+        // 2 normal property vehicles + 1 excluded flag (0x2000) + 1 excluded flag (0x10000)
+        auto addPropCar = [&](uint32_t instId, uint32_t flags) {
+            kuro::InventorySnapshotNode n{};
+            n.hasVehMeta = true; n.vehMetaWords[3u] = instId; n.vehMetaWords[7u] = flags;
+            snap.propertyGarageNodes.push_back(n);
+        };
+        addPropCar(0x1001u, 0x00000020u);
+        addPropCar(0x1002u, 0x00000030u);
+        addPropCar(0x1003u, 0x00002020u);  // excluded by 0x2000
+        addPropCar(0x1004u, 0x00010020u);  // excluded by 0x10000
+
+        // vehicleStorageNodes: 1 personal + 1 exclusive (excluded!)
+        kuro::InventorySnapshotNode persCont{};
+        persCont.slotHash = kuro::kSlotVehicleStoragePersonal; persCont.itemHash = kuro::kItemVehicleStoragePersonal; persCont.parentIndex = -1;
+        kuro::InventorySnapshotNode persCar{};
+        persCar.parentIndex = 0; persCar.hasVehMeta = true; persCar.vehMetaWords[3u] = 0x2001u; persCar.vehMetaWords[7u] = 0x00000830u;
+        kuro::InventorySnapshotNode exclCont{};
+        exclCont.slotHash = kuro::kSlotVehicleStorageExclusive; exclCont.itemHash = kuro::kItemVehicleStorageExclusive; exclCont.parentIndex = -1;
+        kuro::InventorySnapshotNode exclCar{};
+        exclCar.parentIndex = 2; exclCar.hasVehMeta = true; exclCar.vehMetaWords[3u] = 0x3001u; exclCar.vehMetaWords[7u] = 0x00000820u;
+        snap.vehicleStorageNodes = {persCont, persCar, exclCont, exclCar};
+
+        CHECK(kuro::countPersistentOwnedVehicles(snap) == 3u);
+        CHECK(kuro::hasInstIdInPropertyTree(snap, 0x1002u));
+        CHECK(!kuro::hasInstIdInPropertyTree(snap, 0x9999u));
+    }
+
+    // 5. Fake-host ABI verification for v5.1 natives: _SET_ENTITY_OWNER (0x38 struct ptr), _SET_DETAILED_STORED_VEHICLE_STATE,
+    //    INVENTORY::_SET_ITEM_FOR_ENTITY (0x1410FF7B0 dword-swap -> verbatim raw GUID), and _GET_INFO_FOR_ITEM_ON_ENTITY round-trip.
+    {
+        struct V5NativeMock {
+            bool     ownerAbiOk       = false;
+            bool     detailedAbiOk    = false;
+            bool     setItemAbiOk     = false;
+            bool     bindingAbiOk     = false;
+            bool     tagAbiOk         = false;
+            bool     failDetailed     = false;
+            bool     failOwner        = false;
+            bool     failSetItem      = false;
+            bool     failCharHash     = false;
+            bool     failTag          = false;
+            bool     tagExcludeA      = false;
+            bool     tagCondB         = false;
+            bool     tagCondKeepB     = false;
+            uint32_t boundInvId       = 0xC0000003u;
+            uint64_t boundRawLo       = 0x8000000000000000ull;
+            uint64_t boundRawHi       = 0xDEF55234904C3404ull;
+            int      mutationCalls    = 0;
+        };
+        static V5NativeMock g_m{};
+        g_m = {};
+
+        vise_host_api_v1 host{};
+        host.size      = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.query_capability = [](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+            *out = (std::string_view(cap.data ? cap.data : "", cap.len) == "natives") ? 1 : 0;
+            return VISE_OK;
+        };
+        host.resolve_native_name = [](void*, vise_str_view_t, uint64_t*) -> vise_status_t {
+            return VISE_ERR_NOT_FOUND;
+        };
+        host.invoke_native = [](void*, uint64_t hash, vise_native_ctx_v1* ctx) -> vise_status_t {
+            ctx->return_count = 1u;
+            ctx->returns[0]   = 0ull;
+            if (hash == kuro::kNatPlayerGetCharHash) {
+                if (g_m.failCharHash) return VISE_ERR_INTERNAL;
+                ctx->returns[0] = kuro::kCharHashJason;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehDoesHaveAnyTag) {
+                if (g_m.failTag) return VISE_ERR_INTERNAL;
+                if (ctx->arg_count == 3u && ctx->args[0] == 0x1111ull && ctx->args[1] == 0x2222ull && ctx->args[2] != 0ull) {
+                    const auto* arr = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(ctx->args[2]));
+                    uint32_t cnt = 0u, elemSz = 0u, tag = 0u;
+                    std::memcpy(&cnt,    arr + 0x08u, 4u);
+                    std::memcpy(&elemSz, arr + 0x10u, 4u);
+                    std::memcpy(&tag,    arr + 0x28u, 4u);
+                    if (cnt == 1u && elemSz == 4u) {
+                        g_m.tagAbiOk = true;
+                        if (tag == kuro::kVehTagFlag64ExcludeA)     ctx->returns[0] = g_m.tagExcludeA ? 1ull : 0ull;
+                        else if (tag == kuro::kVehTagFlag64CondB)   ctx->returns[0] = g_m.tagCondB ? 1ull : 0ull;
+                        else if (tag == kuro::kVehTagFlag64CondKeepB) ctx->returns[0] = g_m.tagCondKeepB ? 1ull : 0ull;
+                    }
+                }
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatEntSetEntityOwner) {
+                if (g_m.failOwner) return VISE_ERR_INTERNAL;
+                if (ctx->arg_count == 3u && ctx->args[0] == 0x1111ull && ctx->args[1] == 0x2222ull && ctx->args[2] != 0ull) {
+                    const auto* d = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(ctx->args[2]));
+                    uint64_t f0 = 0u, pedLo = 0u, pedHi = 0u;
+                    uint32_t f18 = 0u, f1C = 0u;
+                    std::memcpy(&f0,    d + 0x00u, 8u);
+                    std::memcpy(&pedLo, d + 0x08u, 8u);
+                    std::memcpy(&pedHi, d + 0x10u, 8u);
+                    std::memcpy(&f18,   d + 0x18u, 4u);
+                    std::memcpy(&f1C,   d + 0x1Cu, 4u);
+                    bool tailZero = true;
+                    for (std::size_t i = 0x20u; i < 0x38u; ++i) {
+                        if (d[i] != 0u) tailZero = false;
+                    }
+                    g_m.ownerAbiOk = (f0 == 0ull && pedLo == 0xAAAAull && pedHi == 0xBBBBull &&
+                                      f18 == 1u && f1C == 2u && tailZero);
+                }
+                ++g_m.mutationCalls;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehSetDetailedStoredState) {
+                g_m.detailedAbiOk = (ctx->arg_count == 2u && ctx->args[0] == 0x2814E858ull && ctx->args[1] == 1ull);
+                ctx->returns[0]   = (!g_m.failDetailed && g_m.detailedAbiOk) ? 1ull : 0ull;
+                ++g_m.mutationCalls;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatInvSetItemForEntity) {
+                ++g_m.mutationCalls;
+                if (g_m.failSetItem) return VISE_ERR_INTERNAL;
+                if (ctx->arg_count == 4u && ctx->args[1] == 0x1111ull && ctx->args[2] == 0x2222ull && ctx->args[3] != 0ull) {
+                    // Emulate exact 1.0.2.1 0x1410FF7B0 dword-swap -> 0x1405F0FF0 raw GUID storage!
+                    const auto* d = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(ctx->args[3]));
+                    g_m.boundInvId   = static_cast<uint32_t>(ctx->args[0] & 0xFFFFFFFFull);
+                    g_m.boundRawLo   = (static_cast<uint64_t>(d[0]) << 32u) | static_cast<uint64_t>(d[1]);
+                    g_m.boundRawHi   = (static_cast<uint64_t>(d[2]) << 32u) | static_cast<uint64_t>(d[3]);
+                    g_m.setItemAbiOk = (g_m.boundInvId != 0u && g_m.boundRawLo != 0u && g_m.boundRawHi != 0u);
+                }
+                ctx->return_count = 0u;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatEntGetInfoForItemOnEntity) {
+                if (ctx->arg_count == 4u && ctx->args[2] != 0ull && ctx->args[3] != 0ull) {
+                    auto* invOut  = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ctx->args[2]));
+                    auto* guidOut = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(ctx->args[3]));
+                    *invOut    = g_m.boundInvId;
+                    guidOut[0] = kuro::rotateScriptGuidHalf(g_m.boundRawLo);
+                    guidOut[1] = kuro::rotateScriptGuidHalf(g_m.boundRawHi);
+                    g_m.bindingAbiOk = true;
+                }
+                ctx->return_count = 0u;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehSetIsStolen || hash == kuro::kNatVehSetHasBeenOwnedByPlayer ||
+                hash == kuro::kNatVehAddToStoredStates || hash == kuro::kNatVehRemoveModItem ||
+                hash == kuro::kNatAiTransportSetConfigFlag || hash == kuro::kNatDecorSetBool ||
+                hash == kuro::kNatDecorSetInt) {
+                ++g_m.mutationCalls;
+            }
+            return VISE_OK;
+        };
+
+        kuro::VehicleRegController ctrl(&host);
+        ctrl.ensureProbed();
+        const kuro::EntityHandle16 veh{0x1111ull, 0x2222ull};
+        const kuro::EntityHandle16 ped{0xAAAAull, 0xBBBBull};
+
+        // INVENTORY::_SET_ITEM_FOR_ENTITY ABI + 0x1410FF7B0 round-trip across live V5.7z GUIDs + fail-closed guards
+        {
+            const std::array<std::pair<uint64_t, uint64_t>, 3> kLiveGuids = {{
+                {0x8000000000000000ull, 0xDEF55234904C3404ull},
+                {0x8000000000000000ull, 0x5AFAA44E914C3404ull},
+                {0x8000000000000000ull, 0xC616B27411541161ull},
+            }};
+            for (const auto& [rawLoIn, rawHiIn] : kLiveGuids) {
+                g_m.setItemAbiOk = false;
+                CHECK(ctrl.callSetItemForEntity(0xC0000003u, veh, rawLoIn, rawHiIn) && g_m.setItemAbiOk);
+                CHECK(g_m.boundInvId == 0xC0000003u && g_m.boundRawLo == rawLoIn && g_m.boundRawHi == rawHiIn);
+                uint32_t readInv = 0u;
+                uint64_t readLo = 0u, readHi = 0u;
+                CHECK(ctrl.callGetEntityItemBinding(veh, readInv, readLo, readHi) && g_m.bindingAbiOk);
+                CHECK(readInv == 0xC0000003u && readLo == rawLoIn && readHi == rawHiIn);
+            }
+            // Reject zero invId or EITHER zero GUID half (would enter 0x143E9617E unbind path!) with zero invoke
+            const int beforeMuts = g_m.mutationCalls;
+            CHECK(!ctrl.callSetItemForEntity(0u, veh, 0x8000000000000000ull, 0xDEF55234904C3404ull));
+            CHECK(!ctrl.callSetItemForEntity(0xC0000003u, veh, 0ull, 0xDEF55234904C3404ull));
+            CHECK(!ctrl.callSetItemForEntity(0xC0000003u, veh, 0x8000000000000000ull, 0ull));
+            CHECK(!ctrl.callSetItemForEntity(0xC0000003u, {}, 0x8000000000000000ull, 0xDEF55234904C3404ull));
+            CHECK(g_m.mutationCalls == beforeMuts);
+            g_m.failSetItem = true;
+            CHECK(!ctrl.callSetItemForEntity(0xC0000003u, veh, 0x8000000000000000ull, 0xDEF55234904C3404ull));
+            g_m.failSetItem = false;
+            // Restore baseline bound values for the downstream readback check
+            CHECK(ctrl.callSetItemForEntity(0xC0000003u, veh, 0x8000000000000000ull, 0xDEF55234904C3404ull));
+        }
+
+        CHECK(ctrl.callSetEntityOwner(veh, ped) && g_m.ownerAbiOk);
+        g_m.failOwner = true;
+        CHECK(!ctrl.callSetEntityOwner(veh, ped));
+        g_m.failOwner = false;
+
+        CHECK(ctrl.callSetDetailedStoredState(0x2814E858u, true) && g_m.detailedAbiOk);
+        g_m.failDetailed = true;
+        CHECK(!ctrl.callSetDetailedStoredState(0x2814E858u, true));
+        g_m.failDetailed = false;
+
+        // Test all 4 branches of gamemodes.story000.cs:150526-150552 tag gate + invoke failure
+        bool flag64 = true;
+        CHECK(ctrl.callComputeVehMetaTagGateFlag64(veh, flag64) && g_m.tagAbiOk && !flag64);
+        g_m.tagExcludeA = true;
+        CHECK(ctrl.callComputeVehMetaTagGateFlag64(veh, flag64) && flag64);
+        g_m.tagExcludeA = false; g_m.tagCondB = true; g_m.tagCondKeepB = false;
+        CHECK(ctrl.callComputeVehMetaTagGateFlag64(veh, flag64) && flag64);
+        g_m.tagCondKeepB = true;
+        CHECK(ctrl.callComputeVehMetaTagGateFlag64(veh, flag64) && !flag64);
+        g_m.tagCondB = false; g_m.tagCondKeepB = false; g_m.failTag = true;
+        CHECK(!ctrl.callComputeVehMetaTagGateFlag64(veh, flag64));
+        g_m.failTag = false;
+
+        // buildPersonalVehicleMetaWords honors setTagGateFlag64=true (e.g. Lucia 0x860) and false (0x820/0x830)
+        {
+            const auto metaTagged = kuro::buildPersonalVehicleMetaWords(
+                kuro::kCharHashLucia, 0x11223344u, 0x55667788u, 0u, 0u, false, true, false, {}, true);
+            CHECK(metaTagged[7u] == (kuro::kVehMetaFlagStoredPersonal | kuro::kVehMetaFlagPersonalDecor | kuro::kVehMetaFlagTagGate));
+            const auto metaUntagged = kuro::buildPersonalVehicleMetaWords(
+                kuro::kCharHashJason, 0x11223344u, 0x55667788u, 0u, 0u, true, true, false, {}, false);
+            CHECK(metaUntagged[7u] == (kuro::kVehMetaFlagStoredPersonal | kuro::kVehMetaFlagPersonalDecor | kuro::kVehMetaFlagRadioOn));
+        }
+
+        // Mid-flight character query failure + post-bind / owner / detailed-upgrade fail-closed gate tests
+        {
+            uint32_t liveCh = 0u;
+            g_m.failCharHash = true;
+            const bool qFail = ctrl.callGetActiveCharHash(liveCh);
+            g_m.failCharHash = false;
+            std::string err;
+            CHECK(!qFail);
+            CHECK(!kuro::verifyMidFlightCharHashV5(qFail, liveCh, kuro::kCharHashJason, err) &&
+                  err.find("Could not reconfirm") != std::string::npos);
+            CHECK(!kuro::verifyMidFlightCharHashV5(true, 0u, kuro::kCharHashJason, err));
+            CHECK(!kuro::verifyMidFlightCharHashV5(true, kuro::kCharHashLucia, kuro::kCharHashJason, err) &&
+                  err.find("changed mid-registration") != std::string::npos);
+            CHECK(kuro::verifyMidFlightCharHashV5(true, kuro::kCharHashJason, kuro::kCharHashJason, err));
+
+            CHECK(!kuro::evaluateReusedStoredStateUpgradeV5(0x2814E858u, false, err) &&
+                  err.find("_SET_DETAILED_STORED_VEHICLE_STATE") != std::string::npos);
+            CHECK(kuro::evaluateReusedStoredStateUpgradeV5(0x2814E858u, true, err));
+
+            bool ver = false;
+            // Readback invoke failure -> fail closed
+            CHECK(!kuro::evaluatePostBindAndOwnerGateV5(true, false, 0xC0000003u, 1ull, 2ull, 0u, 0ull, 0ull, true, ver, err) && !ver);
+            // Readback GUID mismatch -> fail closed
+            CHECK(!kuro::evaluatePostBindAndOwnerGateV5(true, true, 0xC0000003u, 1ull, 2ull, 0xC0000003u, 1ull, 999ull, true, ver, err) && !ver &&
+                  err.find("mismatch") != std::string::npos);
+            // Readback OK, _SET_ENTITY_OWNER failed -> fail closed
+            CHECK(!kuro::evaluatePostBindAndOwnerGateV5(true, true, 0xC0000003u, 1ull, 2ull, 0xC0000003u, 1ull, 2ull, false, ver, err) && ver &&
+                  err.find("_SET_ENTITY_OWNER") != std::string::npos);
+            // All OK -> passes!
+            CHECK(kuro::evaluatePostBindAndOwnerGateV5(true, true, 0xC0000003u, 1ull, 2ull, 0xC0000003u, 1ull, 2ull, true, ver, err) && ver);
+
+            // canCompleteVehicleRegV5 strictly requires ALL 4 flags
+            kuro::VehicleRegSession gateSess{};
+            gateSess.vehMetaWritten     = true;
+            gateSess.entityBindApplied  = true;
+            gateSess.entityBindVerified = false;
+            gateSess.setEntityOwnerOk   = true;
+            CHECK(!kuro::canCompleteVehicleRegV5(gateSess));
+            gateSess.entityBindVerified = true;
+            gateSess.setEntityOwnerOk   = false;
+            CHECK(!kuro::canCompleteVehicleRegV5(gateSess));
+            gateSess.setEntityOwnerOk   = true;
+            CHECK(kuro::canCompleteVehicleRegV5(gateSess));
+        }
+
+        uint32_t readInv = 0u;
+        uint64_t rawLo = 0u, rawHi = 0u;
+        CHECK(ctrl.callGetEntityItemBinding(veh, readInv, rawLo, rawHi) && g_m.bindingAbiOk);
+        CHECK(readInv == 0xC0000003u);
+        CHECK(rawLo == 0x8000000000000000ull && rawHi == 0xDEF55234904C3404ull);
+
+        // 6. v5 fail-closed preflight regression matrix (zero mutations across EVERY refusal!)
+        g_m.mutationCalls = 0;
+        mm::TargetImageMatch fakeTarget{};
+        fakeTarget.coreMatched = fakeTarget.matched = fakeTarget.unlockMatched =
+            fakeTarget.vehicleDiagMatched = fakeTarget.vehicleRegMatched = true;
+
+        auto makeV5Snap = [&]() {
+            kuro::VehicleInfoSnapshot s{};
+            s.inventoryLoaded          = true;
+            s.inventoryTruncated       = false;
+            s.playerPed                = ped;
+            s.hasPlayerInvId           = true;
+            s.playerInvId              = 0xC0000003u;
+            s.currentVeh               = veh;
+            s.hasModelHash             = true;
+            s.modelHash                = 0xD955DFF62D34D472ull;
+            s.hasVehClass              = true;
+            s.vehClass                 = 6;
+            s.hasDriveable             = true;
+            s.driveable                = true;
+            s.hasIsBigVehicle          = true;
+            s.isBigVehicle             = false;
+            s.decorIneligible          = {true, true, false, false, false};
+            s.decorForceTracker        = {true, true, false, false, false};
+            s.decorBlocked50B8         = {true, true, false, false, false};
+            s.decorUnregistered        = {true, true, false, false, false};
+            s.decorRegistered          = {true, true, false, false, false};
+            s.hasTransportFlag60       = true;
+            s.transportFlag60          = false;
+            s.entityItemBinding.probed = true;
+            s.structs.hasBindComp      = false;  // fresh unbound street cars have BindComp59=N/A until _SET_ITEM_FOR_ENTITY allocates comp 0x21
+            s.structs.bindCompPtr      = 0u;
+            s.decorInstanceId          = {true, true, true, true, 0x55456CD8};
+            s.hasTrackerModItem        = true;
+            s.trackerModItem           = 0u;
+            s.hasActiveCharHash        = true;
+            s.activeCharHash           = kuro::kCharHashJason;
+            return s;
+        };
+
+        std::string fb;
+        auto checkPreflightReportRecorded = [&]() {
+            CHECK(ctrl.session().hasBeforeSnap);
+            CHECK(ctrl.session().phase == kuro::VehicleRegPhase::Failed);
+            CHECK(ctrl.session().summary == fb);
+        };
+        {
+            auto s = makeV5Snap(); s.inventoryTruncated = true;
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("truncated") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            auto s = makeV5Snap(); s.hasPlayerInvId = false;
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("inventory ID") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            auto s = makeV5Snap(); s.decorForceTracker = {true, true, true, true, true};
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("0x4B4CB035") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            auto s = makeV5Snap(); s.decorBlocked50B8 = {true, true, true, true, true};
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("0x50B8B193") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            auto s = makeV5Snap(); s.decorUnregistered = {true, true, true, true, false};
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("0xEFBEAB71") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            auto s = makeV5Snap(); s.decorRegistered = {true, true, true, true, true};
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("0x2819DF1C") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            auto s = makeV5Snap(); s.transportFlag60 = true;
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("flag 60") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            auto s = makeV5Snap(); s.entityItemBinding.probed = false;
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("_GET_INFO_FOR_ITEM_ON_ENTITY") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            // Fresh street car with BindComp59=N/A MUST NOT fail on slot-0x59 preflight (reaches inventory lookup cleanly!)
+            auto s = makeV5Snap(); s.structs.hasBindComp = false; s.structs.bindCompPtr = 0u;
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) &&
+                  fb.find("vehicle_storage_personal container not found") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        {
+            auto s = makeV5Snap(); g_m.failTag = true;
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("_DOES_VEHICLE_HAVE_ANY_TAG") != std::string::npos);
+            checkPreflightReportRecorded();
+            g_m.failTag = false;
+        }
+        {
+            auto s = makeV5Snap(); s.activeCharHash = kuro::kCharHashLucia;
+            CHECK(!ctrl.beginRegistration(fakeTarget, s, 1000u, fb) && fb.find("Jason only") != std::string::npos);
+            checkPreflightReportRecorded();
+        }
+        // Missing INVENTORY::_SET_ITEM_FOR_ENTITY cap -> fail closed preflight with 0 mutations and recorded report
+        {
+            vise_host_api_v1 badCapHost = host;
+            badCapHost.resolve_native_name = [](void*, vise_str_view_t name, uint64_t* out) -> vise_status_t {
+                if (name.data && std::string_view(name.data, name.len) == "INVENTORY::_SET_ITEM_FOR_ENTITY") {
+                    if (out) *out = 0xDEADBEEFull;  // hash mismatch -> cap false
+                    return VISE_OK;
+                }
+                return VISE_ERR_NOT_FOUND;
+            };
+            kuro::VehicleRegController badCapCtrl(&badCapHost);
+            auto s = makeV5Snap();
+            CHECK(!badCapCtrl.beginRegistration(fakeTarget, s, 1000u, fb) &&
+                  fb.find("INVENTORY::_SET_ITEM_FOR_ENTITY") != std::string::npos);
+            CHECK(badCapCtrl.session().hasBeforeSnap && badCapCtrl.session().phase == kuro::VehicleRegPhase::Failed);
+        }
+        CHECK(g_m.mutationCalls == 0);
+    }
+
+    // 7. v5.1 registration report + Observer v3 nested-pairs annotation
+    {
+        kuro::VehicleRegSession s{};
+        s.phase                 = kuro::VehicleRegPhase::Completed;
+        s.playerPed             = {0xAAAAull, 0xBBBBull};
+        s.playerInvId           = 0xC0000003u;
+        s.persistentVehCount    = 14u;
+        s.detailedActiveCount   = 5u;
+        s.storedStateId         = 0x2814E858u;
+        s.storedStateReused     = true;
+        s.setDetailedStateOk    = true;
+        s.transportFlag77WasSet = false;
+        s.transportFlag77Ok     = true;
+        s.setEntityOwnerOk      = true;
+        s.committedByte44       = 0x01u;
+        s.entityBindAttempted   = true;
+        s.entityBindApplied     = true;
+        s.entityBindVerified    = true;
+        s.bindCompPtr           = 0x7FF12340000ull;
+        s.bindReadbackInvId     = 0xC0000003u;
+        s.bindReadbackRawLo     = 0x8000000000000000ull;
+        s.bindReadbackRawHi     = 0xDEF55234904C3404ull;
+        const std::string rep   = kuro::formatVehicleRegReport(s);
+        CHECK(rep.find("DevMode, v5.1") != std::string::npos);
+        CHECK(rep.find("playerInvId=0xC0000003") != std::string::npos);
+        CHECK(rep.find("persistentVehCount=14 detailedActiveCount=5/50") != std::string::npos);
+        CHECK(rep.find("storedStateId=0x2814E858(reused=1,setDetailed=1)") != std::string::npos);
+        CHECK(rep.find("transport77=1(wasSet=0)") != std::string::npos);
+        CHECK(rep.find("setEntityOwner=1") != std::string::npos);
+        CHECK(rep.find("entityBind(INVENTORY::_SET_ITEM_FOR_ENTITY 0x9B10D2F10DC7C11E): attempted=1 applied=1 verified=1") != std::string::npos);
+        CHECK(rep.find("committedByte44=0x01") != std::string::npos);
+
+        kuro::PaynSprayCaptureReport pns{};
+        kuro::PaynSprayEvent ev{};
+        ev.kind = kuro::PaynSprayEventKind::TreeAddValidate;
+        ev.callerRva = 0x02ED6A01u;
+        pns.events.push_back(ev);
+        CHECK(kuro::formatPaynSprayReport(pns).find("[eviction/move caller; nested pairs]") != std::string::npos);
+    }
+}
+
+void testVehicleRegGamePnsAlt() {
+    // 1. Split target identity ScriptVM tier (2/2 anchors around 0x03DE1F10 TLS load)
+    {
+        mm::PeIdentity goodPe{};
+        goodPe.valid       = true;
+        goodPe.machine     = 0x8664u;
+        goodPe.coffStamp   = mm::kExpectedCoffStamp;
+        goodPe.sizeOfImage = mm::kExpectedPeImageSize;
+
+        const auto missVm = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 8u, 4u, 1u);
+        CHECK(missVm.coreMatched && missVm.vehicleRegMatched && !missVm.scriptVmMatched);
+        CHECK(missVm.scriptVmVa(mm::kRvaScriptCall) == 0u);
+        const auto fullVm = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 8u, 4u, 2u);
+        CHECK(fullVm.scriptVmMatched);
+        CHECK(fullVm.scriptVmVa(mm::kRvaScriptCall) == 0x143DE1F10ull);
+        CHECK(fullVm.scriptVmVa(mm::kRvaScriptCallSuffix) == 0x143DE1F2Eull);
+    }
+
+    // 2. Exact 14-qword Method_155 // func_3B079C argument layout (shared.cs:536188 + 0x143DE1F10 ABI)
+    {
+        const kuro::EntityHandle16 veh{0x1111222233334444ull, 0x5555666677778888ull};
+        const auto args = kuro::buildGamePnsMethod155Args(0x7FF001234560ull, veh);
+        CHECK(args[0]  == 0x7FF001234560ull);
+        CHECK(args[1]  == veh.lo);
+        CHECK(args[2]  == veh.hi);
+        CHECK(args[3]  == 0ull && args[4] == 0ull && args[5] == 0ull);
+        CHECK(args[6]  == 1ull);  // bGrabFromOtherScript = true
+        CHECK(args[7]  == 0ull && args[8] == 0ull);  // p8=0 single-char generic store
+        CHECK(args[9]  == 1ull);  // p9=1 official game HUD toast
+        CHECK(args[10] == 0ull);  // p10=0 free / 0x82F1E033
+        CHECK(args[11] == 0ull && args[12] == 0ull);
+        CHECK(args[13] == 0x59F0B5B9ull);
+    }
+
+    // 3. Destination preflight (park-first for initial verification):
+    //    no active car + <15 -> ALLOW; no active car + 15/15 -> REFUSE;
+    //    active car (even with Jason garage) -> REFUSE park-first; same-instId idempotent -> ALLOW
+    {
+        kuro::VehicleInfoSnapshot snap{};
+        kuro::PersonalVehicleSlotState tree{};
+        tree.inventoryLoaded = true;
+        tree.personalFound   = true;
+        tree.personalGuidLo  = 1ull;
+        tree.personalGuidHi  = 2ull;
+
+        bool hadActive = false, hasGarage = false;
+        uint32_t oldInst = 0u;
+        std::string reason;
+        CHECK(kuro::checkGamePnsDestinationPreflight(snap, tree, kuro::kCharHashJason, 0u,
+                                                     hadActive, oldInst, hasGarage, reason));
+        CHECK(!hadActive && !hasGarage);
+
+        kuro::PersonalVehicleSlotEntry suv{};
+        suv.slotHash        = kuro::kSlotIdVehicle3;
+        suv.found           = true;
+        suv.hasVehMeta      = true;
+        suv.vehMetaWords[2] = kuro::kCharHashJason;
+        suv.vehMetaWords[3] = 0xD7D1FB9Eu;
+        tree.slots.push_back(suv);
+
+        // Idempotent re-register of same active personal car is still allowed.
+        CHECK(kuro::checkGamePnsDestinationPreflight(snap, tree, kuro::kCharHashJason, 0xD7D1FB9Eu,
+                                                     hadActive, oldInst, hasGarage, reason));
+        CHECK(!hadActive);
+
+        // Different car while Jason's SUV is out -> refused park-first (even with garage present).
+        CHECK(!kuro::checkGamePnsDestinationPreflight(snap, tree, kuro::kCharHashJason, 0x12345678u,
+                                                      hadActive, oldInst, hasGarage, reason));
+        CHECK(hadActive && oldInst == 0xD7D1FB9Eu && !hasGarage);
+        CHECK(reason.find("Park your current personal car") != std::string::npos);
+
+        kuro::InventorySnapshotNode propRoot{};
+        propRoot.depth    = 1u;
+        propRoot.itemHash = kuro::kItemPropertyStorageJason;
+        kuro::InventorySnapshotNode garageNode{};
+        garageNode.depth    = 3u;
+        garageNode.slotHash = kuro::kSlotGaragePrimary;
+        garageNode.itemHash = kuro::kItemPropertyGarageContainer;
+        snap.propertyGarageNodes.push_back(propRoot);
+        snap.propertyGarageNodes.push_back(garageNode);
+        CHECK(!kuro::checkGamePnsDestinationPreflight(snap, tree, kuro::kCharHashJason, 0x12345678u,
+                                                      hadActive, oldInst, hasGarage, reason));
+        CHECK(hadActive && hasGarage);
+        CHECK(reason.find("Park your current personal car") != std::string::npos);
+
+        // With empty personal slot and 15/15 cars in garages -> refused at cap.
+        tree.slots.clear();
+        for (int i = 0; i < 15; ++i) {
+            kuro::InventorySnapshotNode car{};
+            car.depth            = 4u;
+            car.slotHash         = kuro::kSlotGarageVehicleList;
+            car.itemHash         = 0x20000000u + static_cast<uint32_t>(i);
+            car.hasVehMeta       = true;
+            car.vehMetaWords[3u] = 0xA0000001u + static_cast<uint32_t>(i);
+            snap.propertyGarageNodes.push_back(car);
+        }
+        CHECK(!kuro::checkGamePnsDestinationPreflight(snap, tree, kuro::kCharHashJason, 0x12345678u,
+                                                      hadActive, oldInst, hasGarage, reason));
+        CHECK(reason.find("15/15") != std::string::npos);
+    }
+
+    // 4. Observed-state completion evaluator (never completes on VM return alone; requires instId + slot + bind match)
+    {
+        kuro::PersonalVehicleSlotState tree{};
+        tree.inventoryLoaded = true;
+        tree.personalFound   = true;
+        kuro::PersonalVehicleSlotEntry sl{};
+        sl.slotHash        = kuro::kSlotIdVehicle2;
+        sl.found           = true;
+        sl.itemHash        = 0x207709B7u;
+        sl.guidLo          = 0x8000000000000000ull;
+        sl.guidHi          = 0xDEF55234904C3404ull;
+        sl.hasVehMeta      = true;
+        sl.vehMetaWords[2] = kuro::kCharHashJason;
+        sl.vehMetaWords[3] = 0x55456CD8u;
+        sl.vehMetaWords[6] = 0x2814E858u;
+        tree.slots.push_back(sl);
+
+        uint32_t sHash = 0u, iHash = 0u, stId = 0u;
+        uint64_t gLo = 0u, gHi = 0u;
+        CHECK(!kuro::evaluateGamePnsCompletion(tree, kuro::kCharHashJason, 0xC0000003u, 0x55456CD8u,
+                                               false, 0u, 0ull, 0ull, sHash, iHash, stId, gLo, gHi));
+        CHECK(!kuro::evaluateGamePnsCompletion(tree, kuro::kCharHashJason, 0xC0000003u, 0x55456CD8u,
+                                               true, 0xC0000003u, sl.guidLo, 999ull, sHash, iHash, stId, gLo, gHi));
+        CHECK(kuro::evaluateGamePnsCompletion(tree, kuro::kCharHashJason, 0xC0000003u, 0x55456CD8u,
+                                              true, 0xC0000003u, sl.guidLo, sl.guidHi, sHash, iHash, stId, gLo, gHi));
+        CHECK(sHash == kuro::kSlotIdVehicle2 && iHash == 0x207709B7u && stId == 0x2814E858u);
+
+        // Blocker 1 regression: half-zero GUIDs ({0, hi} or {lo, 0}) MUST be rejected even if bind readback matches!
+        tree.slots[0].guidLo = 0ull;
+        tree.slots[0].guidHi = 0xDEF55234904C3404ull;
+        CHECK(!kuro::evaluateGamePnsCompletion(tree, kuro::kCharHashJason, 0xC0000003u, 0x55456CD8u,
+                                               true, 0xC0000003u, 0ull, 0xDEF55234904C3404ull, sHash, iHash, stId, gLo, gHi));
+        tree.slots[0].guidLo = 0x8000000000000000ull;
+        tree.slots[0].guidHi = 0ull;
+        CHECK(!kuro::evaluateGamePnsCompletion(tree, kuro::kCharHashJason, 0xC0000003u, 0x55456CD8u,
+                                               true, 0xC0000003u, 0x8000000000000000ull, 0ull, sHash, iHash, stId, gLo, gHi));
+    }
+
+    // 5. Full fake-host + fake-VM controller tests (preflight gates, tracker strip, VM args, fault latch, separation)
+    {
+        struct PnsHostMock {
+            bool     saveInProgress     = false;
+            bool     failSaveNative     = false;
+            uint32_t threadId           = 0x00001234u;
+            uint32_t scriptHash         = 0x5B5EEFFEu;
+            uint32_t trackerMod         = 0x11223344u;
+            bool     failTrackerRemove  = false;
+            int      trackerRemoveCalls = 0;
+            int      hotwireClearCalls  = 0;
+            uint32_t liveChar           = kuro::kCharHashJason;
+        };
+        static PnsHostMock g_pm{};
+        g_pm = {};
+
+        vise_host_api_v1 host{};
+        host.size      = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.query_capability = [](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+            *out = (std::string_view(cap.data ? cap.data : "", cap.len) == "natives") ? 1 : 0;
+            return VISE_OK;
+        };
+        host.resolve_native_name = [](void*, vise_str_view_t, uint64_t*) -> vise_status_t {
+            return VISE_ERR_NOT_FOUND;
+        };
+        host.invoke_native = [](void*, uint64_t hash, vise_native_ctx_v1* ctx) -> vise_status_t {
+            ctx->return_count = 1u;
+            ctx->returns[0]   = 0ull;
+            if (hash == kuro::kNatMiscIsSaveInProgress) {
+                if (g_pm.failSaveNative) return VISE_ERR_INTERNAL;
+                ctx->returns[0] = g_pm.saveInProgress ? 1ull : 0ull;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatScriptGetIdOfThisThread) {
+                ctx->returns[0] = g_pm.threadId;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatScriptGetHashOfThisScript) {
+                ctx->returns[0] = g_pm.scriptHash;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatScriptGetIdOfThisThread) {
+                ctx->returns[0] = 0x00001234ull;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatScriptGetHashOfThisScript) {
+                ctx->returns[0] = 0x5B5EEFFEull;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehGetCurrentModInSlot) {
+                ctx->returns[0] = g_pm.trackerMod;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehRemoveModItem) {
+                ++g_pm.trackerRemoveCalls;
+                if (!g_pm.failTrackerRemove) g_pm.trackerMod = 0u;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehSetNeedsHotwired) {
+                ++g_pm.hotwireClearCalls;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatPlayerGetCharHash) {
+                ctx->returns[0] = g_pm.liveChar;
+                return VISE_OK;
+            }
+            return VISE_OK;
+        };
+
+        class FakeVm final : public kuro::IScriptVmInvoker {
+        public:
+            kuro::ScriptVmProbeResult nextProbe{};
+            kuro::ScriptVmInvokeResult nextInvoke{};
+            int probeCalls = 0;
+            int invokeCalls = 0;
+            std::array<uint64_t, 14u> lastArgs{};
+
+            FakeVm() {
+                nextProbe.failStage          = kuro::ScriptVmProbeStage::Ready;
+                nextProbe.tlsOk              = true;
+                nextProbe.tlsIdxReadOk       = true;
+                nextProbe.tlsSlotUsed        = 16u;
+                nextProbe.validCtxMatches    = 1u;
+                nextProbe.slotsScanned       = 128u;
+                nextProbe.ctxAddr               = 0x7FF00010000ull;
+                nextProbe.ctxStateBefore        = 1u;
+                nextProbe.frameHeadroomOk       = true;
+                nextProbe.argStackOk            = true;
+                nextProbe.ownerThreadId         = 0x00001234u;
+                nextProbe.ownerScriptHash       = 0x5B5EEFFEu;
+                nextProbe.expectedThreadId      = 0x00001234u;
+                nextProbe.expectedScriptHash    = 0x5B5EEFFEu;
+                nextProbe.threadIdentityMatched = true;
+                nextProbe.rootProgram           = 0x7FF00020000ull;
+                nextProbe.storyModesProgram  = 0x7FF00030000ull;
+                nextProbe.codeSize           = 0x0044C5CFu;
+                nextProbe.bytecodeMatched    = true;
+                nextProbe.managerTypeMatched = true;
+                nextProbe.managerTypePtr     = 0x7FF00040000ull;
+                nextProbe.heapScanComplete   = true;
+                nextProbe.heapScanBytes      = 0x00400000ull;
+                nextProbe.managerMatchCount  = 1u;
+                nextProbe.managerObjPtr      = 0x7FF00050000ull;
+                nextProbe.managerActiveChar  = kuro::kCharHashJason;
+                nextProbe.inFlightCount      = 0;
+                nextProbe.detail             = "fake ready";
+
+                nextInvoke.entered     = true;
+                nextInvoke.faulted     = false;
+                nextInvoke.stateBefore = 1u;
+                nextInvoke.stateAfter  = 2u;
+                nextInvoke.detail      = "fake ok";
+            }
+
+            kuro::ScriptVmProbeResult probeManager(const mm::TargetImageMatch&,
+                                                   uint32_t,
+                                                   uint32_t expectedThreadId,
+                                                   uint32_t expectedScriptHash) noexcept override {
+                ++probeCalls;
+                auto res = nextProbe;
+                res.expectedThreadId      = expectedThreadId;
+                res.expectedScriptHash    = expectedScriptHash;
+                res.threadIdentityMatched = (expectedThreadId != 0u && res.ownerThreadId == expectedThreadId &&
+                                             expectedScriptHash != 0u && res.ownerScriptHash == expectedScriptHash);
+                return res;
+            }
+            kuro::ScriptVmInvokeResult invokeMethod155(const mm::TargetImageMatch&,
+                                                       const kuro::ScriptVmProbeResult&,
+                                                       const std::array<uint64_t, 14u>& args) noexcept override {
+                ++invokeCalls;
+                lastArgs = args;
+                return nextInvoke;
+            }
+        };
+
+        FakeVm fakeVm;
+        kuro::GamePnsRegController ctrl(&host, &fakeVm);
+
+        mm::TargetImageMatch tgt{};
+        tgt.coreMatched = tgt.matched = tgt.unlockMatched = tgt.vehicleDiagMatched = tgt.vehicleRegMatched = tgt.scriptVmMatched = true;
+        tgt.imageBase   = 0x140000000ull;
+        tgt.sizeOfImage = mm::kExpectedPeImageSize;
+
+        kuro::PersonalVehicleSlotState inv{};
+        inv.inventoryLoaded = true;
+        inv.personalFound   = true;
+        inv.personalGuidLo  = 1ull;
+        inv.personalGuidHi  = 2ull;
+
+        auto makeSnap = [&]() {
+            kuro::VehicleInfoSnapshot s{};
+            s.inventoryLoaded          = true;
+            s.playerPed                = {0xAAAAull, 0xBBBBull};
+            s.hasPlayerInvId           = true;
+            s.playerInvId              = 0xC0000003u;
+            s.currentVeh               = {0x1111ull, 0x2222ull};
+            s.hasModelHash             = true;
+            s.modelHash                = 0xD955DFF62D34D472ull;
+            s.hasVehClass              = true;
+            s.vehClass                 = 6;
+            s.hasDriveable             = true;
+            s.driveable                = true;
+            s.hasIsBigVehicle          = true;
+            s.isBigVehicle             = false;
+            s.decorIneligible          = {true, true, false, false, false};
+            s.decorForceTracker        = {true, true, false, false, false};
+            s.decorBlocked50B8         = {true, true, false, false, false};
+            s.decorUnregistered        = {true, true, false, false, false};
+            s.decorRegistered          = {true, true, false, false, false};
+            s.hasTransportFlag60       = true;
+            s.transportFlag60          = false;
+            s.entityItemBinding.probed = true;
+            s.decorInstanceId          = {true, true, false, false, 0};
+            s.hasTrackerModItem        = true;
+            s.trackerModItem           = 0x11223344u;
+            s.hasActiveCharHash        = true;
+            s.activeCharHash           = kuro::kCharHashJason;
+            return s;
+        };
+
+        std::string fb;
+        CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, true, 1000u, fb));
+        CHECK(fb.find("Native v5.1") != std::string::npos && fakeVm.invokeCalls == 0 && ctrl.session().hasBeforeSnap);
+
+        g_pm.saveInProgress = true;
+        CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 1000u, fb));
+        CHECK(fb.find("save is currently in progress") != std::string::npos && fakeVm.invokeCalls == 0);
+        g_pm.saveInProgress = false;
+
+        fakeVm.nextProbe.inFlightCount = 1;
+        CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 1000u, fb));
+        CHECK(fb.find("script VM preflight") != std::string::npos && g_pm.trackerRemoveCalls == 0 && fakeVm.invokeCalls == 0);
+        fakeVm.nextProbe.inFlightCount = 0;
+
+        // Async tracker removal (PR #29): if tracker stays present synchronously, controller enters StrippingTracker,
+        // waits without invoking Method_155, then invokes Method_155 automatically once the tracker clears on a later tick!
+        g_pm.failTrackerRemove = true;
+        CHECK(ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 1000u, fb));
+        CHECK(ctrl.isBusy() && ctrl.session().phase == kuro::GamePnsRegPhase::StrippingTracker && fakeVm.invokeCalls == 0);
+        bool doneStrip = true;
+        // Still present at +200ms -> stays in StrippingTracker, zero VM calls
+        CHECK(!ctrl.tickFollowUp(tgt, 1200u, false, doneStrip, fb));
+        CHECK(ctrl.session().phase == kuro::GamePnsRegPhase::StrippingTracker && fakeVm.invokeCalls == 0);
+        // Never clears by timeout (1000 + 2500ms) -> aborts cleanly BEFORE VM call!
+        CHECK(ctrl.tickFollowUp(tgt, 3600u, false, doneStrip, fb) && !doneStrip && !ctrl.isBusy());
+        CHECK(fb.find("aborted before VM call") != std::string::npos && fakeVm.invokeCalls == 0);
+
+        // Async tracker clears on next poll (+150ms) -> transitions seamlessly to Method_155 + Polling in ONE press!
+        g_pm.trackerMod = 0x11223344u;
+        CHECK(ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 1500u, fb));
+        CHECK(ctrl.session().phase == kuro::GamePnsRegPhase::StrippingTracker && fakeVm.invokeCalls == 0);
+        g_pm.trackerMod = 0u;  // simulates async inventory removal landing on next tick
+        CHECK(!ctrl.tickFollowUp(tgt, 1650u, false, doneStrip, fb));
+        CHECK(ctrl.session().phase == kuro::GamePnsRegPhase::Polling && fakeVm.invokeCalls == 1);
+        ctrl.cancel("reset after async tracker test");
+
+        g_pm.failTrackerRemove = false;
+        g_pm.trackerMod = 0x11223344u;
+
+        CHECK(ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 2000u, fb));
+        CHECK(ctrl.isBusy() && fakeVm.invokeCalls == 2 && g_pm.trackerMod == 0u);
+        CHECK(fakeVm.lastArgs[0] == 0x7FF00050000ull && fakeVm.lastArgs[1] == 0x1111ull &&
+              fakeVm.lastArgs[2] == 0x2222ull && fakeVm.lastArgs[13] == 0x59F0B5B9ull);
+
+        const std::string rep = kuro::formatGamePnsRegReport(ctrl.session());
+        CHECK(rep.find("path=GamePns_Method155") != std::string::npos);
+        CHECK(rep.find("vmProbe: stage=ready recheck=1 tlsOk=1(slot=16 validCtx=1 scanned=128") != std::string::npos);
+        CHECK(rep.find("vmProbeRaw: tlsBlock=") != std::string::npos);
+        CHECK(rep.find("tid=0x00001234[exp=0x00001234]") != std::string::npos);
+        CHECK(rep.find("scriptHash=0x5B5EEFFE[exp=0x5B5EEFFE] idMatch=1") != std::string::npos);
+        CHECK(rep.find("vmCall(0x03DE1F10 -> 0x0E8E47D1:0x3B079C): attempted=1 entered=1 faulted=0 state=1->2") != std::string::npos);
+        CHECK(rep.find("[13]=0x59F0B5B9") != std::string::npos);
+
+        bool doneOk = true;
+        CHECK(ctrl.tickFollowUp(tgt, 2300u, true, doneOk, fb) && !doneOk && !ctrl.isBusy());
+        CHECK(fb.find("Story Lock") != std::string::npos && fb.find("reload backup save") != std::string::npos);
+
+        // Blocker 4 regression: mid-flight character change after Method_155 MUST warn to reload backup save!
+        g_pm.trackerMod = 0x11223344u;
+        CHECK(ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 2500u, fb) && ctrl.isBusy());
+        g_pm.liveChar = kuro::kCharHashLucia;
+        CHECK(ctrl.tickFollowUp(tgt, 2800u, false, doneOk, fb) && !doneOk && !ctrl.isBusy());
+        CHECK(fb.find("Method_155 already invoked; reload backup save") != std::string::npos);
+        g_pm.liveChar = kuro::kCharHashJason;
+
+        // Blocker 2 regression: missing thread identity native fails closed BEFORE any tracker removal or VM call
+        g_pm.trackerMod         = 0x11223344u;
+        const int remBeforeTid  = g_pm.trackerRemoveCalls;
+        const int invBeforeTid  = fakeVm.invokeCalls;
+        g_pm.threadId           = 0u;
+        CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 2900u, fb));
+        CHECK(fb.find("thread identity") != std::string::npos &&
+              g_pm.trackerRemoveCalls == remBeforeTid && fakeVm.invokeCalls == invBeforeTid);
+        g_pm.threadId           = 0x00001234u;
+
+        fakeVm.nextInvoke.stateAfter = 1u;
+        fakeVm.nextInvoke.detail     = "state != 2";
+        CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 3000u, fb));
+        CHECK(ctrl.isVmFaultLatched() && fb.find("do NOT save") != std::string::npos);
+        const int callsBeforeLatch = fakeVm.invokeCalls;
+        CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 4000u, fb));
+        CHECK(fb.find("latched OFF") != std::string::npos && fakeVm.invokeCalls == callsBeforeLatch);
+    }
+}
+
+void testPr28BindingClassifierVmGuardsAndToastFix() {
+    // 1. Four-state EntityItemBindingDiag classifier matrix (all 7 combinations)
+    {
+        kuro::EntityItemBindingDiag b{};
+        CHECK(b.state() == kuro::EntityItemBindState::Unavailable && !b.bound() && !b.isSentinelUnbound());
+        CHECK(std::string(kuro::entityItemBindStateLabel(b)) == "UNAVAILABLE");
+
+        // All-zero unbound
+        b.probed = true;
+        CHECK(b.state() == kuro::EntityItemBindState::Unbound && !b.bound() && !b.isSentinelUnbound());
+        CHECK(std::string(kuro::entityItemBindStateLabel(b)) == "UNBOUND");
+
+        // Engine unbound sentinel {0xFFFFFFFF, 0, 0}
+        b.invId = 0xFFFFFFFFu;
+        CHECK(b.state() == kuro::EntityItemBindState::Unbound && !b.bound() && b.isSentinelUnbound());
+        CHECK(std::string(kuro::entityItemBindStateLabel(b)) == "UNBOUND (sentinel)");
+
+        // Valid bound (invId != 0 && != 0xFFFFFFFF && BOTH GUID halves nonzero)
+        b.invId  = 0xC0000003u;
+        b.guidLo = 0x0000000080000000ull;
+        b.guidHi = 0x9C738CEFEBC7E966ull;
+        CHECK(b.state() == kuro::EntityItemBindState::Bound && b.bound() && !b.isSentinelUnbound());
+        CHECK(std::string(kuro::entityItemBindStateLabel(b)) == "BOUND");
+
+        // Malformed: valid invId + zero guidLo
+        b.guidLo = 0ull;
+        CHECK(b.state() == kuro::EntityItemBindState::Malformed && !b.bound());
+        CHECK(std::string(kuro::entityItemBindStateLabel(b)) == "MALFORMED");
+
+        // Malformed: valid invId + zero guidHi
+        b.guidLo = 0x0000000080000000ull;
+        b.guidHi = 0ull;
+        CHECK(b.state() == kuro::EntityItemBindState::Malformed && !b.bound());
+
+        // Malformed: invId == 0 with nonzero GUID
+        b.invId  = 0u;
+        b.guidHi = 0x1234ull;
+        CHECK(b.state() == kuro::EntityItemBindState::Malformed && !b.bound());
+
+        // Malformed: sentinel invId == 0xFFFFFFFF with nonzero GUID
+        b.invId = 0xFFFFFFFFu;
+        CHECK(b.state() == kuro::EntityItemBindState::Malformed && !b.bound());
+
+        // Dump v5 formatting prints UNBOUND (sentinel) and MALFORMED explicitly
+        kuro::VehicleInfoSnapshot snapSent{};
+        snapSent.targetVeh                = {1ull, 2ull};
+        snapSent.entityItemBinding.probed = true;
+        snapSent.entityItemBinding.invId  = 0xFFFFFFFFu;
+        const std::string sentDump = kuro::formatVehicleInfoReport(snapSent);
+        CHECK(sentDump.find("UNBOUND (sentinel) invId=0xFFFFFFFF") != std::string::npos);
+
+        kuro::VehicleInfoSnapshot snapMal = snapSent;
+        snapMal.entityItemBinding.guidHi  = 0xBEEFull;
+        const std::string malDump = kuro::formatVehicleInfoReport(snapMal);
+        CHECK(malDump.find("MALFORMED invId=0xFFFFFFFF") != std::string::npos);
+    }
+
+    // 2. Controller enforcement: sentinel passes binding gate; malformed & playerInvId=0xFFFFFFFF refuse zero-mutation;
+    //    partial-mutation warning fires if same-tick recheck fails after tracker strip
+    {
+        struct BindMock {
+            uint32_t trackerMod = 0x3A402C7Eu;
+            int trackerRemoveCalls = 0;
+        };
+        static BindMock g_bm{};
+        g_bm = {};
+
+        vise_host_api_v1 host{};
+        host.size      = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.query_capability = [](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+            *out = (std::string_view(cap.data ? cap.data : "", cap.len) == "natives") ? 1 : 0;
+            return VISE_OK;
+        };
+        host.resolve_native_name = [](void*, vise_str_view_t, uint64_t*) -> vise_status_t {
+            return VISE_ERR_NOT_FOUND;
+        };
+        host.invoke_native = [](void*, uint64_t hash, vise_native_ctx_v1* ctx) -> vise_status_t {
+            ctx->return_count = 1u;
+            ctx->returns[0]   = 0ull;
+            if (hash == kuro::kNatScriptGetIdOfThisThread) {
+                ctx->returns[0] = 0x00001234ull;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatScriptGetHashOfThisScript) {
+                ctx->returns[0] = 0x5B5EEFFEull;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehGetCurrentModInSlot) {
+                ctx->returns[0] = g_bm.trackerMod;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatVehRemoveModItem) {
+                ++g_bm.trackerRemoveCalls;
+                g_bm.trackerMod = 0u;
+                return VISE_OK;
+            }
+            if (hash == kuro::kNatPlayerGetCharHash) {
+                ctx->returns[0] = kuro::kCharHashJason;
+                return VISE_OK;
+            }
+            return VISE_OK;
+        };
+
+        class SequenceVm final : public kuro::IScriptVmInvoker {
+        public:
+            kuro::ScriptVmProbeResult firstProbe{};
+            kuro::ScriptVmProbeResult secondProbe{};
+            bool useSecond = false;
+            int probeCalls = 0;
+            int invokeCalls = 0;
+
+            SequenceVm() {
+                firstProbe.failStage          = kuro::ScriptVmProbeStage::Ready;
+                firstProbe.tlsOk              = true;
+                firstProbe.validCtxMatches    = 1u;
+                firstProbe.ctxAddr               = 0x7FF00010000ull;
+                firstProbe.ctxStateBefore        = 1u;
+                firstProbe.frameHeadroomOk       = true;
+                firstProbe.argStackOk            = true;
+                firstProbe.ownerThreadId         = 0x00001234u;
+                firstProbe.ownerScriptHash       = 0x5B5EEFFEu;
+                firstProbe.expectedThreadId      = 0x00001234u;
+                firstProbe.expectedScriptHash    = 0x5B5EEFFEu;
+                firstProbe.threadIdentityMatched = true;
+                firstProbe.storyModesProgram     = 0x7FF00030000ull;
+                firstProbe.bytecodeMatched    = true;
+                firstProbe.managerTypeMatched = true;
+                firstProbe.heapScanComplete   = true;
+                firstProbe.managerMatchCount  = 1u;
+                firstProbe.managerObjPtr      = 0x7FF00050000ull;
+                firstProbe.managerActiveChar  = kuro::kCharHashJason;
+                firstProbe.inFlightCount      = 0;
+                firstProbe.detail             = "ok";
+                secondProbe = firstProbe;
+            }
+
+            kuro::ScriptVmProbeResult probeManager(const mm::TargetImageMatch&,
+                                                   uint32_t,
+                                                   uint32_t,
+                                                   uint32_t) noexcept override {
+                ++probeCalls;
+                return (useSecond && probeCalls % 2 == 0) ? secondProbe : firstProbe;
+            }
+            kuro::ScriptVmInvokeResult invokeMethod155(const mm::TargetImageMatch&,
+                                                       const kuro::ScriptVmProbeResult&,
+                                                       const std::array<uint64_t, 14u>&) noexcept override {
+                ++invokeCalls;
+                kuro::ScriptVmInvokeResult r{};
+                r.entered = true; r.stateBefore = 1u; r.stateAfter = 2u; r.detail = "ok";
+                return r;
+            }
+        };
+
+        SequenceVm vm;
+        kuro::GamePnsRegController pns(&host, &vm);
+        kuro::VehicleRegController v51(&host);
+
+        mm::TargetImageMatch tgt{};
+        tgt.coreMatched = tgt.matched = tgt.unlockMatched = tgt.vehicleDiagMatched = tgt.vehicleRegMatched = tgt.scriptVmMatched = true;
+        tgt.imageBase   = 0x140000000ull;
+        tgt.sizeOfImage = mm::kExpectedPeImageSize;
+        v51.ensureProbed();
+
+        kuro::PersonalVehicleSlotState inv{};
+        inv.inventoryLoaded = true;
+        inv.personalFound   = true;
+        inv.personalGuidLo  = 1ull;
+        inv.personalGuidHi  = 2ull;
+
+        auto makeBaseSnap = [&]() {
+            kuro::VehicleInfoSnapshot s{};
+            s.inventoryLoaded          = true;
+            s.playerPed                = {0xAAAAull, 0xBBBBull};
+            s.hasPlayerInvId           = true;
+            s.playerInvId              = 0xC0000003u;
+            s.currentVeh               = {0x1111ull, 0x2222ull};
+            s.hasModelHash             = true;
+            s.modelHash                = 0x4BAA0F622BBAB2ADull;
+            s.hasVehClass              = true;
+            s.vehClass                 = 2;
+            s.hasDriveable             = true;
+            s.driveable                = true;
+            s.hasIsBigVehicle          = true;
+            s.isBigVehicle             = false;
+            s.decorIneligible          = {true, true, false, false, false};
+            s.decorForceTracker        = {true, true, false, false, false};
+            s.decorBlocked50B8         = {true, true, false, false, false};
+            s.decorUnregistered        = {true, true, false, false, false};
+            s.decorRegistered          = {true, true, false, false, false};
+            s.hasTransportFlag60       = true;
+            s.transportFlag60          = false;
+            s.entityItemBinding.probed = true;
+            s.decorInstanceId          = {true, true, false, false, 0};
+            s.hasTrackerModItem        = true;
+            s.trackerModItem           = 0x3A402C7Eu;
+            s.hasActiveCharHash        = true;
+            s.activeCharHash           = kuro::kCharHashJason;
+            return s;
+        };
+
+        std::string fb;
+
+        // playerInvId == 0xFFFFFFFF refused fail-closed on BOTH Native v5.1 and Game PnS
+        auto badInvSnap = makeBaseSnap();
+        badInvSnap.playerInvId = 0xFFFFFFFFu;
+        CHECK(!v51.beginRegistration(tgt, badInvSnap, 100u, fb));
+        CHECK(fb.find("player inventory ID") != std::string::npos && g_bm.trackerRemoveCalls == 0);
+        CHECK(!pns.beginRegistration(tgt, badInvSnap, &inv, false, false, 100u, fb));
+        CHECK(fb.find("player inventory ID") != std::string::npos && g_bm.trackerRemoveCalls == 0 && vm.invokeCalls == 0);
+
+        // Malformed binding tuple refused fail-closed with ZERO mutations on BOTH controllers
+        auto malSnap = makeBaseSnap();
+        malSnap.entityItemBinding.invId  = 0xC0000003u;
+        malSnap.entityItemBinding.guidLo = 0ull;
+        malSnap.entityItemBinding.guidHi = 0x12345678ull;
+        CHECK(!v51.beginRegistration(tgt, malSnap, 200u, fb));
+        CHECK(fb.find("malformed entity item binding") != std::string::npos && g_bm.trackerRemoveCalls == 0);
+        CHECK(!pns.beginRegistration(tgt, malSnap, &inv, false, false, 200u, fb));
+        CHECK(fb.find("malformed entity item binding") != std::string::npos && g_bm.trackerRemoveCalls == 0 && vm.invokeCalls == 0);
+
+        // Engine unbound sentinel {0xFFFFFFFF, 0, 0} PASSES binding gate on BOTH Native v5.1 and Game PnS!
+        auto sentSnap = makeBaseSnap();
+        sentSnap.entityItemBinding.invId  = 0xFFFFFFFFu;
+        sentSnap.entityItemBinding.guidLo = 0ull;
+        sentSnap.entityItemBinding.guidHi = 0ull;
+        CHECK(!v51.beginRegistration(tgt, sentSnap, 250u, fb));
+        CHECK(fb.find("vehicle_storage_personal container not found") != std::string::npos &&
+              fb.find("already bound") == std::string::npos && g_bm.trackerRemoveCalls == 0);
+        CHECK(pns.beginRegistration(tgt, sentSnap, &inv, false, false, 300u, fb));
+        CHECK(pns.isBusy() && vm.invokeCalls == 1 && g_bm.trackerRemoveCalls == 1);
+        pns.cancel("test reset");
+
+        // Same-tick re-check failure after tracker removal emits explicit partial-mutation WARNING
+        g_bm.trackerMod         = 0x3A402C7Eu;
+        g_bm.trackerRemoveCalls = 0;
+        vm.probeCalls           = 0;
+        vm.useSecond            = true;
+        vm.secondProbe.frameHeadroomOk = false;
+        vm.secondProbe.failStage       = kuro::ScriptVmProbeStage::FrameHeadroomInsufficient;
+        vm.secondProbe.detail          = "frame headroom low";
+        CHECK(!pns.beginRegistration(tgt, sentSnap, &inv, false, false, 400u, fb));
+        CHECK(g_bm.trackerRemoveCalls == 1 && vm.invokeCalls == 1);
+        CHECK(fb.find("WARNING: tracker/decor/hotwire already mutated") != std::string::npos);
+        CHECK(pns.session().vmProbe.isRecheck);
+
+        // ScriptVmProbeResult::readyForCall rejects every new safety guard individually
+        kuro::ScriptVmProbeResult p = vm.firstProbe;
+        CHECK(p.readyForCall(kuro::kCharHashJason));
+        p.validCtxMatches = 2u; CHECK(!p.readyForCall(kuro::kCharHashJason)); p.validCtxMatches = 1u;
+        p.threadIdentityMatched = false; CHECK(!p.readyForCall(kuro::kCharHashJason)); p.threadIdentityMatched = true;
+        p.ownerThreadId = 0x9999u; CHECK(!p.readyForCall(kuro::kCharHashJason)); p.ownerThreadId = 0x00001234u;
+        p.ownerScriptHash = 0x1111u; CHECK(!p.readyForCall(kuro::kCharHashJason)); p.ownerScriptHash = 0x5B5EEFFEu;
+        p.frameHeadroomOk = false; CHECK(!p.readyForCall(kuro::kCharHashJason)); p.frameHeadroomOk = true;
+        p.argStackOk = false; CHECK(!p.readyForCall(kuro::kCharHashJason)); p.argStackOk = true;
+        p.heapScanComplete = false; CHECK(!p.readyForCall(kuro::kCharHashJason)); p.heapScanComplete = true;
+        CHECK(p.readyForCall(kuro::kCharHashJason));
+
+        // Blocker 3 regression: inner-loop VirtualQuery failure after 1 candidate MUST set complete=false!
+        {
+            alignas(8) uint8_t fakeHeap[1024]{};
+            alignas(8) uint8_t fakeF18[0x20]{};
+            alignas(8) uint8_t fakeF20[0x20]{};
+            const uintptr_t fakeTypePtr = 0x00007FF012345600ull;
+            const uintptr_t heapBase    = reinterpret_cast<uintptr_t>(fakeHeap);
+            const uintptr_t objAddr     = heapBase + 16u;
+            const uintptr_t f18Addr     = reinterpret_cast<uintptr_t>(fakeF18);
+            const uintptr_t f20Addr     = reinterpret_cast<uintptr_t>(fakeF20);
+            std::memcpy(fakeHeap + 16u, &fakeTypePtr, sizeof(uintptr_t));
+            std::memcpy(fakeHeap + 16u + kuro::kScriptManagerOffRecordMap, &f18Addr, sizeof(uintptr_t));
+            std::memcpy(fakeHeap + 16u + kuro::kScriptManagerOffInFlight,  &f20Addr, sizeof(uintptr_t));
+
+            struct HeapQueryCfg {
+                uintptr_t base        = 0u;
+                bool      failInitial = false;
+                bool      failSecond  = false;
+            };
+            static HeapQueryCfg g_hq{};
+
+            auto fakeQuery = [](uintptr_t addr, kuro::HeapRegionInfo& out) noexcept -> bool {
+                out = {};
+                if (g_hq.failInitial) return false;
+                if (addr == g_hq.base) {
+                    out.baseAddress    = g_hq.base;
+                    out.allocationBase = g_hq.base;
+                    out.regionSize     = 512u;
+                    out.readableRw     = true;
+                    return true;
+                }
+                if (addr == g_hq.base + 512u) {
+                    if (g_hq.failSecond) return false;
+                    // Distinct next allocation ends walk cleanly
+                    out.baseAddress    = g_hq.base + 512u;
+                    out.allocationBase = g_hq.base + 512u;
+                    out.regionSize     = 512u;
+                    out.readableRw     = true;
+                    return true;
+                }
+                return false;
+            };
+
+            // Case A: clean end of allocation (next region has different allocationBase) -> matchCount=1, complete=true
+            g_hq = {heapBase, false, false};
+            kuro::HeapScanResult cleanScan{};
+            uintptr_t budget = 2048u;
+            kuro::scanHeapForManagerWithQuery(heapBase, fakeTypePtr, budget, fakeQuery, cleanScan);
+            CHECK(cleanScan.complete && cleanScan.matchCount == 1u && cleanScan.firstObj == objAddr);
+
+            // Case B: inner-loop VirtualQuery failure AFTER finding 1 candidate -> complete=false (NEVER falsely unique!)
+            g_hq = {heapBase, false, true};
+            kuro::HeapScanResult partialScan{};
+            budget = 2048u;
+            kuro::scanHeapForManagerWithQuery(heapBase, fakeTypePtr, budget, fakeQuery, partialScan);
+            CHECK(!partialScan.complete && partialScan.matchCount == 1u);
+
+            // Case C: initial VirtualQuery failure -> complete=false
+            g_hq = {heapBase, true, false};
+            kuro::HeapScanResult initFailScan{};
+            budget = 2048u;
+            kuro::scanHeapForManagerWithQuery(heapBase, fakeTypePtr, budget, fakeQuery, initFailScan);
+            CHECK(!initFailScan.complete && initFailScan.matchCount == 0u);
+
+            // Case D: budget exhausted mid-region after 1 candidate -> complete=false
+            g_hq = {heapBase, false, false};
+            kuro::HeapScanResult budgetScan{};
+            budget = 500u;
+            kuro::scanHeapForManagerWithQuery(heapBase, fakeTypePtr, budget, fakeQuery, budgetScan);
+            CHECK(!budgetScan.complete && budgetScan.matchCount == 1u);
+        }
+    }
+
+    // 3. BackbufferSyncState blank-first-toast regression test (gen 0 pre-paint -> gen 1 first toast MUST redraw)
+    {
+        kuro::BackbufferSyncState bb{};
+        CHECK(kuro::shouldRedrawBackbuffer(bb, 0u));
+        kuro::markBackbufferRendered(bb, 0u);
+        CHECK(!kuro::shouldRedrawBackbuffer(bb, 0u));   // repeated empty paint skips redraw
+        CHECK(kuro::shouldRedrawBackbuffer(bb, 1u));    // FIRST real toast (gen 1) MUST redraw (no gen0->1 collision!)
+        kuro::markBackbufferRendered(bb, 1u);
+        CHECK(!kuro::shouldRedrawBackbuffer(bb, 1u));   // repeated gen 1 paint skips redraw
+        kuro::invalidateBackbuffer(bb);
+        CHECK(kuro::shouldRedrawBackbuffer(bb, 1u));    // released backbuffer redraws even at same gen
+    }
+
+    // 4. Actionable short refusal toast mapping (all concise enough for 280px toast pill)
+    {
+        const std::pair<const char*, const char*> cases[] = {
+            {"Refused: active character already has a personal car in slotid_vehicle_3", "Park personal car first"},
+            {"Refused: vehicle entity is already bound to another inventory item", "Car already bound"},
+            {"Refused: malformed entity item binding tuple (invId=0xC0000003)", "Bad vehicle bind state"},
+            {"Refused (script VM preflight): No active game script VM context found across TLS slots 0..127", "Game script unavailable"},
+            {"Refused: a game save is currently in progress", "Wait for save to finish"},
+            {"Story Lock blocked Register Current Car", "Story Lock active"},
+            {"Enable DevMode = true in KuroMDRenu.ini", "DevMode required"},
+            {"Vehicle registration already in progress", "Register busy - wait"},
+            {"Refused: persistent vehicle storage is at cap (15/15)", "Garage cap full (15/15)"},
+            {"Game PnS poll timed out after 12000ms", "Poll timeout - reload save"},
+            {"Story Lock interrupted Game PnS registration poll [WARNING: Method_155 already invoked; reload backup save]", "Partial change - reload save"},
+            {"Refused (same-tick VM re-check): frame headroom low [WARNING: tracker/decor/hotwire already mutated; reload backup save]", "Partial change - reload save"},
+            {"script_call(0x03DE1F10) failed — Game PnS path latched OFF; do NOT save", "VM fault - do NOT save"},
+            {"Refused (script VM preflight): could not read active script thread identity", "Game script unavailable"},
+            {"Refused: vehicle has a locked high-end tracker (0xBCD8A25F)", "High-end locked tracker"},
+            {"Refused: vehicle has a protected story/exclusive instance ID (0xFBC312FD)", "Protected story vehicle"},
+        };
+        for (const auto& kv : cases) {
+            const std::string got = kuro::shortRegRefusalToast(kv.first, true);
+            CHECK(got == kv.second);
+            CHECK(got.size() <= 28u);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2826,6 +5865,13 @@ int main() {
     testExperimentalVehicleRegistration();
     testWin98UiOverhaulHelpers();
     testCriminalProfileSyncAndClarity();
+    testVise05VehicleDiagAndPaynSprayObserver();
+    testVise052Abi16HooksGating();
+    testVehicleRegV3TrackerModsAndDiagUpgrades();
+    testVehicleDiagV5AndPaynSprayV3();
+    testVehicleRegV5DeepTraceParity();
+    testVehicleRegGamePnsAlt();
+    testPr28BindingClassifierVmGuardsAndToastFix();
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

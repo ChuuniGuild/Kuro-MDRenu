@@ -494,6 +494,13 @@ bool parseUnifiedConfigText(std::string_view text,
                         return false;
                     }
                     fresh.cameraDumpKey = vk;
+                } else if (key == "paynsprayobskey" || key == "paynspray_obs_key") {
+                    int vk = 0;
+                    if (!parseOptionalHotkeyStrict(val, vk)) {
+                        setErr(errorOut, "invalid paynSprayObsKey on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                    fresh.paynSprayObsKey = vk;
                 } else if (key == "cameraautograb" || key == "camera_auto_grab") {
                     if (!parseBoolStrict(val, fresh.cameraAutoGrab)) {
                         setErr(errorOut, "invalid boolean for cameraAutoGrab on line " + std::to_string(lineNo));

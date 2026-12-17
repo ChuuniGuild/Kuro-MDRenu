@@ -95,7 +95,7 @@ OverlayRect monitorBoundsForWindow(HWND game) noexcept {
 struct PaintState {
     OverlaySnapshot snap;
     uint64_t generation = 0;
-    uint64_t backbufferGeneration = 0;
+    BackbufferSyncState backbufferSync{};
     HDC backDc = nullptr;
     HBITMAP backBmp = nullptr;
     HGDIOBJ oldBackBmp = nullptr;
@@ -176,7 +176,7 @@ struct PaintState {
         }
         backW = 0;
         backH = 0;
-        backbufferGeneration = 0;
+        invalidateBackbuffer(backbufferSync);
     }
 
     void releaseResources() noexcept {
@@ -1059,13 +1059,13 @@ bool ensureBackbufferRendered(HDC screenDc, PaintState& st) {
         st.oldBackBmp = SelectObject(st.backDc, st.backBmp);
         st.backW = kPanelWidth;
         st.backH = kPanelHeight;
-        st.backbufferGeneration = 0;
+        invalidateBackbuffer(st.backbufferSync);
     }
 
-    // Re-render into the offscreen memory DC only when the snapshot generation advanced.
-    if (st.backbufferGeneration != st.generation || st.backbufferGeneration == 0) {
+    // Re-render into the offscreen memory DC only when invalid or the snapshot generation advanced.
+    if (shouldRedrawBackbuffer(st.backbufferSync, st.generation)) {
         drawPanel(st.backDc, st);
-        st.backbufferGeneration = st.generation ? st.generation : 1u;
+        markBackbufferRendered(st.backbufferSync, st.generation);
     }
     return true;
 }
@@ -1073,7 +1073,7 @@ bool ensureBackbufferRendered(HDC screenDc, PaintState& st) {
 struct ToastPaintState {
     std::string text;
     uint64_t generation = 0;
-    uint64_t backbufferGeneration = 0;
+    BackbufferSyncState backbufferSync{};
     HDC backDc = nullptr;
     HBITMAP backBmp = nullptr;
     HGDIOBJ oldBackBmp = nullptr;
@@ -1092,7 +1092,7 @@ struct ToastPaintState {
             DeleteObject(backBmp);
             backBmp = nullptr;
         }
-        backbufferGeneration = 0;
+        invalidateBackbuffer(backbufferSync);
     }
 
     void releaseResources() noexcept {
@@ -1120,11 +1120,11 @@ bool ensureToastBackbufferRendered(HDC screenDc, ToastPaintState& st) {
             return false;
         }
         st.oldBackBmp = SelectObject(st.backDc, st.backBmp);
-        st.backbufferGeneration = 0;
+        invalidateBackbuffer(st.backbufferSync);
     }
-    if (st.backbufferGeneration != st.generation || st.backbufferGeneration == 0) {
+    if (shouldRedrawBackbuffer(st.backbufferSync, st.generation)) {
         drawToast(st.backDc, st);
-        st.backbufferGeneration = st.generation ? st.generation : 1u;
+        markBackbufferRendered(st.backbufferSync, st.generation);
     }
     return true;
 }

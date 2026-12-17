@@ -9,9 +9,12 @@ namespace kuro {
 
 inline constexpr int kCharacterCount = 2;
 inline constexpr int kProfileCount = 5;
-inline constexpr int kMaxRows = 10;
+inline constexpr int kMaxRows = 12;
 inline constexpr const char* kDevModeWarning =
     "Don't report issues with this on unless told to do so.";
+// Non-vehicle DevMode dump tools (Unlock Polls/Snapshot, Camera State/Auto-Grab/Trace, Cyberpunk WIP)
+// are disabled during focused vehicle diagnostics so only relevant vehicle tools & hotkeys remain active.
+inline constexpr bool kEnableLegacyDevDumps = false;
 
 enum class Page { Home, Criminal, Focus, PlayerControl, CameraFix, ToolsUnlocks, CyberpunkWip };
 enum class RowKind { Link, Choice, Adjust, Toggle, Action, Info };
@@ -41,6 +44,8 @@ enum class ActionType {
     DumpUnlockSnapshot,
     DumpVehicleInfo,
     RegisterCurrentVehicle,
+    RegisterCurrentVehiclePns,
+    TogglePaynSprayObserver,
     DumpCameraSnapshot,
     ToggleCameraTraceRecord,
     ToggleCameraAutoGrab,
@@ -117,8 +122,17 @@ struct ToolsUnlocksView {
     int64_t     bankBalance         = 0;
     bool        pollRecording       = false;
     uint32_t    pollRemainingSec    = 0u;
-    bool        vehicleRegReady     = false;
-    bool        vehicleRegBusy      = false;
+    bool        vehicleRegReady       = false;
+    bool        vehicleRegBusy        = false;
+    bool        vehicleRegPnsReady    = false;
+    bool        vehicleRegPnsBusy     = false;
+    bool        vehicleRegPnsFaulted  = false;
+    bool        paynSprayObsReady     = false;
+    bool        paynSprayObsActive   = false;
+    uint32_t    paynSprayObsElapsedS = 0u;
+    uint32_t    paynSprayObsEvents   = 0u;
+    std::string paynSprayObsKeyLabel = "F8";
+    bool        viseTracerAvailable  = false;
     std::string unlockEngineDetail;
 };
 
