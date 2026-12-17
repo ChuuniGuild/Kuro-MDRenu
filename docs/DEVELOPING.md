@@ -11,17 +11,19 @@ KuroMDRenu.asi (single VISE v0.6.0/v0.5.2/v0.5.0/v0.4.0/v0.3.2 DLL, zero ViceHoo
 ├── src/main.cpp          Single VISE_PLUGIN_ENTRY / SHUTDOWN / onScriptTick
 ├── src/overlay.cpp       Double-buffered Win32/GDI overlay + bottom-center toast pill
 ├── kuro_core (STATIC)
-│   ├── types.h           Version, PE identity, 56 unique 1.0.2.1 byte anchors
-│   ├── target_image.*    8-tier split target identity (core, CameraFix, Unlock, Bank, Poll, CameraDiag, VehReg, PaynSprayObs, ScriptVM)
+│   ├── types.h           Version, PE identity, 61 unique 1.0.2.1 byte anchors
+│   ├── target_image.*    9-tier split target identity (core, CameraFix, Unlock/Bank/Poll, CameraDiag, VehDiag, VehReg, PaynSprayObs, ScriptVM, PlateCompat)
 │   ├── coexistence.*     Kuro slot + legacy PCV2 v2 / CFX1 v1 slots + module checks
-│   ├── config.*          Unified KuroMDRenu.ini strict parser + .vise-hot plugin dir resolver
-│   ├── menu_model.*      7-page UI state machine (Home, Criminal, Focus, PC2, CF, Tools/Unlocks, DevMode Cyberpunk WIP)
+│   ├── config.*          Unified KuroMDRenu.ini strict parser, surgical toggle saver + 1 Hz watcher, .vise-hot plugin dir resolver
+│   ├── menu_model.*      UI state machine (Home, Criminal, Focus, PC2, No Forced Cam, Tools/Unlocks, DevMode Saved Vehicles + subpages, DevMode Cyberpunk WIP)
 │   ├── game_bridge.*     FeatureService + Story Lock + DevMode gating + IIntegratedSubmodules
 │   ├── vise_game.cpp     Lazy-probed VISE bridge for Story/Criminal/Focus/Hotwire
 │   ├── unlocks.*         Cleanroom g_unlock_mgr + 4-tier BuckMe direct CInventory tx + poll table
+│   ├── saved_vehicles/*  Separate Kuro vehicle store (plugins\KuroSavedVehicles\vehicles.json), async VISE::_CREATE_VEHICLE spawner, isolated 5-anchor plate_compat
 │   ├── vehicle_diag.*    Read-only DevMode vehicle/storage/mods/KeysObj snapshot dumper
-│   ├── vehicle_reg.*     Experimental DevMode Native v5.1 car registration (ItemDB + vehMeta + _SET_ITEM_FOR_ENTITY)
-│   ├── vehicle_reg_pns.* Alternate DevMode Game PnS car registration (script VM 0x03DE1F10 -> gamemodes.story000::func_3B079C)
+│   ├── vehicle_reg.*     Shared vehicle-registration helpers (ItemDB, eligibility, slot/stored-state helpers) for active Method_155 paths (Forced button/runtime retired)
+│   ├── vehicle_reg_pns.* Live Register Current Car path (script VM 0x03DE1F10 -> gamemodes.story000::func_3B079C)
+│   ├── vehicle_reg_pns_dev.* Isolated DevMode Register Car - Native (Dev) clone of Method_155 path
 │   ├── paynspray_diag.*  Read-only DevMode Pay 'n' Spray 65k surgical ring + 96B def sample formatter
 │   ├── camera_diag.*     DevMode camera state dumper + -10s..+10s auto-grabbing rolling call/window diff tracer
 │   ├── integration.*     PlayerControlHost + CameraFix status/scope adapters
@@ -48,12 +50,12 @@ Design rule: keep business logic, state machines, config parsing, and policy pur
 2. **First `onScriptTick`**:
    - Run `coexistence.checkFirstTickModules()` (`GetModuleHandleW` for `PlayerControl.asi` / `CameraFix.asi`).
    - Wait until `host.has_natives()` is true (offline hosts like `vise-sdk-host.exe` stay cleanly idle/fail-closed).
-   - Run one-shot lazy native probes across Kuro, `pc2_core`, and `cf_core`.
+   - Run one-shot lazy native probes across Kuro, `pc2_core`, `cf_core`, and `saved_vehicles`.
    - Recover any pending `pc2::ReloadHandoff`.
    - Attempt one-shot CameraFix detour install strictly AFTER live probe + coexistence + `cameraDetourMatched`.
 3. **Steady-state `onScriptTick`**:
    - Poll menu input -> `MenuModel::handle` -> `FeatureService::apply` -> `MenuInputGuard::update`.
-   - Auto-reload `KuroMDRenu.ini` at 1 Hz (fail-closed on malformed INI).
+   - Auto-reload `KuroMDRenu.ini` when its write time or size changes (`UnifiedConfigWatcher`, checked at 1 Hz; fail-closed on malformed INI). Kuro's own setting saves are announced to the watcher, so they never trigger a reload.
    - Tick `FeatureService` (Focus + Story-Lock-gated Criminal locks).
    - Tick `PlayerControlHost` (independent of Story Lock; all-false input when menu is open) and publish handoff.
    - Tick `CameraFixController` (gated by Story Lock via `effectiveCameraScope`).
@@ -70,7 +72,7 @@ No C++ exception may ever cross `VISE_PLUGIN_ENTRY`, `onScriptTick`, or `VISE_PL
 ### VISE v0.6.0 Compatibility & Hot-Reload Notes
 - **C ABI 1.7 (`sdk/vise/vise.h`, `sdk/vise/vise.hpp`)** synced from VISE v0.6.0 (`read_log` / `"log_read"` capability). `VISE_PLUGIN_ENTRY` clamps `info->abi_minor = std::min(host->abi_minor, VISE_ABI_MINOR)` so the same binary negotiates ABI 1.7 on VISE v0.6.0, ABI 1.6 on VISE v0.5.2, ABI 1.5 on VISE v0.5.0, and ABI 1.1 on VISE v0.4.0 / v0.3.2.
 - **Dynamic Native Tracer bridge**: `src/paynspray_diag.cpp` resolves `vise_core_get_native_tracer_bridge` dynamically via `GetModuleHandleW(L"vise_core.dll")` + `GetProcAddress`, keeping **zero** static import of `vise_core.dll` so older hosts and `vise-sdk-host.exe` load cleanly (`native_tracer.hpp` ABI unchanged in v0.6.0).
-- **Hook-collision check (v0.6.0)**: **0/56 RVA patch collisions** between VISE v0.6.0 code-range detours and all 56 Kuro anchors (shared RVAs `0x03E95DE0`, `0x02EDE700`, `0x03338D40`, and `0x03DE1F10` are read/call-only in both VISE and Kuro). Never use VISE's `NearHook` helper for Kuro detours (clobbers `rdx`); Kuro currently uses its register-preserving `X64Detour` atomic near-relay (VISE ABI 1.6+ also adds host-managed `register_hook`/`unregister_hook` for future Windows x64 hooks).
+- **Hook-collision check (v0.6.0/v0.6.2)**: **0/61 RVA patch collisions** between VISE v0.6.x code-range detours and all 61 Kuro anchors (shared RVAs `0x03E95DE0`, `0x02EDE700`, `0x03338D40`, `0x03DE1F10`, and the 5 `plate_compat` RVAs are read/call-only in both VISE and Kuro). Never use VISE's `NearHook` helper for Kuro detours (clobbers `rdx`); Kuro currently uses its register-preserving `X64Detour` atomic near-relay (VISE ABI 1.6+ also adds host-managed `register_hook`/`unregister_hook` for future Windows x64 hooks).
 - **Native tracer restore note**: VISE v0.5.x's `ViseNativeTracerApiV1` exposes `is_enabled`/`set_enabled` without a filter/flag getter, and in live testing `trace_mods=1, dedup_ms=0` caused severe overhead with `game_hook_active=0`. The Pay 'n' Spray Observer therefore leaves the VISE native tracer **OFF** by default.
 
 ### Live Diagnostic Capture Safety
@@ -130,7 +132,14 @@ Story Lock always boots **ON** and is session-only (never persisted OFF). Classi
 ## 6. Config, Input Suppression & Overlay Rules
 
 - **Config**: strict validation on reload (`parseUnifiedConfigText` rejects unknown sections, unknown keys, numeric overflows, and invalid typed values, mutating `out` only on complete success). Never silently reset typos to defaults or enable features on parse error. Never persist `storyLock = false`.
-- **Input suppression**: `MenuInputGuard` patches only the host executable's `USER32!GetAsyncKeyState` IAT slot lazily while the menu is open, preserves the configured menu hotkey, masks VISE XInput D-Pad + A/B/X, and keeps the 400 ms Escape release latch so closing the menu cannot open the pause screen. Do not install WndProc or RawInput hooks.
+- **Criminal Profile locks** use the character index on `ToggleLock` to select `[CriminalProfile] jasonLock` or `luciaLock`. Boot and reload seed only these booleans. A missing character record invalidates its pin. Loss of the player or a script tick gap of at least two seconds clears both pins. The first readable tick with a player present captures score and condition without writing. Story Lock gates menu changes and subsequent restores.
+- **Persisted menu toggles**: the toggles listed in `PersistedSetting` (`config.h`) are written back to `KuroMDRenu.ini` the moment they change. `FeatureService::apply` calls `IIntegratedSubmodules::persistMenuSetting`, and the host saves through `saveUnifiedConfigSetting`, which:
+  - rewrites **only the toggled setting's line(s)** inside the existing file (alias and legacy section/key names, comments, blank lines, line endings, BOM, key order, DevMode, hotkeys, tuning, and `workshopIds` are preserved byte for byte), adding the line to its section when missing and appending the section when that is missing too;
+  - creates the full canonical file with `serializeUnifiedConfigText` when no INI exists yet, from `configForSave(lastDiskCfg, live)` so everything except the toggles comes from the last state read from disk;
+  - **refuses to write** when the file on disk fails the strict parse or cannot be read (never clobber a broken or hand-edited INI with defaults);
+  - strict-parses its own result before writing, writes `KuroMDRenu.ini.tmp`, flushes it, and replaces `KuroMDRenu.ini` in one step (never truncated in place).
+  After a save the host assigns `lastDiskCfg = save.onDisk` and calls `iniWatcher.accept(save)`, so the 1 Hz `UnifiedConfigWatcher` never hot-reloads Kuro's own write; before a save it applies a still-pending external edit (`iniWatcher.pending`) first. To persist a new toggle: add it to `PersistedSetting`, `kPersistedSettingActions`, its layout in `config.cpp`, the reload merge, and the tests. Story Lock and `DevMode` are never persisted settings; a hand-written `storyLock = false` is rewritten to `true` on the next save.
+- **Input suppression**: `MenuInputGuard` patches only the host executable's `USER32!GetAsyncKeyState` IAT slot lazily while the menu is open, preserves the configured menu hotkey, masks VISE XInput D-Pad + A/B/X, and keeps the 400 ms Escape release latch so closing the menu cannot open the pause screen. After a successful live probe, it also disables 38 conflicting PAD actions in groups 0 and 2 each open tick. Let these expire on close without enabling controls owned by other plugins. Do not install WndProc or RawInput hooks.
 - **Gameplay feature input**: while `model.open` is true, feed all-false input to gameplay controllers and reset edge pollers so no held input leaks or fires stale rising edges on close.
 - **Documented vehicle-force oddity**: merged Kuro currently defaults to `vehicleForceType = 1`; type `0` has been observed to leave vehicles unresponsive only in the merged host while the standalone accepts both. This is documented as a runtime oddity, not patched in the force handler.
 - **Overlay**: keep all layout/invalidation math in `overlay_policy.*` (unit-tested). Always draw into the offscreen memory-DC backbuffer and `BitBlt` completed frames in `WM_PAINT`. Never call `InvalidateRect` unconditionally from `WM_TIMER`. Place the menu top-left (`gameRc.left + 16, gameRc.top + 16`), clamped onscreen.
@@ -158,8 +167,8 @@ Run the full offline pipeline with:
 
 It executes in order:
 1. CMake configure + Release x64 build (`/W4 /WX /utf-8`, static CRT `/MT`).
-2. `kuro_tests.exe`, `pc2_tests.exe`, `cf_tests.exe`, and `ctest --output-on-failure`.
-3. `python tools\verify_native_map.py` (94 unique native IDs + `VISE::_SHOW_HINT`, 52 unique anchors against target exe, PE identity, forbidden pattern scan; honors `KURO_NATIVE_MAP` and `KURO_TARGET_EXE`).
+2. `kuro_tests.exe`, `pc2_tests.exe`, `cf_tests.exe`, `saved_vehicles_tests.exe`, `kuro_tests.exe --check-ini KuroMDRenu.ini` (the shipped INI must strict-parse), and `ctest --output-on-failure` (4/4).
+3. `python tools\verify_native_map.py` (127 unique native IDs + `VISE::_SHOW_HINT` + `VISE::_CREATE_VEHICLE`, 61 unique anchors against target exe, PE identity, forbidden pattern scan; honors `KURO_NATIVE_MAP` and `KURO_TARGET_EXE`).
 4. `kuro_preview.exe` (renders all 7 menu page PNGs under `assets\`).
 5. `vise-sdk-host.exe` smoke test (load, init, ticks, clean unload; honored via `VISE_SDK_HOST`).
 6. PE export/import verification (`vise_plugin_init`, `vise_plugin_shutdown`, zero `ViceHook` or `vise_core.dll` static import).
@@ -179,3 +188,34 @@ It executes in order:
 - **DON'T** call `SET_PED_CAN_RAGDOLL(false)` on release/disable or drop `true` early in the vehicle cinematic setter detour.
 - **DON'T** repaint the GDI overlay unconditionally on a timer or draw directly to the window DC.
 - **DON'T** bypass `IS_SPECIAL_ABILITY_ENABLED` or persist Story Lock OFF.
+
+## Vehicle registration on 1.0.2.1 (historical Forced note)
+
+A successful inventory transaction and a bound entity did not establish personal
+ownership. The direct add-op at RVA 0x02EBA520 produced a personal root with
+byte +0x44 clear in both failed captures. The passing transaction used the
+tree constructor at 0x01113190 (sets +0x44 at 0x011131D4). In shared.cs,
+func_06E0E4 line 20183 tests the child flag before evaluating its owner.
+One failed car retained its state, another lost the registry entry referenced
+by metadata. The registry ID is at +0x10. The leading mask is not an ID.
+
+Even constructing an equivalent tree would leave script bookkeeping unproven.
+In gamemodes.story000.cs, func_3B079C lines 220404-407 registers work in f_20.
+The func_3A1A82 callback constructs a record and inserts it into the type 1233
+manager's f_18 at lines 150699-703. On load, func_3A4101 lines 216193-224
+rebuilds records from f_B8->f_30->f_10 and additional saved data. No equivalent
+callback or saved-record update exists in the old inventory-only sequence.
+This explains the choice of script cooperation. The exact serializer filter
+and actual live dictionary membership were not measured.
+
+Historical note (retired): the DevMode `Register Car - Forced (Exp)` menu button
+and `Runtime::vehReg` wiring were retired in favor of the promoted live
+`Register Current Car` (`src/vehicle_reg_pns.h/.cpp`) and isolated DevMode
+`Register Car - Native (Dev)` (`src/vehicle_reg_pns_dev.h/.cpp`) paths, plus the
+separate non-save-mutating `Saved Vehicles` garage (`src/saved_vehicles/`). The
+shared pure helper definitions in `src/vehicle_reg.h/.cpp` remain for the two
+active Method_155 registration paths.
+
+Live acceptance for `Register Current Car` and `Register Car - Native (Dev)`
+requires a green personal-vehicle icon, personal garage treatment, and respawn
+after save/reload; offline tests do not establish live runtime outcomes.

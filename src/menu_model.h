@@ -16,7 +16,25 @@ inline constexpr const char* kDevModeWarning =
 // are disabled during focused vehicle diagnostics so only relevant vehicle tools & hotkeys remain active.
 inline constexpr bool kEnableLegacyDevDumps = false;
 
-enum class Page { Home, Criminal, Focus, PlayerControl, CameraFix, ToolsUnlocks, CyberpunkWip };
+enum class Page {
+    Home,
+    Criminal,
+    Focus,
+    PlayerControl,
+    CameraFix,
+    SavedVehicles,
+    SavedVehicleDetail,
+    SavedVehicleNamePrompt,
+    SavedVehicleDeleteConfirm,
+    ToolsUnlocks,
+    CyberpunkWip,
+};
+
+enum class NamePromptMode : uint8_t {
+    None = 0,
+    SaveNew,
+    RenameExisting,
+};
 enum class RowKind { Link, Choice, Adjust, Toggle, Action, Info };
 
 enum class ActionType {
@@ -43,12 +61,27 @@ enum class ActionType {
     ToggleUnlockPollRecord,
     DumpUnlockSnapshot,
     DumpVehicleInfo,
-    RegisterCurrentVehicle,
     RegisterCurrentVehiclePns,
+    RegisterCurrentVehiclePnsDev,
     TogglePaynSprayObserver,
     DumpCameraSnapshot,
     ToggleCameraTraceRecord,
     ToggleCameraAutoGrab,
+    SaveCurrentVehicle,
+    SavedVehiclesPrevPage,
+    SavedVehiclesNextPage,
+    OpenSavedVehicleDetail,
+    OpenSavedVehicleRename,
+    SavedVehiclePickPreset,
+    SavedVehiclePickChar,
+    SavedVehicleNameBackspace,
+    SavedVehicleNameClear,
+    CommitSavedVehicleName,
+    CancelSavedVehicleName,
+    SpawnSavedVehicle,
+    OverwriteSavedVehicle,
+    OpenSavedVehicleDeleteConfirm,
+    ConfirmDeleteSavedVehicle,
     ReloadConfig,
 };
 
@@ -122,12 +155,13 @@ struct ToolsUnlocksView {
     int64_t     bankBalance         = 0;
     bool        pollRecording       = false;
     uint32_t    pollRemainingSec    = 0u;
-    bool        vehicleRegReady       = false;
-    bool        vehicleRegBusy        = false;
-    bool        vehicleRegPnsReady    = false;
-    bool        vehicleRegPnsBusy     = false;
-    bool        vehicleRegPnsFaulted  = false;
-    bool        paynSprayObsReady     = false;
+    bool        vehicleRegPnsReady       = false;
+    bool        vehicleRegPnsBusy        = false;
+    bool        vehicleRegPnsFaulted     = false;
+    bool        vehicleRegPnsDevReady    = false;
+    bool        vehicleRegPnsDevBusy     = false;
+    bool        vehicleRegPnsDevFaulted  = false;
+    bool        paynSprayObsReady        = false;
     bool        paynSprayObsActive   = false;
     uint32_t    paynSprayObsElapsedS = 0u;
     uint32_t    paynSprayObsEvents   = 0u;
@@ -136,10 +170,30 @@ struct ToolsUnlocksView {
     std::string unlockEngineDetail;
 };
 
+struct SavedVehicleSummary {
+    std::string name;
+    std::string modelLabel;
+    std::string plateText;
+    uint32_t    modCount   = 0u;
+    uint32_t    lightCount = 0u;
+};
+
+struct SavedVehiclesView {
+    bool                             loaded             = true;
+    bool                             writable           = true;
+    bool                             captureReady       = false;
+    bool                             spawnReady         = false;
+    bool                             plateTextSupported = false;
+    bool                             spawnBusy          = false;
+    bool                             inVehicle          = false;
+    std::string                      errorDetail;
+    std::vector<SavedVehicleSummary> entries;
+};
+
 struct FeatureView {
     std::array<CharacterView, kCharacterCount> characters{};
     StoryState story;
-    bool storyBlocked = false;   // Gates Criminal Profile, CameraFix, and Unlock writes (never PlayerControl, Focus, or Hotwire Bypass)
+    bool storyBlocked = false;   // Gates Criminal Profile, CameraFix, Unlock writes, and Saved Vehicle Spawn
     bool criminalAvailable = false;
     bool focusAvailable = false;
     bool focusEnabled = false;
@@ -149,6 +203,7 @@ struct FeatureView {
     float focusMeter = 0.0f;
     PlayerControlView playerControl;
     CameraFixView cameraFix;
+    SavedVehiclesView savedVehicles;
     ToolsUnlocksView toolsUnlocks;
     std::string status;
 };
@@ -182,6 +237,7 @@ struct MenuAction {
     int character = -1;
     int index = 0;
     float value = 0.0f;
+    std::string targetName;
 };
 
 class MenuModel {
@@ -189,6 +245,13 @@ public:
     bool open = false;
     Page page = Page::Home;
     int selected = 0;
+    int savedVehiclesPage = 0;
+    std::string selectedSavedVehicleName;
+    NamePromptMode namePromptMode = NamePromptMode::None;
+    std::string namePromptOriginalName;
+    std::string namePromptDraft;
+    int namePromptPresetIdx = 0;
+    int namePromptCharIdx = 0;
     std::array<int, kCharacterCount> profilePick{};
     std::array<float, kCharacterCount> scorePick{};
     std::array<bool, kCharacterCount> profileKnown{};

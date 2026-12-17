@@ -143,6 +143,13 @@ inline constexpr uint32_t kRvaScriptLoadedProgramCount = 0x0AB76988u;  // Diagno
 inline constexpr uint32_t kRvaScriptYoungHeap          = 0x0ABCE178u;  // Script VM young heap base pointer
 inline constexpr uint32_t kRvaScriptOldHeap            = 0x0ABCE1E8u;  // Script VM old heap base pointer
 
+// Saved Vehicles plate compatibility tier (5 additional 16B anchors; 61 unique anchors total; reuses kRvaVehHandleToEntity + kRvaVehIdToInvComp):
+inline constexpr uint32_t kRvaVehEcsToVisualC16        = 0x04EC8C40u;  // uintptr_t(uint32_t ecsHandle) -> C16 visual comp (+0x08 tagged owner)
+inline constexpr uint32_t kRvaPlateDataFromOwner       = 0x0037D880u;  // uintptr_t(void* taggedOwner) -> CPlateData (0x90 bytes)
+inline constexpr uint32_t kRvaPlateSetText             = 0x038A34C0u;  // int(void* plateData, const char* text, int, int maxLen)
+inline constexpr uint32_t kRvaPlateGetDecodedText      = 0x012941F0u;  // const char*(void* plateData) -> decoded 8-char plate string
+inline constexpr uint32_t kRvaPlateApplyShader         = 0x03D3B2B0u;  // void(void* taggedOwner, void* plateData) -> uploads plate glyphs to shader
+
 // Byte-verified SwissTable & StoryCharacterRecord layout (proven from 0x141B36C20 & 0x1451CCAF0)
 inline constexpr uint32_t kMgrOffConfigObj      = 0x140u;
 inline constexpr uint32_t kMgrOffBucketCount    = 0x148u;
@@ -495,6 +502,31 @@ inline constexpr std::array<uint8_t, 21> kBytesScriptCall = {
 inline constexpr std::array<uint8_t, 16> kBytesScriptCallSuffix = {
     0x4Cu, 0x89u, 0xCBu, 0x44u, 0x89u, 0xC5u, 0x49u, 0x89u,
     0xD6u, 0x44u, 0x8Bu, 0xB8u, 0x48u, 0x03u, 0x00u, 0x00u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesVehEcsToVisualC16 = {
+    0x89u, 0xC8u, 0x25u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x3Du,
+    0x00u, 0x00u, 0x04u, 0x00u, 0x75u, 0x3Au, 0x81u, 0xE1u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesPlateDataFromOwner = {
+    0x48u, 0x83u, 0xE1u, 0xF0u, 0x48u, 0x8Bu, 0x41u, 0x28u,
+    0x48u, 0x85u, 0xC0u, 0x74u, 0x12u, 0x8Bu, 0x88u, 0x54u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesPlateSetText = {
+    0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x54u, 0x56u, 0x57u,
+    0x55u, 0x53u, 0x48u, 0x83u, 0xB9u, 0x88u, 0x00u, 0x00u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesPlateGetDecodedText = {
+    0x48u, 0x8Bu, 0x81u, 0x88u, 0x00u, 0x00u, 0x00u, 0x48u,
+    0x8Du, 0x91u, 0x80u, 0x00u, 0x00u, 0x00u, 0x48u, 0x89u
+};
+
+inline constexpr std::array<uint8_t, 16> kBytesPlateApplyShader = {
+    0x48u, 0x83u, 0xE1u, 0xF0u, 0x48u, 0x8Bu, 0x41u, 0x28u,
+    0x48u, 0x85u, 0xC0u, 0x74u, 0x15u, 0x49u, 0x89u, 0xD0u
 };
 
 enum class Scope : uint8_t {

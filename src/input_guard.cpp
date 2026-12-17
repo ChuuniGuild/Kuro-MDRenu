@@ -1,4 +1,5 @@
 #include "input_guard.h"
+#include "vise.hpp"
 
 #include <windows.h>
 
@@ -8,6 +9,43 @@
 namespace mm {
 
 namespace {
+
+constexpr uint64_t kDisableControlAction = 0xF863094301664992ull;
+
+// PAD takes case-insensitive JOAAT hashes, not virtual keys or button indices.
+constexpr uint32_t actionHash(std::string_view name) noexcept {
+    uint32_t hash = 0;
+    for (char c : name) {
+        hash += static_cast<uint32_t>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+        hash += hash << 10;
+        hash ^= hash >> 6;
+    }
+    hash += hash << 3;
+    hash ^= hash >> 11;
+    return hash + (hash << 15);
+}
+
+// VISE 0.6.2 trainer menu actions. Leave look, steering and pause alone.
+constexpr uint32_t kMenuActions[] = {
+    actionHash("INPUT_PHONE"), actionHash("INPUT_CELLPHONE_CANCEL"),
+    actionHash("INPUT_GAME_MENU_UP"), actionHash("INPUT_GAME_MENU_DOWN"),
+    actionHash("INPUT_GAME_MENU_LEFT"), actionHash("INPUT_GAME_MENU_RIGHT"),
+    actionHash("INPUT_GAME_MENU_ACCEPT"), actionHash("INPUT_GAME_MENU_CANCEL"),
+    actionHash("INPUT_GAME_MENU_OPTION"),
+    actionHash("INPUT_GAME_MENU_TAB_LEFT"), actionHash("INPUT_GAME_MENU_TAB_RIGHT"),
+    actionHash("INPUT_FRONTEND_UP"), actionHash("INPUT_FRONTEND_DOWN"),
+    actionHash("INPUT_FRONTEND_LEFT"), actionHash("INPUT_FRONTEND_RIGHT"),
+    actionHash("INPUT_FRONTEND_ACCEPT"), actionHash("INPUT_FRONTEND_CANCEL"),
+    actionHash("INPUT_FRONTEND_X"), actionHash("INPUT_FRONTEND_Y"),
+    actionHash("INPUT_HUD_SPECIAL"), actionHash("INPUT_SPECIAL_ABILITY"),
+    actionHash("INPUT_JUMP"), actionHash("INPUT_SPRINT"), actionHash("INPUT_ENTER"),
+    actionHash("INPUT_ATTACK"), actionHash("INPUT_AIM"), actionHash("INPUT_RELOAD"),
+    actionHash("INPUT_MELEE_ATTACK_LIGHT"), actionHash("INPUT_MELEE_ATTACK_HEAVY"),
+    actionHash("INPUT_OPEN_WHEEL_MENU"), actionHash("INPUT_COVER"),
+    actionHash("INPUT_CONTEXT"), actionHash("INPUT_CONTEXT_Y"),
+    actionHash("INPUT_VEH_ATTACK"), actionHash("INPUT_VEH_AIM"),
+    actionHash("INPUT_VEH_EXIT"), actionHash("INPUT_VEH_HORN"), actionHash("INPUT_VEH_HANDBRAKE"),
+};
 
 using GetAsyncKeyStateFn = SHORT(WINAPI*)(int);
 
@@ -299,6 +337,34 @@ void HostKeyIatGuard::uninstall() noexcept {
         // Another plugin chained over the host IAT slot: keep passthrough orig intact and pin module.
         chainedOnUninstall_ = true;
         (void)pinSelfModuleForSafety();
+    }
+}
+
+void MenuActionGuard::probe(const vise::Host& host) noexcept {
+    api_ = nullptr;
+    uint64_t resolved = 0;
+    if (host.has_natives() &&
+        host.resolve_native_name("PAD::DISABLE_CONTROL_ACTION", &resolved) == VISE_OK &&
+        resolved == kDisableControlAction) {
+        api_ = host.get();
+    }
+}
+
+void MenuActionGuard::update(bool menuOpen) noexcept {
+    // These disables expire each frame. Never force-enable another plugin's controls.
+    if (!menuOpen || !api_) return;
+    const vise::Host host(api_);
+    if (!host.has_natives()) return;
+    for (int32_t group : {0, 2}) {
+        for (uint32_t action : kMenuActions) {
+            vise::NativeCall call{};
+            call.push_i32(group);
+            call.push_u32(action);
+            call.push_bool(true);
+            if (host.invoke_native(kDisableControlAction, call) != VISE_OK) {
+                return; // Stop this batch. A transient error can recover next tick.
+            }
+        }
     }
 }
 

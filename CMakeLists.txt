@@ -53,11 +53,15 @@ add_library(kuro_core STATIC
     src/loader_guard.cpp
     src/overlay_policy.cpp
     src/paynspray_diag.cpp
+    src/saved_vehicles/plate_compat.cpp
+    src/saved_vehicles/saved_vehicles.cpp
+    src/saved_vehicles/saved_vehicles_store.cpp
     src/target_image.cpp
     src/unlocks.cpp
     src/vehicle_diag.cpp
     src/vehicle_reg.cpp
     src/vehicle_reg_pns.cpp
+    src/vehicle_reg_pns_dev.cpp
     src/vise_game.cpp
 )
 target_include_directories(kuro_core PUBLIC src sdk/vise)
@@ -99,6 +103,13 @@ if(MSVC)
     target_compile_options(cf_tests PRIVATE /W4 /WX /utf-8)
 endif()
 add_test(NAME cf_tests COMMAND cf_tests)
+
+add_executable(saved_vehicles_tests tests/test_saved_vehicles.cpp)
+target_link_libraries(saved_vehicles_tests PRIVATE kuro_core pc2_core cf_core user32)
+if(MSVC)
+    target_compile_options(saved_vehicles_tests PRIVATE /W4 /WX /utf-8)
+endif()
+add_test(NAME saved_vehicles_tests COMMAND saved_vehicles_tests)
 
 add_executable(kuro_preview tools/preview.cpp src/overlay.cpp)
 target_link_libraries(kuro_preview PRIVATE kuro_core pc2_core cf_core user32 gdi32 gdiplus)

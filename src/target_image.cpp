@@ -92,7 +92,8 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
                                              uint32_t vehicleDiagVerified,
                                              uint32_t vehicleRegVerified,
                                              uint32_t paynSprayObsVerified,
-                                             uint32_t scriptVmVerified) noexcept {
+                                             uint32_t scriptVmVerified,
+                                             uint32_t plateCompatVerified) noexcept {
     TargetImageMatch out{};
     out.anchorsVerified             = coreVerified;
     out.cameraAnchorsVerified       = cameraVerified;
@@ -102,6 +103,7 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
     out.vehicleRegAnchorsVerified   = vehicleRegVerified;
     out.paynSprayObsAnchorsVerified = paynSprayObsVerified;
     out.scriptVmAnchorsVerified     = scriptVmVerified;
+    out.plateCompatAnchorsVerified  = plateCompatVerified;
 
     if (!matchesExpectedPeIdentity(id) || imageBase == 0u) {
         out.detail             = "PE identity mismatch; failing closed";
@@ -112,6 +114,7 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
         out.vehicleRegDetail   = "PE identity mismatch; DevMode VehicleReg disabled";
         out.paynSprayObsDetail = "PE identity mismatch; DevMode Pay 'n' Spray observer disabled";
         out.scriptVmDetail     = "PE identity mismatch; DevMode Game PnS ScriptVM disabled";
+        out.plateCompatDetail  = "PE identity mismatch; Saved Vehicles plate text disabled";
         return out;
     }
 
@@ -128,6 +131,7 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
         out.vehicleRegDetail   = "core anchors mismatched; DevMode VehicleReg disabled";
         out.paynSprayObsDetail = "core anchors mismatched; DevMode Pay 'n' Spray observer disabled";
         out.scriptVmDetail     = "core anchors mismatched; DevMode Game PnS ScriptVM disabled";
+        out.plateCompatDetail  = "core anchors mismatched; Saved Vehicles plate text disabled";
         return out;
     }
 
@@ -214,6 +218,17 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
                       "ScriptVM tier mismatch (%u/%u); DevMode Game PnS button disabled",
                       scriptVmVerified, out.scriptVmAnchorsTotal);
         out.scriptVmDetail = buf;
+    }
+
+    if (plateCompatVerified == out.plateCompatAnchorsTotal) {
+        out.plateCompatMatched = true;
+        out.plateCompatDetail  = "5/5 Saved Vehicles plate compatibility anchors verified";
+    } else {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "PlateCompat tier mismatch (%u/%u); Saved Vehicles plate text disabled",
+                      plateCompatVerified, out.plateCompatAnchorsTotal);
+        out.plateCompatDetail = buf;
     }
     return out;
 }
@@ -320,9 +335,16 @@ TargetImageMatch locateAmericasImage() noexcept {
                     if (verifyAnchor(regionBase, kRvaScriptCall,             kBytesScriptCall))             ++scriptVmOk;
                     if (verifyAnchor(regionBase, kRvaScriptCallSuffix,       kBytesScriptCallSuffix))       ++scriptVmOk;
 
+                    uint32_t plateCompatOk = 0u;
+                    if (verifyAnchor(regionBase, kRvaVehEcsToVisualC16,      kBytesVehEcsToVisualC16))      ++plateCompatOk;
+                    if (verifyAnchor(regionBase, kRvaPlateDataFromOwner,     kBytesPlateDataFromOwner))     ++plateCompatOk;
+                    if (verifyAnchor(regionBase, kRvaPlateSetText,           kBytesPlateSetText))           ++plateCompatOk;
+                    if (verifyAnchor(regionBase, kRvaPlateGetDecodedText,    kBytesPlateGetDecodedText))    ++plateCompatOk;
+                    if (verifyAnchor(regionBase, kRvaPlateApplyShader,       kBytesPlateApplyShader))       ++plateCompatOk;
+
                     const TargetImageMatch candidate =
                         evaluateSplitTargetIdentity(id, regionBase, coreOk, camOk, unlockOk, camDiagOk, vehDiagOk,
-                                                    vehRegOk, pnsObsOk, scriptVmOk);
+                                                    vehRegOk, pnsObsOk, scriptVmOk, plateCompatOk);
                     if (candidate.coreMatched) {
                         return candidate;
                     }
@@ -345,6 +367,7 @@ TargetImageMatch locateAmericasImage() noexcept {
     out.vehicleRegDetail   = "no mapped Americas 1.0.2.1 PE image found; DevMode VehicleReg disabled";
     out.paynSprayObsDetail = "no mapped Americas 1.0.2.1 PE image found; DevMode Pay 'n' Spray observer disabled";
     out.scriptVmDetail     = "no mapped Americas 1.0.2.1 PE image found; DevMode Game PnS ScriptVM disabled";
+    out.plateCompatDetail  = "no mapped Americas 1.0.2.1 PE image found; Saved Vehicles plate text disabled";
     return out;
 }
 

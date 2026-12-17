@@ -5,11 +5,16 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <sstream>
+#include <vector>
 
 namespace kuro {
 namespace {
@@ -365,6 +370,7 @@ bool parseUnlockIdListStrict(const std::string& value, std::vector<uint32_t>& id
 
 bool isKnownSection(const std::string& sec) noexcept {
     return sec == "general" ||
+           sec == "focus" || sec == "criminalprofile" ||
            sec == "playercontrol" || sec == "player_control" ||
            sec == "noforcedcam" || sec == "no_forced_cam" ||
            sec == "camerafix" || sec == "camera_fix" ||
@@ -722,6 +728,31 @@ bool parseUnifiedConfigText(std::string_view text,
                 continue;
             }
 
+            if (section == "criminalprofile") {
+                if (key != "jasonlock" && key != "lucialock") {
+                    setErr(errorOut, "unknown key '" + key + "' in [CriminalProfile] on line " + std::to_string(lineNo));
+                    return false;
+                }
+                if (!parseBoolStrict(val, key == "jasonlock" ? fresh.jasonLock : fresh.luciaLock)) {
+                    setErr(errorOut, "invalid boolean for CriminalProfile." + key + " on line " + std::to_string(lineNo));
+                    return false;
+                }
+                continue;
+            }
+
+            if (section == "focus") {
+                if (key == "unlimited" || key == "unlimitedfocus" || key == "unlimited_focus") {
+                    if (!parseBoolStrict(val, fresh.unlimitedFocus)) {
+                        setErr(errorOut, "invalid boolean for Focus.unlimited on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else {
+                    setErr(errorOut, "unknown key '" + key + "' in [Focus] on line " + std::to_string(lineNo));
+                    return false;
+                }
+                continue;
+            }
+
             if (section == "unlocks") {
                 if (key == "workshopids" || key == "workshop_ids") {
                     if (!parseUnlockIdListStrict(val, fresh.unlocks.workshopIds)) {
@@ -766,6 +797,9 @@ KuroConfig mergeUnifiedConfigReload(const KuroConfig& lastDisk,
                                     const KuroConfig& live) {
     KuroConfig merged = reloaded;
     if (reloaded.playerControlEnabled == lastDisk.playerControlEnabled) merged.playerControlEnabled = live.playerControlEnabled;
+    if (reloaded.jasonLock == lastDisk.jasonLock) merged.jasonLock = live.jasonLock;
+    if (reloaded.luciaLock == lastDisk.luciaLock) merged.luciaLock = live.luciaLock;
+    if (reloaded.unlimitedFocus == lastDisk.unlimitedFocus) merged.unlimitedFocus = live.unlimitedFocus;
     if (reloaded.playerControl.vehicleEnabled == lastDisk.playerControl.vehicleEnabled) merged.playerControl.vehicleEnabled = live.playerControl.vehicleEnabled;
     if (reloaded.playerControl.activateMode == lastDisk.playerControl.activateMode) merged.playerControl.activateMode = live.playerControl.activateMode;
     if (reloaded.playerControl.releaseMode == lastDisk.playerControl.releaseMode) merged.playerControl.releaseMode = live.playerControl.releaseMode;
@@ -789,6 +823,691 @@ bool loadUnifiedConfigFile(const std::filesystem::path& iniPath,
     std::ostringstream ss;
     ss << file.rdbuf();
     return parseUnifiedConfigText(ss.str(), out, errorOut);
+}
+
+// ---------------------------------------------------------------------------
+// Automatic persistence of menu toggles (surgical INI updater + canonical serializer)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
+constexpr std::size_t kMaxIniBytes = 1024u * 1024u;  // the shipped INI is a few KB; refuse anything absurd before reading it
+
+bool isIniSpace(char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+// `first|second|third`: is `value` one of the '|'-separated names?
+bool isInList(std::string_view list, const std::string& value) noexcept {
+    std::size_t pos = 0u;
+    for (;;) {
+        const std::size_t bar = list.find('|', pos);
+        const std::size_t end = (bar == std::string_view::npos) ? list.size() : bar;
+        if (list.substr(pos, end - pos) == value) return true;
+        if (bar == std::string_view::npos) return false;
+        pos = bar + 1u;
+    }
+}
+
+// One place the strict parser reads a persisted setting from: any of the '|'-separated sections,
+// under any of the '|'-separated keys (legacy and alias names included).
+struct KeySlot {
+    std::string_view sections;
+    std::string_view keys;
+};
+
+// Every place a persisted setting can live in the INI (in preference order for a new line), plus the
+// section and key used when the setting has to be added and none of those sections exist.
+struct SettingLayout {
+    const KeySlot*   slots;
+    std::size_t      slotCount;
+    std::string_view homeSection;
+    std::string_view homeKey;
+};
+
+constexpr std::string_view kCamSections = "noforcedcam|no_forced_cam|camerafix|camera_fix";
+constexpr KeySlot kJasonSlots[]      = {{"criminalprofile", "jasonlock"}};
+constexpr KeySlot kLuciaSlots[]      = {{"criminalprofile", "lucialock"}};
+constexpr KeySlot kFocusSlots[]      = {{"focus", "unlimited|unlimitedfocus|unlimited_focus"}};
+constexpr KeySlot kPcEnabledSlots[]  = {{"playercontrol|player_control", "enabled"}};
+constexpr KeySlot kPcVehicleSlots[]  = {{"playercontrol|player_control", "vehicleenabled"},
+                                        {"vehicle|playercontrol.vehicle", "enabled|vehicleenabled"}};
+constexpr KeySlot kPcActivateSlots[] = {{"playercontrol|player_control", "activatemode|activate_mode"},
+                                        {"keys|playercontrol.keys", "activatemode|activate_mode"}};
+constexpr KeySlot kPcReleaseSlots[]  = {{"playercontrol|player_control", "releasemode"},
+                                        {"ragdoll|playercontrol.ragdoll", "releasemode"}};
+constexpr KeySlot kCamEnabledSlots[] = {{kCamSections, "enabled"}};
+constexpr KeySlot kCamVehicleSlots[] = {{kCamSections, "suppressvehiclecam"}};
+constexpr KeySlot kCamCombatSlots[]  = {{kCamSections, "suppresscombatcam"}};
+constexpr KeySlot kCamExitSlots[]    = {{kCamSections, "exitactivecinematics"}};
+constexpr KeySlot kCamDiagSlots[]    = {{kCamSections, "diagnostics"}};
+
+// Indexed by PersistedSetting.
+constexpr SettingLayout kSettingLayouts[]{
+    {kFocusSlots,      std::size(kFocusSlots),      "Focus",         "unlimited"},
+    {kPcEnabledSlots,  std::size(kPcEnabledSlots),  "PlayerControl", "enabled"},
+    {kPcVehicleSlots,  std::size(kPcVehicleSlots),  "PlayerControl", "vehicleEnabled"},
+    {kPcActivateSlots, std::size(kPcActivateSlots), "PlayerControl", "activateMode"},
+    {kPcReleaseSlots,  std::size(kPcReleaseSlots),  "PlayerControl", "releaseMode"},
+    {kCamEnabledSlots, std::size(kCamEnabledSlots), "NoForcedCam",   "enabled"},
+    {kCamVehicleSlots, std::size(kCamVehicleSlots), "NoForcedCam",   "suppressVehicleCam"},
+    {kCamCombatSlots,  std::size(kCamCombatSlots),  "NoForcedCam",   "suppressCombatCam"},
+    {kCamExitSlots,    std::size(kCamExitSlots),    "NoForcedCam",   "exitActiveCinematics"},
+    {kCamDiagSlots,    std::size(kCamDiagSlots),    "NoForcedCam",   "diagnostics"},
+    {kJasonSlots,      std::size(kJasonSlots),      "CriminalProfile", "jasonLock"},
+    {kLuciaSlots,      std::size(kLuciaSlots),      "CriminalProfile", "luciaLock"},
+};
+static_assert(std::size(kSettingLayouts) == kPersistedSettingCount, "one layout per PersistedSetting");
+
+bool persistedSettingValue(PersistedSetting setting, const KuroConfig& live, std::string& out) {
+    switch (setting) {
+    case PersistedSetting::CriminalJasonLock:
+        out = live.jasonLock ? "true" : "false";
+        return true;
+    case PersistedSetting::CriminalLuciaLock:
+        out = live.luciaLock ? "true" : "false";
+        return true;
+    case PersistedSetting::UnlimitedFocus:
+        out = live.unlimitedFocus ? "true" : "false";
+        return true;
+    case PersistedSetting::PlayerControlEnabled:
+        out = live.playerControlEnabled ? "true" : "false";
+        return true;
+    case PersistedSetting::PlayerControlVehicle:
+        out = live.playerControl.vehicleEnabled ? "true" : "false";
+        return true;
+    case PersistedSetting::PlayerControlActivateMode:
+        out = (live.playerControl.activateMode == pc2::ActivateMode::Toggle) ? "toggle" : "hold";
+        return true;
+    case PersistedSetting::PlayerControlReleaseMode:
+        out = (live.playerControl.releaseMode == pc2::ReleaseMode::BlendAfterSettle) ? "blend_after_settle" : "natural";
+        return true;
+    case PersistedSetting::NoForcedCamEnabled:
+        out = live.cameraFix.enabled ? "true" : "false";
+        return true;
+    case PersistedSetting::NoForcedCamSuppressVehicle:
+        out = live.cameraFix.suppressVehicleCam ? "true" : "false";
+        return true;
+    case PersistedSetting::NoForcedCamSuppressCombat:
+        out = live.cameraFix.suppressCombatCam ? "true" : "false";
+        return true;
+    case PersistedSetting::NoForcedCamExitCinematics:
+        out = live.cameraFix.exitActiveCinematics ? "true" : "false";
+        return true;
+    case PersistedSetting::NoForcedCamDiagnostics:
+        out = live.cameraFix.diagnostics ? "true" : "false";
+        return true;
+    }
+    return false;
+}
+
+struct IniLine {
+    std::string text;  // without its terminator
+    std::string term;  // "\r\n" or "\n"; empty only for an unterminated last line
+};
+
+std::vector<IniLine> splitIniLines(std::string_view text) {
+    std::vector<IniLine> lines;
+    std::size_t pos = 0u;
+    while (pos < text.size()) {
+        const std::size_t eol = text.find('\n', pos);
+        const std::size_t end = (eol == std::string_view::npos) ? text.size() : eol + 1u;
+        std::string_view chunk = text.substr(pos, end - pos);
+        IniLine line;
+        if (!chunk.empty() && chunk.back() == '\n') {
+            chunk.remove_suffix(1u);
+            if (!chunk.empty() && chunk.back() == '\r') {
+                chunk.remove_suffix(1u);
+                line.term = "\r\n";
+            } else {
+                line.term = "\n";
+            }
+        }
+        line.text.assign(chunk);
+        lines.push_back(std::move(line));
+        pos = end;
+    }
+    return lines;
+}
+
+// One `key = value` line, located inside the text of its IniLine.
+struct IniKeyLine {
+    std::size_t index;    // position in the line vector
+    std::string section;  // lower-cased section in effect ("" = before the first header)
+    std::string key;      // lower-cased key as written
+    std::size_t eq;       // index of '=' inside the line text
+    std::size_t comment;  // index where the inline comment starts (text.size() when there is none)
+};
+
+struct IniHeader {
+    std::size_t index;    // position in the line vector
+    std::string section;  // lower-cased
+};
+
+struct IniShape {
+    std::vector<IniLine>    lines;
+    std::vector<IniKeyLine> keys;
+    std::vector<IniHeader>  headers;
+    std::vector<bool>       isHeader;  // per line
+    std::vector<bool>       isKey;     // per line
+};
+
+// Splits INI text the same way the strict parser reads it. Callers strict-parse the text first,
+// so every non-blank line is a well-formed section header or `key = value`.
+IniShape shapeIniText(std::string_view body) {
+    IniShape shape;
+    shape.lines   = splitIniLines(body);
+    shape.isHeader.assign(shape.lines.size(), false);
+    shape.isKey.assign(shape.lines.size(), false);
+    std::string section;
+    for (std::size_t i = 0u; i < shape.lines.size(); ++i) {
+        const std::string& raw = shape.lines[i].text;
+        const std::size_t comment = raw.find_first_of(";#");
+        const std::size_t bodyEnd = (comment == std::string::npos) ? raw.size() : comment;
+        std::size_t b = 0u;
+        while (b < bodyEnd && isIniSpace(raw[b])) ++b;
+        std::size_t e = bodyEnd;
+        while (e > b && isIniSpace(raw[e - 1u])) --e;
+        if (b == e) continue;  // blank or comment-only
+        if (raw[b] == '[') {
+            const std::size_t close = raw.find(']', b);
+            if (close == std::string::npos) continue;
+            section = lower(trim(raw.substr(b + 1u, close - b - 1u)));
+            shape.headers.push_back({i, section});
+            shape.isHeader[i] = true;
+            continue;
+        }
+        const std::size_t eq = raw.find('=', b);
+        if (eq == std::string::npos || eq >= bodyEnd) continue;
+        shape.keys.push_back(IniKeyLine{i, section, lower(trim(raw.substr(b, eq - b))), eq, bodyEnd});
+        shape.isKey[i] = true;
+    }
+    return shape;
+}
+
+// Replaces only the value of a `key = value` line: key spelling, spacing around the value, and any
+// inline comment stay byte for byte.
+void rewriteValue(IniLine& line, const IniKeyLine& key, const std::string& value) {
+    const std::string& raw = line.text;
+    const std::size_t valueStart = key.eq + 1u;
+    const std::size_t valueEnd   = key.comment;
+    std::size_t lead = valueStart;
+    while (lead < valueEnd && isIniSpace(raw[lead])) ++lead;
+    std::size_t tail = valueEnd;
+    while (tail > lead && isIniSpace(raw[tail - 1u])) --tail;
+    std::string next = raw.substr(0u, valueStart);
+    next.append(raw, valueStart, lead - valueStart);
+    next += value;
+    next.append(raw, tail, valueEnd - tail);
+    next.append(raw, valueEnd, std::string::npos);
+    line.text = std::move(next);
+}
+
+bool isBlankLine(const IniLine& line) noexcept {
+    return line.text.find_first_not_of(" \t\r") == std::string::npos;
+}
+
+std::string formatMenuHotkey(int vk) {
+    if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
+    if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk));
+    if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
+    switch (vk) {
+    case VK_INSERT: return "Insert";
+    case VK_HOME: return "Home";
+    case VK_END: return "End";
+    case VK_PRIOR: return "PageUp";
+    case VK_NEXT: return "PageDown";
+    case VK_PAUSE: return "Pause";
+    case VK_SCROLL: return "ScrollLock";
+    default: break;
+    }
+    if (vk <= 0) return "NONE";
+    return std::to_string(vk);
+}
+
+std::string formatVirtualKey(int vk) {
+    switch (vk) {
+    case 0x00: return "NONE";
+    case 0x01: return "LMB";
+    case 0x02: return "RMB";
+    case 0x04: return "MOUSE3";
+    case 0x05: return "XBUTTON1";
+    case 0x06: return "XBUTTON2";
+    case 0x09: return "TAB";
+    case 0x10: return "SHIFT";
+    case 0x11: return "CTRL";
+    case 0x12: return "ALT";
+    case 0x1B: return "ESC";
+    case 0x20: return "SPACE";
+    default: break;
+    }
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return std::string(1, static_cast<char>(vk));
+    if (vk >= 0x70 && vk <= 0x87) return "F" + std::to_string(vk - 0x70 + 1);
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%02X", vk);
+    return buffer;
+}
+
+// Shortest fixed notation that reads back as the very same float (strtof round trip).
+std::string formatFloat(float value) {
+    char buffer[128];
+    const std::to_chars_result res = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed);
+    std::string text(buffer, res.ptr);
+    if (text.find('.') == std::string::npos) text += ".0";
+    return text;
+}
+
+enum class ReadResult { Missing, Read, Unreadable };
+
+ReadResult readIniFile(const std::filesystem::path& path, std::string& textOut) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) || ec) return ReadResult::Missing;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size > kMaxIniBytes) return ReadResult::Unreadable;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return ReadResult::Unreadable;
+    std::ostringstream ss;
+    ss << file.rdbuf();
+    if (file.bad()) return ReadResult::Unreadable;
+    textOut = ss.str();
+    return ReadResult::Read;
+}
+
+bool queryStamp(const std::filesystem::path& path, UnifiedConfigStamp& stampOut) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
+    ULARGE_INTEGER write{};
+    write.LowPart  = data.ftLastWriteTime.dwLowDateTime;
+    write.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    ULARGE_INTEGER size{};
+    size.LowPart  = data.nFileSizeLow;
+    size.HighPart = data.nFileSizeHigh;
+    stampOut.writeTime = write.QuadPart;
+    stampOut.size      = size.QuadPart;
+    return true;
+}
+
+// Writes `content` to <target>.tmp, flushes it to disk, then moves it over <target> in one step.
+// KuroMDRenu.ini itself is never truncated or written in place: a crash at any point leaves it either
+// untouched or complete. On success reports the file's new identity.
+bool atomicWriteText(const std::filesystem::path& target, const std::string& content, UnifiedConfigStamp& stampOut) noexcept {
+    try {
+        std::filesystem::path tmp = target;
+        tmp += L".tmp";
+
+        const HANDLE file = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS,
+                                          FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        FILETIME tempWrite{};
+        bool ok = true;
+        if (!content.empty()) {
+            DWORD written = 0u;
+            ok = ::WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr) != FALSE &&
+                 written == static_cast<DWORD>(content.size());
+        }
+        ok = ok && ::FlushFileBuffers(file) != FALSE && ::GetFileTime(file, nullptr, nullptr, &tempWrite) != FALSE;
+        ::CloseHandle(file);
+        if (!ok) {
+            ::DeleteFileW(tmp.c_str());
+            return false;
+        }
+
+        // Replace the INI. Retry briefly when another program (editor, indexer, scanner) holds it open
+        // without sharing delete; a read-only INI can never be replaced, so do not wait on it.
+        bool moved = false;
+        for (int attempt = 0; attempt < 8 && !moved; ++attempt) {
+            moved = ::MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+            if (!moved) {
+                const DWORD err = ::GetLastError();
+                if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
+                const DWORD attrs = ::GetFileAttributesW(target.c_str());
+                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY) != 0u) break;
+                ::Sleep(attempt < 4 ? 0u : 1u);
+            }
+        }
+        if (!moved) {
+            ::DeleteFileW(tmp.c_str());
+            return false;
+        }
+        if (queryStamp(target, stampOut)) return true;
+        // The move keeps the temp file's timestamps, so they are the target's write time now.
+        ULARGE_INTEGER uli{};
+        uli.LowPart  = tempWrite.dwLowDateTime;
+        uli.HighPart = tempWrite.dwHighDateTime;
+        stampOut.writeTime = uli.QuadPart;
+        stampOut.size      = content.size();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+} // namespace
+
+std::string serializeUnifiedConfigText(const KuroConfig& cfg) {
+    std::string out;
+    out.reserve(4096u);
+    const auto line = [&out](const std::string& text) { out += text; out += '\n'; };
+    // `key<padding>= value ; comment` with the '=' in one column per section, like the shipped INI.
+    const auto kv = [&line](const char* key, const std::string& value, const char* comment = nullptr) {
+        const std::size_t width = std::max<std::size_t>(21u, std::strlen(key) + 1u);
+        std::string text(key);
+        text.append(width - std::strlen(key), ' ');
+        text += "= ";
+        text += value;
+        if (comment) {
+            text += " ; ";
+            text += comment;
+        }
+        line(text);
+    };
+    const pc2::Config& pc  = cfg.playerControl;
+    const cf::Config&  cam = cfg.cameraFix;
+
+    line("; Kuro MDRenu unified settings (Americas / Sun VIulcan 1.0.2.1, VISE v0.3.2 / v0.4.0)");
+    line("; Backward-compatible root menu hotkey (also supported under [General]):");
+    line("; F1-F24, Insert, Home, End, PageUp, PageDown, Pause, ScrollLock, A-Z, 0-9, or VK number.");
+    kv("hotkey", formatMenuHotkey(cfg.hotkey));
+    line("");
+    line("; Story Lock ALWAYS boots ON and is never persisted OFF.");
+    line("; It gates No Forced Cam, Criminal Profile, and Unlock writes during missions/cutscenes/unknown state.");
+    line("; PlayerControl, Focus, and Vehicle Hotwire Bypass stay independent of Story Lock.");
+    line("; Toggling Criminal Profile locks, PlayerControl, No Forced Cam, or Unlimited Focus in the menu saves that one line here automatically.");
+    line("; Comments, key order, and hand-tuned values are kept. DevMode is changed by hand only.");
+    line("");
+    line("[General]");
+    kv("hotkey", formatMenuHotkey(cfg.hotkey));
+    kv("hotwireKey", formatMenuHotkey(cfg.hotwireKey),
+       "Press while in/entering a vehicle (menu closed) to unlock doors, clear hotwire, and start engine (NONE disables)");
+    line("; DevMode reveals diagnostic dump/trace tools and in-progress experimental features (like Cyberpunk QuickHack/Sandevistan).");
+    line("; INI-only: the menu never writes this line.");
+    line("; WARNING: Don't report issues with this on unless told to do so.");
+    kv("DevMode", cfg.devMode ? "true" : "false");
+    kv("cameraDumpKey", formatMenuHotkey(cfg.cameraDumpKey),
+       "DevMode only: press in-game (menu closed) to dump camera state + trigger -10s..+10s trace (NONE disables)");
+    kv("paynSprayObsKey", formatMenuHotkey(cfg.paynSprayObsKey),
+       "DevMode only: press in-game (menu closed) to start/stop surgical Pay 'n' Spray observer (NONE disables)");
+    kv("cameraAutoGrab", cfg.cameraAutoGrab ? "true" : "false",
+       "DevMode only: auto-capture -10s..+10s KuroCameraAuto_*.txt whenever cinematic/slow-mo triggers");
+    line("");
+    line("[PlayerControl]");
+    line("; Default ON so PlayerControl is ready immediately; disable here or in-menu if needed (saved automatically).");
+    kv("enabled", cfg.playerControlEnabled ? "true" : "false");
+    line("");
+    line("; Gen-5 control bindings (dead standalone F10 HUD and F9 reload are retired; use Reload Config or save INI)");
+    kv("activate", formatVirtualKey(pc.keyActivate));
+    kv("activateMode", pc.activateMode == pc2::ActivateMode::Toggle ? "toggle" : "hold",
+       "hold (default) or toggle (press activate key to latch ON/OFF); saved automatically");
+    kv("freeze", formatVirtualKey(pc.keyFreeze));
+    kv("fast", formatVirtualKey(pc.keyFast));
+    kv("turbo", formatVirtualKey(pc.keyTurbo));
+    kv("slow", formatVirtualKey(pc.keySlow));
+    kv("up", formatVirtualKey(pc.keyUp));
+    kv("down", formatVirtualKey(pc.keyDown));
+    kv("spin", formatVirtualKey(pc.keySpin));
+    kv("hop", formatVirtualKey(pc.keyHop));
+    kv("cut", formatVirtualKey(pc.keyCut));
+    line("");
+    line("; Gen-4 underlying ragdoll & settle behavior");
+    kv("requestClass", pc.requestClass == pc2::RagdollClass::Switch ? "switch" : "fallback");
+    kv("releaseMode", pc.releaseMode == pc2::ReleaseMode::BlendAfterSettle ? "blend_after_settle" : "natural",
+       "saved automatically");
+    kv("settleSpeed", formatFloat(pc.settleSpeed));
+    kv("settleHoldMs", std::to_string(pc.settleHoldMs));
+    kv("settleMaxMs", std::to_string(pc.settleMaxMs));
+    kv("pendingTimeoutMs", std::to_string(pc.pendingTimeoutMs));
+    kv("dropCooldownMs", std::to_string(pc.dropCooldownMs));
+    kv("maxDropReplacements", std::to_string(pc.maxDropReplacements));
+    kv("unblockGetupOnSettle", pc.unblockGetupOnSettle ? "true" : "false");
+    kv("engineWaitAfterSettleMs", std::to_string(pc.engineWaitAfterSettleMs));
+    kv("naturalObserveMaxMs", std::to_string(pc.naturalObserveMaxMs));
+    kv("cutRearmMs", std::to_string(pc.cutRearmMs));
+    kv("impactProof", pc.impactProof ? "true" : "false");
+    line("");
+    line("; On-foot force tuning");
+    kv("forceType", std::to_string(pc.footForceType));
+    kv("baseForce", formatFloat(pc.footBaseForce));
+    kv("verticalForce", formatFloat(pc.footVertForce));
+    kv("hopForce", formatFloat(pc.footHopForce));
+    kv("hopCooldownMs", std::to_string(pc.footHopCooldown));
+    kv("hopMaxHeight", formatFloat(pc.footHopMaxH));
+    kv("fastScale", formatFloat(pc.footFastScale));
+    kv("turboScale", formatFloat(pc.footTurboScale));
+    kv("slowScale", formatFloat(pc.footSlowScale));
+    kv("camRotUnits", pc.camRotDegrees ? "degrees" : "radians");
+    line("");
+    line("; Vehicle physics object tuning (seated peds are NEVER ragdolled even if vehicleEnabled = false)");
+    kv("vehicleEnabled", pc.vehicleEnabled ? "true" : "false", "saved automatically");
+    kv("vehicleForceType", std::to_string(pc.vehicleForceType));
+    kv("vehicleBaseForce", formatFloat(pc.vehicleBaseForce));
+    kv("vehicleVerticalForce", formatFloat(pc.vehicleVertForce));
+    kv("vehicleHopForce", formatFloat(pc.vehicleHopForce));
+    kv("vehicleHopCooldownMs", std::to_string(pc.vehicleHopCooldown));
+    kv("vehicleSpinScale", formatFloat(pc.vehicleSpinScale));
+    kv("vehicleFastScale", formatFloat(pc.vehicleFastScale));
+    kv("vehicleTurboScale", formatFloat(pc.vehicleTurboScale));
+    kv("vehicleSlowScale", formatFloat(pc.vehicleSlowScale));
+    kv("vehicleImpactProof", pc.vehicleImpactProof ? "true" : "false");
+    line("");
+    kv("notifications", pc.notifications ? "true" : "false");
+    kv("verboseLog", pc.verboseLog ? "true" : "false");
+    line("");
+    line("[NoForcedCam]");
+    line("; Default OFF. Legacy [CameraFix] sections remain supported for backward compatibility.");
+    line("; Standalone F7 hotkey and Scope are retired; Story Lock controls mission/cutscene gating.");
+    kv("enabled", cam.enabled ? "true" : "false", "saved automatically");
+    kv("suppressVehicleCam", cam.suppressVehicleCam ? "true" : "false", "saved automatically");
+    kv("suppressCombatCam", cam.suppressCombatCam ? "true" : "false", "saved automatically");
+    kv("exitActiveCinematics", cam.exitActiveCinematics ? "true" : "false", "saved automatically");
+    kv("diagnostics", cam.diagnostics ? "true" : "false", "saved automatically");
+    kv("exitRetryMs", std::to_string(cam.exitRetryMs));
+    kv("maxExitAttempts", std::to_string(cam.maxExitAttempts));
+    kv("observeHeadshotRegister", cam.observeHeadshotRegister ? "true" : "false");
+    line("");
+    line("[Unlocks]");
+    line("; Comma-separated 32-bit hex unlock IDs for vehicle customization workshops (leave empty until captured via Dump Unlock Snapshot).");
+    {
+        std::string ids;
+        for (std::uint32_t id : cfg.unlocks.workshopIds) {
+            if (!ids.empty()) ids += ", ";
+            char hex[16];
+            std::snprintf(hex, sizeof(hex), "0x%08X", id);
+            ids += hex;
+        }
+        kv("workshopIds", ids);
+    }
+    kv("setVisible", cfg.unlocks.setVisible ? "true" : "false");
+    kv("markPersist", cfg.unlocks.markPersist ? "true" : "false");
+    line("");
+    line("[CriminalProfile]");
+    line("; Only the switches are saved. Each lock captures the current score and condition in game.");
+    kv("jasonLock", cfg.jasonLock ? "true" : "false");
+    kv("luciaLock", cfg.luciaLock ? "true" : "false");
+    line("");
+    line("[Focus]");
+    line("; Unlimited Focus (Focus page): tops up the Focus meter four times a second. Default OFF.");
+    kv("unlimited", cfg.unlimitedFocus ? "true" : "false", "saved automatically");
+    return out;
+}
+
+bool applyPersistedSettingText(std::string_view diskText,
+                               PersistedSetting setting,
+                               const KuroConfig& live,
+                               std::string& textOut,
+                               std::string* errorOut) {
+    try {
+        const auto settingIndex = static_cast<std::size_t>(setting);
+        if (settingIndex >= std::size(kSettingLayouts)) {
+            setErr(errorOut, "unknown persisted setting");
+            return false;
+        }
+        const SettingLayout& layout = kSettingLayouts[settingIndex];
+        std::string value;
+        if (!persistedSettingValue(setting, live, value)) {
+            setErr(errorOut, "setting has no INI value");
+            return false;
+        }
+        {
+            KuroConfig onDisk{};
+            std::string parseErr;
+            if (!parseUnifiedConfigText(diskText, onDisk, &parseErr)) {
+                setErr(errorOut, "KuroMDRenu.ini does not parse (" + parseErr + "); nothing was changed");
+                return false;
+            }
+        }
+
+        const std::string_view bom = (diskText.substr(0u, kUtf8Bom.size()) == kUtf8Bom) ? kUtf8Bom : std::string_view{};
+        IniShape shape = shapeIniText(diskText.substr(bom.size()));
+        const std::string dominantTerm = (diskText.find("\r\n") == std::string_view::npos) ? "\n" : "\r\n";
+
+        bool present = false;
+        for (const IniKeyLine& key : shape.keys) {
+            // Story Lock boots ON and is never persisted OFF: a hand-written false is ignored by the
+            // parser and gets rewritten to the value the menu really boots with.
+            if ((key.section.empty() || key.section == "general") && (key.key == "storylock" || key.key == "storyguard")) {
+                const std::string& raw = shape.lines[key.index].text;
+                const std::string current = lower(trim(raw.substr(key.eq + 1u, key.comment - key.eq - 1u)));
+                if (current != "1" && current != "true" && current != "yes" && current != "on") {
+                    rewriteValue(shape.lines[key.index], key, "true");
+                }
+            }
+            // Every line the strict parser reads this setting from is rewritten, so a duplicate or
+            // alias line further down can never win over the new value.
+            for (std::size_t s = 0u; s < layout.slotCount; ++s) {
+                if (isInList(layout.slots[s].sections, key.section) && isInList(layout.slots[s].keys, key.key)) {
+                    rewriteValue(shape.lines[key.index], key, value);
+                    present = true;
+                }
+            }
+        }
+
+        if (!present) {
+            const std::string newLine = std::string(layout.homeKey) + " = " + value;
+            bool inserted = false;
+            for (std::size_t s = 0u; s < layout.slotCount && !inserted; ++s) {
+                for (const IniHeader& header : shape.headers) {
+                    if (!isInList(layout.slots[s].sections, header.section)) continue;
+                    // After the last `key = value` line of that section (right below the header when it has none).
+                    std::size_t insertAt = header.index + 1u;
+                    for (std::size_t i = header.index + 1u; i < shape.lines.size(); ++i) {
+                        if (shape.isHeader[i]) break;
+                        if (shape.isKey[i]) insertAt = i + 1u;
+                    }
+                    IniLine& anchor = shape.lines[insertAt - 1u];
+                    if (anchor.term.empty()) anchor.term = dominantTerm;  // unterminated last line
+                    const std::string term = anchor.term;
+                    shape.lines.insert(shape.lines.begin() + static_cast<std::ptrdiff_t>(insertAt), IniLine{newLine, term});
+                    shape.isKey.insert(shape.isKey.begin() + static_cast<std::ptrdiff_t>(insertAt), true);
+                    inserted = true;
+                    break;
+                }
+            }
+            if (!inserted) {
+                if (!shape.lines.empty()) {
+                    if (shape.lines.back().term.empty()) shape.lines.back().term = dominantTerm;
+                    if (!isBlankLine(shape.lines.back())) shape.lines.push_back(IniLine{"", dominantTerm});
+                }
+                shape.lines.push_back(IniLine{"[" + std::string(layout.homeSection) + "]", dominantTerm});
+                shape.lines.push_back(IniLine{newLine, dominantTerm});
+            }
+        }
+
+        std::string out;
+        out.reserve(diskText.size() + 64u);
+        out.append(bom);
+        for (const IniLine& line : shape.lines) {
+            out += line.text;
+            out += line.term;
+        }
+        textOut = std::move(out);
+        setErr(errorOut, {});
+        return true;
+    } catch (...) {
+        setErr(errorOut, "unexpected error while updating the settings text");
+        return false;
+    }
+}
+
+bool saveUnifiedConfigSetting(const std::filesystem::path& iniPath,
+                              PersistedSetting setting,
+                              const KuroConfig& live,
+                              UnifiedConfigSave* saveOut,
+                              std::string* errorOut) noexcept {
+    try {
+        std::string diskText;
+        std::string newText;
+        switch (readIniFile(iniPath, diskText)) {
+        case ReadResult::Missing:
+            // No INI yet: create the whole file from the live settings.
+            newText = serializeUnifiedConfigText(live);
+            break;
+        case ReadResult::Read:
+            if (!applyPersistedSettingText(diskText, setting, live, newText, errorOut)) return false;
+            break;
+        case ReadResult::Unreadable:
+        default:
+            setErr(errorOut, "KuroMDRenu.ini exists but cannot be read; nothing was changed");
+            return false;
+        }
+
+        // Never write a file our own strict parser would reject.
+        UnifiedConfigSave save{};
+        {
+            std::string parseErr;
+            if (!parseUnifiedConfigText(newText, save.onDisk, &parseErr)) {
+                setErr(errorOut, "internal error: the generated settings failed the strict parse (" + parseErr + "); nothing was written");
+                return false;
+            }
+        }
+        if (!atomicWriteText(iniPath, newText, save.stamp)) {
+            setErr(errorOut, "KuroMDRenu.ini could not be replaced (read-only, locked, or the folder is not writable); nothing was changed");
+            return false;
+        }
+        setErr(errorOut, {});
+        if (saveOut) *saveOut = std::move(save);
+        return true;
+    } catch (...) {
+        setErr(errorOut, "unexpected error while saving KuroMDRenu.ini");
+        return false;
+    }
+}
+
+KuroConfig configForSave(const KuroConfig& lastDisk, const KuroConfig& live) {
+    KuroConfig out                         = lastDisk;
+    out.jasonLock                          = live.jasonLock;
+    out.luciaLock                          = live.luciaLock;
+    out.unlimitedFocus                     = live.unlimitedFocus;
+    out.playerControlEnabled               = live.playerControlEnabled;
+    out.playerControl.vehicleEnabled       = live.playerControl.vehicleEnabled;
+    out.playerControl.activateMode         = live.playerControl.activateMode;
+    out.playerControl.releaseMode          = live.playerControl.releaseMode;
+    out.cameraFix.enabled                  = live.cameraFix.enabled;
+    out.cameraFix.suppressVehicleCam       = live.cameraFix.suppressVehicleCam;
+    out.cameraFix.suppressCombatCam        = live.cameraFix.suppressCombatCam;
+    out.cameraFix.exitActiveCinematics     = live.cameraFix.exitActiveCinematics;
+    out.cameraFix.diagnostics              = live.cameraFix.diagnostics;
+    return out;
+}
+
+void UnifiedConfigWatcher::observe(const std::filesystem::path& iniPath) noexcept {
+    UnifiedConfigStamp now{};
+    if (queryStamp(iniPath, now)) last_ = now;
+}
+
+bool UnifiedConfigWatcher::poll(const std::filesystem::path& iniPath, uint64_t nowMs) noexcept {
+    if (nowMs < nextCheckMs_) return false;
+    nextCheckMs_ = nowMs + 1000u;
+    UnifiedConfigStamp now{};
+    if (!queryStamp(iniPath, now) || now == last_) return false;
+    // Remember the new file even if the reload that follows fails, so a malformed file is not retried every second.
+    last_ = now;
+    return true;
+}
+
+bool UnifiedConfigWatcher::pending(const std::filesystem::path& iniPath) const noexcept {
+    UnifiedConfigStamp now{};
+    return queryStamp(iniPath, now) && !(now == last_);
 }
 
 std::wstring resolvePluginDirectory(std::wstring moduleDir) {

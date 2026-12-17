@@ -6,15 +6,85 @@
 
 namespace kuro {
 
+namespace {
+
+constexpr int kNamePresetCount = 10;
+constexpr const char* kNamePresets[kNamePresetCount] = {
+    "",              // 0: original / suggested auto-name
+    "Street Racer",
+    "Daily Driver",
+    "Drift Build",
+    "Muscle",
+    "Super",
+    "Cruiser",
+    "Getaway",
+    "Classic",
+    "Custom",
+};
+
+constexpr const char kNameCharPalette[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_";
+constexpr int kNameCharCount = static_cast<int>(sizeof(kNameCharPalette) - 1u);
+
+std::string toLowerAsciiLocal(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c));
+    }
+    return out;
+}
+
+std::string trimDraftNameLocal(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    bool prevSpace = true;
+    for (unsigned char c : s) {
+        if (c < 0x20u || c == 0x7Fu) continue;
+        if (c == ' ') {
+            if (!prevSpace && out.size() < 64u) {
+                out.push_back(' ');
+                prevSpace = true;
+            }
+            continue;
+        }
+        if (out.size() >= 64u) break;
+        out.push_back(static_cast<char>(c));
+        prevSpace = false;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+std::string presetLabelFor(int idx, const std::string& originalName) {
+    const int wrapped = ((idx % kNamePresetCount) + kNamePresetCount) % kNamePresetCount;
+    if (wrapped == 0) {
+        return originalName.empty() ? std::string("Default") : originalName;
+    }
+    return kNamePresets[wrapped];
+}
+
+std::string charDisplayFor(int idx) {
+    const int wrapped = ((idx % kNameCharCount) + kNameCharCount) % kNameCharCount;
+    const char ch = kNameCharPalette[wrapped];
+    if (ch == ' ') return "[Space]";
+    return std::string(1u, ch);
+}
+
+} // namespace
+
 const char* MenuModel::pageName(Page page) {
     switch (page) {
-    case Page::Criminal:      return "Criminal Profile";
-    case Page::Focus:         return "Focus";
-    case Page::PlayerControl: return "PlayerControl";
-    case Page::CameraFix:     return "No Forced Cam";
-    case Page::ToolsUnlocks:  return "Tools & Unlocks";
-    case Page::CyberpunkWip:  return "Cyberpunk (WIP)";
-    default:                  return "Kuro MDRenu";
+    case Page::Criminal:                  return "Criminal Profile";
+    case Page::Focus:                     return "Focus";
+    case Page::PlayerControl:             return "PlayerControl";
+    case Page::CameraFix:                 return "No Forced Cam";
+    case Page::SavedVehicles:             return "Saved Vehicles";
+    case Page::SavedVehicleDetail:        return "Saved Vehicle";
+    case Page::SavedVehicleNamePrompt:    return "Name Vehicle";
+    case Page::SavedVehicleDeleteConfirm: return "Confirm Delete";
+    case Page::ToolsUnlocks:              return "Tools & Unlocks";
+    case Page::CyberpunkWip:              return "Cyberpunk (WIP)";
+    default:                              return "Kuro MDRenu";
     }
 }
 
@@ -46,8 +116,17 @@ void MenuModel::rebuild(const FeatureView& view) {
     selected = std::max(0, selected);
     unlimitedFocus = view.unlimitedFocus;
 
-    // Bounce back to Home if DevMode (or legacy WIP page) is off while viewing Page::CyberpunkWip.
-    if ((!view.devMode || !kEnableLegacyDevDumps) && page == Page::CyberpunkWip) {
+    // Bounce back to Home if DevMode is off while viewing DevMode-only pages.
+    const bool onSavedVehPage =
+        page == Page::SavedVehicles || page == Page::SavedVehicleDetail ||
+        page == Page::SavedVehicleNamePrompt || page == Page::SavedVehicleDeleteConfirm;
+    if ((!view.devMode && onSavedVehPage) ||
+        ((!view.devMode || !kEnableLegacyDevDumps) && page == Page::CyberpunkWip)) {
+        if (onSavedVehPage) {
+            namePromptMode = NamePromptMode::None;
+            namePromptDraft.clear();
+            namePromptOriginalName.clear();
+        }
         page = Page::Home;
         selected = 0;
     }
@@ -83,6 +162,21 @@ void MenuModel::rebuild(const FeatureView& view) {
                             ? "Block forced vehicle slow-mo and combat killcams (default OFF). Gated by Story Lock."
                             : view.cameraFix.detail,
                         true, -1, ActionType::OpenPage, static_cast<int>(Page::CameraFix)});
+        if (view.devMode) {
+            const auto& sv = view.savedVehicles;
+            std::string svVal;
+            if (!sv.writable) {
+                svVal = "File Error";
+            } else if (sv.spawnBusy) {
+                svVal = "Spawning...";
+            } else {
+                svVal = std::to_string(sv.entries.size()) + " saved";
+            }
+            rows.push_back({RowKind::Link, "Saved Vehicles", svVal,
+                            std::string("DevMode (WIP — paint jobs not yet reliably saved): save & respawn vehicles in Kuro's separate garage (plugins\\KuroSavedVehicles\\vehicles.json) without teleporting you in. Never touches game saves. Spawn is gated by Story Lock. ") +
+                                kDevModeWarning,
+                            true, -1, ActionType::OpenPage, static_cast<int>(Page::SavedVehicles)});
+        }
         {
             const auto& tu = view.toolsUnlocks;
             const std::string tuVal = tu.hotwireKeyLabel.empty() ? "Hotwire / Unlocks"
@@ -216,6 +310,235 @@ void MenuModel::rebuild(const FeatureView& view) {
         return;
     }
 
+    if (page == Page::SavedVehicleNamePrompt) {
+        const auto& sv = view.savedVehicles;
+        if (namePromptMode == NamePromptMode::None) {
+            page = Page::SavedVehicles;
+            selected = 0;
+        } else {
+            const bool isRename = (namePromptMode == NamePromptMode::RenameExisting);
+            const std::string cleanDraft = trimDraftNameLocal(namePromptDraft);
+            const std::string draftLower = toLowerAsciiLocal(cleanDraft);
+            const std::string origLower  = toLowerAsciiLocal(namePromptOriginalName);
+            bool collides = false;
+            if (!cleanDraft.empty()) {
+                for (const auto& entry : sv.entries) {
+                    const std::string eLower = toLowerAsciiLocal(entry.name);
+                    if (eLower == draftLower) {
+                        if (!isRename || eLower != origLower) {
+                            collides = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            std::string draftVal = namePromptDraft.empty() ? std::string("(empty)") : namePromptDraft;
+            std::string draftDet = "Length: " + std::to_string(cleanDraft.size()) + "/64. ";
+            if (cleanDraft.empty()) {
+                draftDet += "Choose a preset or add characters below (uses suppressed menu keys only — zero gameplay key leak).";
+            } else if (collides) {
+                draftDet += "Name already exists (case-insensitive); change the name before confirming.";
+            } else if (isRename) {
+                draftDet += "Press Enter on Confirm Rename to rename '" + namePromptOriginalName + "' atomically.";
+            } else {
+                draftDet += "Vehicle snapshot is already captured; press Enter on Confirm Save to write to KuroSavedVehicles\\vehicles.json.";
+            }
+            rows.push_back({RowKind::Info, "Vehicle Name", draftVal, draftDet,
+                            true, -1, ActionType::None, 0});
+
+            const bool canConfirm = sv.writable && !sv.spawnBusy && !cleanDraft.empty() && !collides;
+            const std::string confirmLabel = isRename ? "Confirm Rename" : "Confirm Save";
+            std::string confirmVal;
+            if (!sv.writable) confirmVal = "Locked";
+            else if (cleanDraft.empty()) confirmVal = "Empty";
+            else if (collides) confirmVal = "Duplicate";
+            else confirmVal = isRename ? "Rename" : "Save";
+            rows.push_back({RowKind::Action, confirmLabel, confirmVal,
+                            collides
+                                ? "A saved vehicle with that name already exists (case-insensitive)."
+                                : (isRename
+                                       ? "Renames the entry in plugins\\KuroSavedVehicles\\vehicles.json."
+                                       : "Saves the captured vehicle snapshot under this name."),
+                            canConfirm, -1, ActionType::CommitSavedVehicleName, 0});
+
+            rows.push_back({RowKind::Choice, "Preset Label",
+                            presetLabelFor(namePromptPresetIdx, namePromptOriginalName),
+                            "Left/Right picks a quick preset name; Enter replaces the draft name.",
+                            true, -1, ActionType::SavedVehiclePickPreset, 0});
+
+            rows.push_back({RowKind::Choice, "Add Character",
+                            charDisplayFor(namePromptCharIdx),
+                            "Left/Right picks a character (A-Z, 0-9, Space, -, _); Enter appends to the draft name.",
+                            namePromptDraft.size() < 64u, -1, ActionType::SavedVehiclePickChar, 0});
+
+            rows.push_back({RowKind::Action, "Backspace", "Delete last",
+                            "Remove the last character from the draft name.",
+                            !namePromptDraft.empty(), -1, ActionType::SavedVehicleNameBackspace, 0});
+
+            rows.push_back({RowKind::Action, "Clear Name", "Empty",
+                            "Clear the draft name so you can build a custom label from scratch.",
+                            !namePromptDraft.empty(), -1, ActionType::SavedVehicleNameClear, 0});
+
+            rows.push_back({RowKind::Action, "Cancel", isRename ? "Keep old" : "Discard",
+                            isRename
+                                ? "Return to vehicle details without renaming."
+                                : "Cancel saving and discard the captured snapshot.",
+                            true, -1, ActionType::CancelSavedVehicleName, 0});
+
+            selected = std::min(selected, static_cast<int>(rows.size()) - 1);
+            return;
+        }
+    }
+
+    if (page == Page::SavedVehicleDetail || page == Page::SavedVehicleDeleteConfirm) {
+        const auto& sv = view.savedVehicles;
+        const SavedVehicleSummary* found = nullptr;
+        for (const auto& entry : sv.entries) {
+            if (entry.name == selectedSavedVehicleName) {
+                found = &entry;
+                break;
+            }
+        }
+        if (!found) {
+            page = Page::SavedVehicles;
+            selected = 0;
+        } else if (page == Page::SavedVehicleDetail) {
+            std::string infoVal = std::to_string(found->modCount) + " mods";
+            std::string infoDet = "Model: " + found->modelLabel;
+            if (!found->plateText.empty()) {
+                infoDet += " | Plate: " + found->plateText;
+            }
+            infoDet += " | Lights: " + std::to_string(found->lightCount) +
+                       ". Appearance, plate, dirt, health & cosmetic lights are restored; handling is not saved.";
+            rows.push_back({RowKind::Info, found->name, infoVal, infoDet,
+                            true, -1, ActionType::None, 0});
+
+            std::string spawnVal;
+            if (view.storyBlocked) {
+                spawnVal = "Blocked";
+            } else if (sv.spawnBusy) {
+                spawnVal = "Spawning...";
+            } else if (!sv.spawnReady) {
+                spawnVal = "Unavailable";
+            } else {
+                spawnVal = "Spawn";
+            }
+            const bool canSpawn = !view.storyBlocked && sv.spawnReady && !sv.spawnBusy;
+            rows.push_back({RowKind::Action, "Spawn Vehicle", spawnVal,
+                            view.storyBlocked
+                                ? "Blocked by Story Lock (mission/cutscene/unknown). Toggle Story Lock OFF or enter free roam."
+                                : (!sv.spawnReady
+                                       ? "VISE vehicle creator unavailable (requires VISE 0.6+ with vehicle creator active)."
+                                       : "Spawns a temporary mission copy ahead of you via VISE::_CREATE_VEHICLE (without warping you inside), restores mods/plate/dirt/health/lights, and leaves you in place. Never touches game saves."),
+                            canSpawn, -1, ActionType::SpawnSavedVehicle, 0});
+
+            const bool canOverwrite = sv.writable && sv.captureReady && !sv.spawnBusy;
+            rows.push_back({RowKind::Action, "Overwrite With Current",
+                            sv.writable ? (sv.inVehicle ? "Replace" : "Enter car") : "Locked",
+                            "Replaces this saved entry with the vehicle you are currently sitting in (writes Kuro's JSON only).",
+                            canOverwrite, -1, ActionType::OverwriteSavedVehicle, 0});
+
+            const bool canRename = sv.writable && !sv.spawnBusy;
+            rows.push_back({RowKind::Action, "Rename",
+                            sv.writable ? "Edit..." : "Locked",
+                            "Rename this saved vehicle (case-insensitive duplicate names are rejected; uses suppressed menu keys only).",
+                            canRename, -1, ActionType::OpenSavedVehicleRename, 0});
+
+            const bool canDelete = sv.writable && !sv.spawnBusy;
+            rows.push_back({RowKind::Action, "Delete",
+                            sv.writable ? "Confirm..." : "Locked",
+                            "Remove this vehicle from plugins\\KuroSavedVehicles\\vehicles.json (asks confirmation first).",
+                            canDelete, -1, ActionType::OpenSavedVehicleDeleteConfirm, 0});
+
+            rows.push_back({RowKind::Link, "Back to Saved Vehicles", "List",
+                            "Return to the saved vehicle list.",
+                            true, -1, ActionType::OpenPage, static_cast<int>(Page::SavedVehicles)});
+            selected = std::min(selected, static_cast<int>(rows.size()) - 1);
+            return;
+        } else {
+            rows.push_back({RowKind::Info, "Delete Saved Car?", found->name,
+                            "Removes '" + found->name + "' from Kuro's separate saved vehicle file. Does not affect game saves.",
+                            true, -1, ActionType::None, 0});
+            rows.push_back({RowKind::Action, "Confirm Delete", "Remove",
+                            "Permanently delete '" + found->name + "' from plugins\\KuroSavedVehicles\\vehicles.json.",
+                            sv.writable && !sv.spawnBusy, -1, ActionType::ConfirmDeleteSavedVehicle, 0});
+            rows.push_back({RowKind::Link, "Cancel", "Keep car",
+                            "Return to vehicle details without deleting.",
+                            true, -1, ActionType::OpenPage, static_cast<int>(Page::SavedVehicleDetail)});
+            selected = std::min(selected, static_cast<int>(rows.size()) - 1);
+            return;
+        }
+    }
+
+    if (page == Page::SavedVehicles) {
+        const auto& sv = view.savedVehicles;
+        std::string saveVal;
+        if (!sv.writable) {
+            saveVal = "Unreadable";
+        } else if (sv.spawnBusy) {
+            saveVal = "Spawning...";
+        } else if (!sv.captureReady) {
+            saveVal = "Unavailable";
+        } else if (!sv.inVehicle) {
+            saveVal = "Enter vehicle";
+        } else {
+            saveVal = "Save (" + std::to_string(sv.entries.size()) + "/64)";
+        }
+        const bool canSave = sv.writable && sv.captureReady && !sv.spawnBusy;
+        rows.push_back({RowKind::Action, "Save Current Vehicle", saveVal,
+                        sv.writable
+                            ? "Captures your current vehicle's model, mods, paints, plate, dirt, health & cosmetic lights, then opens the name prompt before saving to plugins\\KuroSavedVehicles\\vehicles.json. Handling is not saved."
+                            : (sv.errorDetail.empty()
+                                   ? "Saved vehicle file is unreadable; existing file preserved."
+                                   : sv.errorDetail),
+                        canSave, -1, ActionType::SaveCurrentVehicle, 0});
+
+        if (!sv.writable) {
+            rows.push_back({RowKind::Info, "Garage File Error", "Preserved",
+                            sv.errorDetail.empty()
+                                ? "Saved vehicle file is unreadable; existing file preserved. Repair or remove plugins\\KuroSavedVehicles\\vehicles.json."
+                                : sv.errorDetail,
+                            true, -1, ActionType::None, 0});
+        } else if (sv.entries.empty()) {
+            rows.push_back({RowKind::Info, "No Saved Vehicles", "0 / 64",
+                            "Sit in a vehicle and press Enter on Save Current Vehicle. Stored separately from VISE and game saves.",
+                            true, -1, ActionType::None, 0});
+        } else {
+            constexpr int kPerPage = 8;
+            const int totalEntries = static_cast<int>(sv.entries.size());
+            const int totalPages   = (totalEntries + kPerPage - 1) / kPerPage;
+            savedVehiclesPage = std::clamp(savedVehiclesPage, 0, std::max(0, totalPages - 1));
+            const int startIdx = savedVehiclesPage * kPerPage;
+            const int endIdx   = std::min(totalEntries, startIdx + kPerPage);
+            for (int idx = startIdx; idx < endIdx; ++idx) {
+                const auto& e = sv.entries[static_cast<std::size_t>(idx)];
+                const std::string val = e.plateText.empty()
+                    ? (std::to_string(e.modCount) + " mods")
+                    : (e.plateText + " | " + std::to_string(e.modCount) + " mods");
+                rows.push_back({RowKind::Action, e.name, val,
+                                "Model: " + e.modelLabel + " | Enter to Spawn, Overwrite, Rename, or Delete.",
+                                true, idx, ActionType::OpenSavedVehicleDetail, 0});
+            }
+            if (totalPages > 1) {
+                if (savedVehiclesPage > 0) {
+                    rows.push_back({RowKind::Action, "< Previous Page",
+                                    "Page " + std::to_string(savedVehiclesPage) + "/" + std::to_string(totalPages),
+                                    "Show previous page of saved vehicles.",
+                                    true, -1, ActionType::SavedVehiclesPrevPage, 0});
+                }
+                if (savedVehiclesPage + 1 < totalPages) {
+                    rows.push_back({RowKind::Action, "Next Page >",
+                                    "Page " + std::to_string(savedVehiclesPage + 2) + "/" + std::to_string(totalPages),
+                                    "Show next page of saved vehicles.",
+                                    true, -1, ActionType::SavedVehiclesNextPage, 0});
+                }
+            }
+        }
+        selected = std::min(selected, static_cast<int>(rows.size()) - 1);
+        return;
+    }
+
     if (page == Page::ToolsUnlocks) {
         const auto& tu = view.toolsUnlocks;
         const std::string keyVal = tu.hotwireKeyLabel.empty() ? "Menu only" : ("Key: " + tu.hotwireKeyLabel);
@@ -266,13 +589,13 @@ void MenuModel::rebuild(const FeatureView& view) {
                                    : "Applies verified g_unlock_mgr flags (0x0E/0x0A) and verifies readback. Persists on save."),
                         canUnlockWorkshops, -1, ActionType::UnlockWorkshops, 0});
 
-        const bool anyRegBusy = tu.vehicleRegBusy || tu.vehicleRegPnsBusy;
+        const bool anyRegBusy = tu.vehicleRegPnsBusy || tu.vehicleRegPnsDevBusy;
         std::string vehRegPnsVal;
         if (tu.vehicleRegPnsFaulted) {
             vehRegPnsVal = "Faulted";
         } else if (tu.vehicleRegPnsBusy) {
             vehRegPnsVal = "Running...";
-        } else if (tu.vehicleRegBusy) {
+        } else if (tu.vehicleRegPnsDevBusy) {
             vehRegPnsVal = "Locked";
         } else if (!tu.vehicleRegPnsReady) {
             vehRegPnsVal = "Unavailable";
@@ -318,27 +641,30 @@ void MenuModel::rebuild(const FeatureView& view) {
                                 kDevModeWarning,
                             true, -1, ActionType::DumpVehicleInfo, 0});
 
-            std::string vehRegVal;
-            if (tu.vehicleRegBusy) {
-                vehRegVal = "Running...";
+            std::string vehRegPnsDevVal;
+            if (tu.vehicleRegPnsDevFaulted) {
+                vehRegPnsDevVal = "Faulted";
+            } else if (tu.vehicleRegPnsDevBusy) {
+                vehRegPnsDevVal = "Running...";
             } else if (tu.vehicleRegPnsBusy) {
-                vehRegVal = "Locked";
-            } else if (!tu.vehicleRegReady) {
-                vehRegVal = "Unavailable";
+                vehRegPnsDevVal = "Locked";
+            } else if (!tu.vehicleRegPnsDevReady) {
+                vehRegPnsDevVal = "Unavailable";
             } else if (view.storyBlocked) {
-                vehRegVal = "Blocked";
+                vehRegPnsDevVal = "Blocked";
             } else {
-                vehRegVal = "Auto Slot";
+                vehRegPnsDevVal = "Ready";
             }
-            const bool canVehReg = tu.vehicleRegReady && !anyRegBusy && !view.storyBlocked;
-            rows.push_back({RowKind::Action, "Register Car - Forced (Exp)",
-                            vehRegVal,
+            const bool canVehRegPnsDev =
+                tu.vehicleRegPnsDevReady && !tu.vehicleRegPnsDevFaulted && !anyRegBusy && !view.storyBlocked;
+            rows.push_back({RowKind::Action, "Register Car - Native (Dev)",
+                            vehRegPnsDevVal,
                             view.storyBlocked
-                                ? std::string("Blocked by Story Lock (mission/cutscene/unknown). DevMode Forced path: direct C++ engine/native registration (ItemDB storage item, inline vehMeta, INVENTORY::_SET_ITEM_FOR_ENTITY native bind, ENTITY::_SET_ENTITY_OWNER, park-first no-eviction). ") +
+                                ? std::string("Blocked by Story Lock (mission/cutscene/unknown). DevMode experimental copy of the native Game PnS storage script path (live Register Current Car stays untouched); writes KuroVehicleReg_NativeDev_*.txt. ") +
                                       kDevModeWarning
-                                : std::string("DevMode Forced path (BACKUP SAVE ONLY): direct C++ engine/native registration; resolves ItemDB storage item, writes inline vehMeta, binds via INVENTORY::_SET_ITEM_FOR_ENTITY + ENTITY::_SET_ENTITY_OWNER, park-first no-eviction; writes KuroVehicleReg_NativeV51_*.txt. ") +
+                                : std::string("DevMode experimental copy (BACKUP SAVE ONLY): isolated clone of the native Game PnS Method_155 registration path for future changes while keeping live Register Current Car untouched; writes KuroVehicleReg_NativeDev_*.txt. ") +
                                       kDevModeWarning,
-                            canVehReg, -1, ActionType::RegisterCurrentVehicle, 0});
+                            canVehRegPnsDev, -1, ActionType::RegisterCurrentVehiclePnsDev, 0});
 
             std::string pnsVal;
             const std::string pnsKeyTag = tu.paynSprayObsKeyLabel.empty() ? "" : (" [" + tu.paynSprayObsKeyLabel + "]");
@@ -448,12 +774,26 @@ MenuAction MenuModel::handle(const MenuInput& input) {
             page = Page::Home;
             selected = 0;
             profileKnown.fill(false);
+        } else if (namePromptMode != NamePromptMode::None) {
+            namePromptMode = NamePromptMode::None;
+            namePromptDraft.clear();
+            namePromptOriginalName.clear();
         }
         return action;
     }
     if (!open) return action;
     if (input.closeEsc) {
-        if (page != Page::Home) {
+        if (page == Page::SavedVehicleNamePrompt) {
+            action = {ActionType::CancelSavedVehicleName, static_cast<int>(page), -1, 0, 0.0f, {}};
+            return action;
+        }
+        if (page == Page::SavedVehicleDeleteConfirm) {
+            page = Page::SavedVehicleDetail;
+            selected = 0;
+        } else if (page == Page::SavedVehicleDetail) {
+            page = Page::SavedVehicles;
+            selected = 0;
+        } else if (page != Page::Home) {
             page = Page::Home;
             selected = 0;
         } else {
@@ -474,6 +814,33 @@ MenuAction MenuModel::handle(const MenuInput& input) {
 
     Row& row = rows[static_cast<std::size_t>(selected)];
     if (!row.enabled) return action;
+
+    if (row.kind == RowKind::Choice && row.action == ActionType::SavedVehiclePickPreset) {
+        if (input.navLeft) {
+            namePromptPresetIdx = (namePromptPresetIdx + kNamePresetCount - 1) % kNamePresetCount;
+            row.value = presetLabelFor(namePromptPresetIdx, namePromptOriginalName);
+        } else if (input.navRight) {
+            namePromptPresetIdx = (namePromptPresetIdx + 1) % kNamePresetCount;
+            row.value = presetLabelFor(namePromptPresetIdx, namePromptOriginalName);
+        } else if (input.confirm) {
+            namePromptDraft = presetLabelFor(namePromptPresetIdx, namePromptOriginalName);
+        }
+        return action;
+    }
+
+    if (row.kind == RowKind::Choice && row.action == ActionType::SavedVehiclePickChar) {
+        if (input.navLeft) {
+            namePromptCharIdx = (namePromptCharIdx + kNameCharCount - 1) % kNameCharCount;
+            row.value = charDisplayFor(namePromptCharIdx);
+        } else if (input.navRight) {
+            namePromptCharIdx = (namePromptCharIdx + 1) % kNameCharCount;
+            row.value = charDisplayFor(namePromptCharIdx);
+        } else if (input.confirm && namePromptDraft.size() < 64u) {
+            const int wrapped = ((namePromptCharIdx % kNameCharCount) + kNameCharCount) % kNameCharCount;
+            namePromptDraft.push_back(kNameCharPalette[wrapped]);
+        }
+        return action;
+    }
 
     if (row.kind == RowKind::Choice) {
         if (input.navLeft) {
@@ -505,9 +872,42 @@ MenuAction MenuModel::handle(const MenuInput& input) {
 
     if (input.confirm) {
         if (row.kind == RowKind::Link) {
-            action = {ActionType::OpenPage, row.targetPage, -1, 0, 0.0f};
+            action = {ActionType::OpenPage, row.targetPage, -1, 0, 0.0f, {}};
+        } else if (row.action == ActionType::OpenSavedVehicleDetail) {
+            selectedSavedVehicleName = row.label;
+            page = Page::SavedVehicleDetail;
+            selected = 0;
+        } else if (row.action == ActionType::OpenSavedVehicleRename) {
+            namePromptMode         = NamePromptMode::RenameExisting;
+            namePromptOriginalName = selectedSavedVehicleName;
+            namePromptDraft        = selectedSavedVehicleName;
+            namePromptPresetIdx    = 0;
+            namePromptCharIdx      = 0;
+            page = Page::SavedVehicleNamePrompt;
+            selected = 1;  // Focus Confirm Rename right away
+        } else if (row.action == ActionType::SavedVehicleNameBackspace) {
+            if (!namePromptDraft.empty()) namePromptDraft.pop_back();
+        } else if (row.action == ActionType::SavedVehicleNameClear) {
+            namePromptDraft.clear();
+        } else if (row.action == ActionType::OpenSavedVehicleDeleteConfirm) {
+            page = Page::SavedVehicleDeleteConfirm;
+            selected = 0;
+        } else if (row.action == ActionType::SavedVehiclesPrevPage) {
+            if (savedVehiclesPage > 0) --savedVehiclesPage;
+            selected = 0;
+        } else if (row.action == ActionType::SavedVehiclesNextPage) {
+            ++savedVehiclesPage;
+            selected = 0;
         } else if (row.kind == RowKind::Toggle || row.kind == RowKind::Action) {
-            action = {row.action, static_cast<int>(page), row.character, 0, 0.0f};
+            std::string targetName;
+            if (row.action == ActionType::SpawnSavedVehicle ||
+                row.action == ActionType::OverwriteSavedVehicle ||
+                row.action == ActionType::ConfirmDeleteSavedVehicle) {
+                targetName = selectedSavedVehicleName;
+            } else if (row.action == ActionType::CommitSavedVehicleName) {
+                targetName = namePromptDraft;
+            }
+            action = {row.action, static_cast<int>(page), row.character, 0, 0.0f, std::move(targetName)};
         }
     }
     return action;

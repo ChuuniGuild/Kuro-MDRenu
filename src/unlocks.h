@@ -234,6 +234,8 @@ struct UnlockConfig {
     std::vector<uint32_t> workshopIds{};
     bool setVisible  = true;   // OR 0x04 alongside 0x02 when unlocking
     bool markPersist = true;   // OR 0x80 and call mark_persist so saves retain unlocks
+
+    bool operator==(const UnlockConfig&) const = default;
 };
 
 struct UnlockSnapshotEntry {

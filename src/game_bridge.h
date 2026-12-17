@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config.h"
 #include "menu_model.h"
 #include "../sdk/vise/vise.h"
 #include "target_image.h"
@@ -55,6 +56,10 @@ public:
     virtual void onStoryLockChanged(bool storyLock) = 0;
     virtual bool reloadUnifiedConfig(std::string& feedbackOut) = 0;
 
+    // A persisted menu toggle just changed. The host writes that one setting back to KuroMDRenu.ini
+    // (see kuro::saveUnifiedConfigSetting) and returns false when the file could not be saved.
+    virtual bool persistMenuSetting(kuro::PersistedSetting) { return true; }
+
     virtual ToolsUnlocksView queryToolsUnlocksView(bool hotwireAvailable) {
         ToolsUnlocksView v{};
         v.hotwireAvailable = hotwireAvailable;
@@ -80,12 +85,12 @@ public:
         feedbackOut = "Vehicle diagnostics unavailable";
         return false;
     }
-    virtual bool registerCurrentVehicle(std::string& feedbackOut) {
-        feedbackOut = "Experimental vehicle registration unavailable";
-        return false;
-    }
     virtual bool registerCurrentVehiclePns(std::string& feedbackOut) {
         feedbackOut = "Alternate Game PnS vehicle registration unavailable";
+        return false;
+    }
+    virtual bool registerCurrentVehiclePnsDev(std::string& feedbackOut) {
+        feedbackOut = "DevMode Native vehicle registration unavailable";
         return false;
     }
     virtual bool togglePaynSprayObserver(std::string& feedbackOut) {
@@ -105,6 +110,43 @@ public:
         feedbackOut = "Camera auto-grab unavailable";
         return false;
     }
+
+    virtual SavedVehiclesView querySavedVehiclesView() {
+        return SavedVehiclesView{};
+    }
+    virtual bool beginSaveVehicleCapture(std::string& suggestedNameOut, std::string& feedbackOut) {
+        suggestedNameOut.clear();
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
+    virtual bool commitSaveVehicleCapture(const std::string&, std::string& savedNameOut, std::string& feedbackOut) {
+        savedNameOut.clear();
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
+    virtual void cancelSaveVehicleCapture() {}
+    virtual bool renameSavedVehicle(const std::string&, const std::string&, std::string& finalNameOut, std::string& feedbackOut) {
+        finalNameOut.clear();
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
+    virtual bool saveCurrentVehicle(std::string& savedNameOut, std::string& feedbackOut) {
+        savedNameOut.clear();
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
+    virtual bool spawnSavedVehicle(const std::string&, bool, std::string& feedbackOut) {
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
+    virtual bool overwriteSavedVehicle(const std::string&, std::string& feedbackOut) {
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
+    virtual bool deleteSavedVehicle(const std::string&, std::string& feedbackOut) {
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
 };
 
 // Creates a VISE game bridge WITHOUT probing natives eagerly during VISE_PLUGIN_ENTRY.
@@ -118,10 +160,24 @@ public:
 
     FeatureView snapshot();
     void apply(const MenuAction& action, MenuModel& model);
-    void tick(double nowSeconds);
+    void tick(double nowSeconds, bool playerPresent = true);
 
     bool storyLock() const noexcept { return storyLock_; }
     bool isStoryBlocked() { return storyBlocked(); }
+    [[nodiscard]] bool characterLock(int index) const noexcept {
+        return index >= 0 && index < kCharacterCount && locks_[index];
+    }
+    // Boot and reload seed only the switch. Never carry a pinned value across a reseed.
+    void setCharacterLock(int index, bool locked) noexcept {
+        if (index < 0 || index >= kCharacterCount) return;
+        locks_[index] = locked;
+        lockKnown_[index] = false;
+    }
+
+    // Unlimited Focus is a persisted menu setting: the host seeds it from KuroMDRenu.ini at boot and
+    // on reload; the menu toggle flips it here.
+    [[nodiscard]] bool unlimitedFocus() const noexcept { return unlimitedFocus_; }
+    void setUnlimitedFocus(bool on) noexcept { unlimitedFocus_ = on; }
 
 private:
     bool storyBlocked();
@@ -136,6 +192,7 @@ private:
     bool unlimitedFocus_ = false;
     bool storyLock_ = true; // Default ON, session-only, gates ONLY Criminal Profile & CameraFix
     double nextFocusCharge_ = 0.0;
+    double lastLockTick_ = -1.0;
     double nextLockCheck_ = 0.0;
 };
 

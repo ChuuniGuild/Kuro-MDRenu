@@ -2,6 +2,9 @@
 
 #include <cstdint>
 
+namespace vise { class Host; }
+struct vise_host_api_v1;
+
 namespace mm {
 
 // Clean-room Windows XInput button bitmasks (mirroring VISE vise-menu input_nav.hpp).
@@ -111,11 +114,23 @@ private:
     uint16_t          lastMask_    = 0u;
 };
 
-// Combined host-input suppression coordinator driven from the script tick.
-// Zero native calls, zero game-memory writes.
+// Frame-local PAD actions are independent of the keyboard and proxy filters.
+// The runtime owns the host for the guard's lifetime. Never invoke it during teardown.
+class MenuActionGuard {
+public:
+    void probe(const vise::Host& host) noexcept;
+    void update(bool menuOpen) noexcept;
+    void shutdown() noexcept { api_ = nullptr; }
+
+private:
+    const vise_host_api_v1* api_ = nullptr;
+};
+
+// Combined input suppression coordinator driven from the script tick.
 class MenuInputGuard {
 public:
     MenuInputGuard() = default;
+    void probeActions(const vise::Host& host) noexcept { actions_.probe(host); }
     ~MenuInputGuard() noexcept { shutdown(); }
 
     MenuInputGuard(const MenuInputGuard&) = delete;
@@ -127,9 +142,11 @@ public:
                 bool closedViaEsc = false) noexcept {
         iatGuard_.update(menuOpen, hotkeyVk, nowMs, closedViaEsc);
         xinput_.update(menuOpen);
+        actions_.update(menuOpen);
     }
 
     void shutdown() noexcept {
+        actions_.shutdown();
         xinput_.shutdown();
         iatGuard_.uninstall();
     }
@@ -140,6 +157,7 @@ public:
 private:
     HostKeyIatGuard  iatGuard_{};
     XInputSuppressor xinput_{};
+    MenuActionGuard  actions_{};
 };
 
 }  // namespace mm

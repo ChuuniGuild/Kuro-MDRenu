@@ -30,11 +30,13 @@
 #include "pc2/input.h"
 #include "pc2/vehicle_priority.h"
 #include "pc2/vise_game_api.h"
+#include "saved_vehicles/saved_vehicles.h"
 #include "target_image.h"
 #include "unlocks.h"
 #include "vehicle_diag.h"
 #include "vehicle_reg.h"
 #include "vehicle_reg_pns.h"
+#include "vehicle_reg_pns_dev.h"
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -955,16 +957,6 @@ std::wstring moduleDirectory(HMODULE module) {
     return kuro::resolvePluginDirectory(std::move(dir));
 }
 
-bool queryFileWriteTime(const std::wstring& path, uint64_t& mtimeOut) noexcept {
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
-    ULARGE_INTEGER uli{};
-    uli.LowPart  = data.ftLastWriteTime.dwLowDateTime;
-    uli.HighPart = data.ftLastWriteTime.dwHighDateTime;
-    mtimeOut     = uli.QuadPart;
-    return true;
-}
-
 std::string hotkeyLabel(int vk) {
     if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
     if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk));
@@ -1018,8 +1010,10 @@ struct Runtime final : kuro::IIntegratedSubmodules {
           cfController(initialCfg.cameraFix),
           unlockBackend(targetMatch),
           vehDiag(raw),
-          vehReg(raw),
-          vehRegPns(raw) {}
+          vehRegPns(raw),
+          vehRegPnsDev(raw),
+          savedVehOps(kuro::saved_veh::makeLiveSavedVehicleOps(raw, targetMatch)),
+          savedVehCtrl(std::make_unique<kuro::saved_veh::SavedVehicleController>(savedVehStore, *savedVehOps)) {}
 
     const vise_host_api_v1* rawHost = nullptr;
     vise::Host              host;
@@ -1032,8 +1026,9 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     kuro::KuroConfig        lastDiskCfg{};
     std::wstring            pluginDir{};
     std::wstring            iniPath{};
-    uint64_t                lastIniMtime     = 0u;
-    uint64_t                lastWatchCheckMs = 0u;
+    // 1 Hz KuroMDRenu.ini watcher; Kuro's own saves are announced to it so they never look like an external edit.
+    kuro::UnifiedConfigWatcher iniWatcher{};
+    uint64_t                    persistRetryAtMs = 0u;  // saves are paused until this tick after a failed save
 
     mm::MenuInputPoller     input{};
     mm::MenuInputGuard      inputGuard{};
@@ -1063,11 +1058,14 @@ struct Runtime final : kuro::IIntegratedSubmodules {
 
     // 1.0.2.1 g_unlock_mgr + CInventory backend (gated by Story Lock on writes)
     kuro::GameUnlockBackend    unlockBackend;
-    kuro::VehicleDiagCapture     vehDiag;
-    kuro::VehicleRegController   vehReg;
-    kuro::GamePnsRegController   vehRegPns;
-    std::vector<kuro::EntityHandle16> nativeV51TouchedVehs{};
-    std::vector<kuro::EntityHandle16> gamePnsTouchedVehs{};
+    kuro::VehicleDiagCapture                vehDiag;
+    kuro::GamePnsRegController              vehRegPns;
+    kuro::pns_dev::GamePnsDevRegController  vehRegPnsDev;
+    kuro::saved_veh::SavedVehicleStore                    savedVehStore{};
+    std::unique_ptr<kuro::saved_veh::ISavedVehicleOps>    savedVehOps;
+    std::unique_ptr<kuro::saved_veh::SavedVehicleController> savedVehCtrl;
+    std::vector<kuro::EntityHandle16>       gamePnsTouchedVehs{};
+    std::vector<kuro::EntityHandle16>       gamePnsDevTouchedVehs{};
     cf::X64Detour            unlockPollDetour{};
     bool                    pollRecordingActive = false;
     uint64_t                pollStartMs         = 0u;
@@ -1652,6 +1650,54 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         applyCameraPolicyToControllerAndHooks(storyLock);
     }
 
+    void readServiceSettings(kuro::KuroConfig& live) const {
+        if (!service) return;
+        live.unlimitedFocus = service->unlimitedFocus();
+        live.jasonLock = service->characterLock(0);
+        live.luciaLock = service->characterLock(1);
+    }
+
+    void seedServiceSettings() {
+        if (!service) return;
+        service->setUnlimitedFocus(cfg.unlimitedFocus);
+        service->setCharacterLock(0, cfg.jasonLock);
+        service->setCharacterLock(1, cfg.luciaLock);
+    }
+
+    // IIntegratedSubmodules: a persisted menu toggle changed, so write that one setting to KuroMDRenu.ini.
+    bool persistMenuSetting(kuro::PersistedSetting setting) override {
+        const uint64_t nowMs = GetTickCount64();
+        if (nowMs < persistRetryAtMs) return false;  // the last save just failed: no disk attempt on every toggle
+
+        // An INI edit the 1 Hz watcher has not applied yet is applied first. This save gives the file a new
+        // write time, which would otherwise hide that edit, and the toggled line is written on top of the file.
+        if (iniWatcher.pending(iniPath)) {
+            std::string reloadFb;
+            (void)reloadUnifiedConfig(reloadFb);
+        }
+
+        // Only the menu toggles come from the live session. DevMode, hotkeys, tuning, and workshopIds are
+        // read from the file itself and are only ever written when the file has to be created.
+        kuro::KuroConfig live = cfg;
+        readServiceSettings(live);
+        live = kuro::configForSave(lastDiskCfg, live);
+        kuro::UnifiedConfigSave save{};
+        std::string err;
+        if (!kuro::saveUnifiedConfigSetting(iniPath, setting, live, &save, &err)) {
+            persistRetryAtMs = nowMs + 5000u;
+            host.log(VISE_LOG_WARN, "Kuro MDRenu: " + std::string(kuro::persistedSettingIniName(setting)) +
+                                        " applies to this session only; KuroMDRenu.ini was not saved (" + err + ")");
+            return false;
+        }
+        persistRetryAtMs = 0u;
+        // Adopt what is on disk (and its identity) so the watcher does not hot-reload our own write.
+        lastDiskCfg = save.onDisk;
+        iniWatcher.accept(save);
+        host.log(VISE_LOG_INFO, "Kuro MDRenu: saved " + std::string(kuro::persistedSettingIniName(setting)) +
+                                    " to KuroMDRenu.ini");
+        return true;
+    }
+
     bool reloadUnifiedConfig(std::string& feedbackOut) override {
         kuro::KuroConfig reloaded{};
         std::string err;
@@ -1660,7 +1706,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             feedbackOut = "Config reload failed (" + err + "); kept previous settings";
             return false;
         }
-        (void)queryFileWriteTime(iniPath, lastIniMtime);
+        iniWatcher.observe(iniPath);
 
         const bool storyLock = service ? service->storyLock() : true;
         kuro::KuroConfig live = cfg;
@@ -1668,9 +1714,11 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         live.playerControl.vehicleEnabled = pcHost.config().vehicleEnabled;
         live.playerControl.activateMode = pcHost.config().activateMode;
         live.playerControl.releaseMode = pcHost.config().releaseMode;
+        readServiceSettings(live);
         live.cameraFix = cfController.config();
         cfg = kuro::mergeUnifiedConfigReload(lastDiskCfg, reloaded, live);
         lastDiskCfg = reloaded;
+        seedServiceSettings();
 
         // PlayerControl update (respect coexistence and release cleanly if disabled)
         pcHost.setConfig(cfg.playerControl);
@@ -1704,16 +1752,30 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             if (pollRecordingActive) {
                 (void)stopUnlockPollCapture(/*writeReport=*/false, ignoredFb);
             }
-            if (vehReg.isBusy()) {
-                vehReg.cancel("DevMode disabled on config reload");
+            if (vehRegPnsDev.isBusy()) {
+                vehRegPnsDev.cancel("DevMode disabled on config reload");
+                std::string devFile;
+                if (!kuro::pns_dev::writeDevRegFile(std::filesystem::path(pluginDir), vehRegPnsDev.session(), devFile))
+                    host.log(VISE_LOG_WARN, "Native (Dev) cancellation report write failed");
             }
             if (pnsObsActive || pnsHooksArmed || hasAnyPnsTrampoline()) {
                 (void)stopPaynSprayObserver(/*writeReport=*/false, /*teardownHooks=*/true, ignoredFb);
             }
+            if (savedVehCtrl) {
+                if (savedVehCtrl->hasPendingCapture()) savedVehCtrl->cancelPendingCapture();
+                if (savedVehCtrl->isBusy()) savedVehCtrl->cancel("DevMode disabled on config reload", false);
+            }
             if (camDiagObserversArmed || camRolling.capturing() || hasAnyCamDiagTrampoline()) {
                 disarmDevCameraObservers();
             }
-            if (model.page == kuro::Page::CyberpunkWip) {
+            if (model.page == kuro::Page::CyberpunkWip ||
+                model.page == kuro::Page::SavedVehicles ||
+                model.page == kuro::Page::SavedVehicleDetail ||
+                model.page == kuro::Page::SavedVehicleNamePrompt ||
+                model.page == kuro::Page::SavedVehicleDeleteConfirm) {
+                model.namePromptMode = kuro::NamePromptMode::None;
+                model.namePromptDraft.clear();
+                model.namePromptOriginalName.clear();
                 model.page     = kuro::Page::Home;
                 model.selected = 0;
             }
@@ -1761,14 +1823,17 @@ struct Runtime final : kuro::IIntegratedSubmodules {
                 ? static_cast<uint32_t>((pollStopAtMs - nowMs + 999u) / 1000u)
                 : 0u;
         }
-        v.vehicleRegReady      = target.unlockMatched && target.vehicleDiagMatched &&
-                                 target.vehicleRegMatched && probedLiveNatives && host.has_natives();
-        v.vehicleRegBusy       = vehReg.isBusy();
-        v.vehicleRegPnsReady   = target.coreMatched && target.vehicleDiagMatched &&
-                                 target.vehicleRegMatched && target.scriptVmMatched &&
-                                 probedLiveNatives && host.has_natives();
-        v.vehicleRegPnsBusy    = vehRegPns.isBusy();
-        v.vehicleRegPnsFaulted = vehRegPns.isVmFaultLatched();
+        const bool anyVmFaulted = vehRegPns.isVmFaultLatched() || vehRegPnsDev.isVmFaultLatched();
+        v.vehicleRegPnsReady      = target.coreMatched && target.vehicleDiagMatched &&
+                                    target.vehicleRegMatched && target.scriptVmMatched &&
+                                    probedLiveNatives && host.has_natives();
+        v.vehicleRegPnsBusy       = vehRegPns.isBusy();
+        v.vehicleRegPnsFaulted    = anyVmFaulted;
+        v.vehicleRegPnsDevReady   = target.coreMatched && target.vehicleDiagMatched &&
+                                    target.vehicleRegMatched && target.scriptVmMatched &&
+                                    probedLiveNatives && host.has_natives();
+        v.vehicleRegPnsDevBusy    = vehRegPnsDev.isBusy();
+        v.vehicleRegPnsDevFaulted = anyVmFaulted;
 
         v.viseTracerAvailable  = false;  // Intentionally disabled by live-capture discipline (zero-lag mode)
         v.paynSprayObsReady    = target.unlockMatched && target.paynSprayObsMatched;
@@ -1782,6 +1847,121 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             v.paynSprayObsEvents = static_cast<uint32_t>(g_pnsEventRing.totalCount());
         }
         return v;
+    }
+
+    kuro::SavedVehiclesView querySavedVehiclesView() override {
+        kuro::SavedVehiclesView v{};
+        v.loaded      = savedVehStore.isLoaded();
+        v.writable    = savedVehStore.isWritable();
+        v.errorDetail = savedVehStore.lastError();
+        if (savedVehCtrl) {
+            v.captureReady       = probedLiveNatives && host.has_natives() && savedVehCtrl->canCapture();
+            v.spawnReady         = probedLiveNatives && host.has_natives() && savedVehCtrl->canSpawn();
+            v.plateTextSupported = savedVehCtrl->plateTextSupported();
+            v.spawnBusy          = savedVehCtrl->isBusy();
+            v.inVehicle          = v.captureReady && savedVehCtrl->isPlayerInVehicle();
+        }
+        v.entries.reserve(savedVehStore.entries().size());
+        for (const auto& e : savedVehStore.entries()) {
+            kuro::SavedVehicleSummary s{};
+            s.name       = e.name;
+            s.modelLabel = e.modelName.empty() ? kuro::saved_veh::formatModelHash64(e.modelHash) : e.modelName;
+            s.plateText  = e.plateText;
+            s.modCount   = static_cast<uint32_t>(e.mods.size());
+            s.lightCount = static_cast<uint32_t>(e.lights.size());
+            v.entries.push_back(std::move(s));
+        }
+        return v;
+    }
+
+    bool beginSaveVehicleCapture(std::string& suggestedNameOut, std::string& feedbackOut) override {
+        if (!savedVehCtrl) {
+            suggestedNameOut.clear();
+            feedbackOut = "Saved Vehicles unavailable";
+            return false;
+        }
+        const bool ok = savedVehCtrl->beginCaptureForNamePrompt(suggestedNameOut, feedbackOut);
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + feedbackOut);
+        if (!ok) showToast(feedbackOut, GetTickCount64(), 2600u);
+        return ok;
+    }
+
+    bool commitSaveVehicleCapture(const std::string& chosenName,
+                                  std::string& savedNameOut,
+                                  std::string& feedbackOut) override {
+        if (!savedVehCtrl) {
+            savedNameOut.clear();
+            feedbackOut = "Saved Vehicles unavailable";
+            return false;
+        }
+        const bool ok = savedVehCtrl->commitPendingCaptureWithName(chosenName, savedNameOut, feedbackOut);
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + feedbackOut);
+        showToast(feedbackOut, GetTickCount64(), 2600u);
+        return ok;
+    }
+
+    void cancelSaveVehicleCapture() override {
+        if (savedVehCtrl) savedVehCtrl->cancelPendingCapture();
+    }
+
+    bool renameSavedVehicle(const std::string& oldName,
+                            const std::string& newName,
+                            std::string& finalNameOut,
+                            std::string& feedbackOut) override {
+        if (!savedVehCtrl) {
+            finalNameOut.clear();
+            feedbackOut = "Saved Vehicles unavailable";
+            return false;
+        }
+        const bool ok = savedVehCtrl->renameSavedVehicle(oldName, newName, finalNameOut, feedbackOut);
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + feedbackOut);
+        showToast(feedbackOut, GetTickCount64(), 2600u);
+        return ok;
+    }
+
+    bool saveCurrentVehicle(std::string& savedNameOut, std::string& feedbackOut) override {
+        if (!savedVehCtrl) {
+            feedbackOut = "Saved Vehicles unavailable";
+            return false;
+        }
+        const bool ok = savedVehCtrl->saveCurrentVehicleAutoNamed(savedNameOut, feedbackOut);
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + feedbackOut);
+        showToast(feedbackOut, GetTickCount64(), 2600u);
+        return ok;
+    }
+
+    bool spawnSavedVehicle(const std::string& name, bool storyBlocked, std::string& feedbackOut) override {
+        if (!savedVehCtrl) {
+            feedbackOut = "Saved Vehicles unavailable";
+            return false;
+        }
+        const uint64_t nowMs = GetTickCount64();
+        const bool ok = savedVehCtrl->startSpawn(name, storyBlocked, nowMs, feedbackOut);
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + feedbackOut);
+        showToast(feedbackOut, nowMs, 2600u);
+        return ok;
+    }
+
+    bool overwriteSavedVehicle(const std::string& name, std::string& feedbackOut) override {
+        if (!savedVehCtrl) {
+            feedbackOut = "Saved Vehicles unavailable";
+            return false;
+        }
+        const bool ok = savedVehCtrl->overwriteSavedVehicle(name, feedbackOut);
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + feedbackOut);
+        showToast(feedbackOut, GetTickCount64(), 2600u);
+        return ok;
+    }
+
+    bool deleteSavedVehicle(const std::string& name, std::string& feedbackOut) override {
+        if (!savedVehCtrl) {
+            feedbackOut = "Saved Vehicles unavailable";
+            return false;
+        }
+        const bool ok = savedVehCtrl->deleteSavedVehicle(name, feedbackOut);
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + feedbackOut);
+        showToast(feedbackOut, GetTickCount64(), 2600u);
+        return ok;
     }
 
     bool unlockBankAccount(std::string& feedbackOut) override {
@@ -2026,23 +2206,6 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         list.push_back(h);
     }
 
-    void finalizeVehicleRegReport(bool ok, const std::string& rawFb, uint64_t nowMs, std::string& feedbackOut) {
-        if (vehReg.session().hasBeforeSnap) {
-            vehReg.attachAfterSnapshot(captureVehicleDiagSnapNow());
-            std::string filename;
-            if (kuro::writeVehicleRegFile(std::filesystem::path(pluginDir), vehReg.session(), filename)) {
-                feedbackOut = rawFb + " (" + filename + ")";
-            } else {
-                feedbackOut = rawFb + " (report write failed)";
-            }
-        } else {
-            feedbackOut = rawFb;
-        }
-        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [VehicleReg]: " + feedbackOut);
-        showToast(ok ? "Car registered (v5.1)" : kuro::shortRegRefusalToast(rawFb, false),
-                  nowMs, ok ? 2400u : 5000u);
-    }
-
     void finalizeGamePnsRegReport(bool ok, const std::string& rawFb, uint64_t nowMs, std::string& feedbackOut) {
         if ((cfg.devMode || !ok) && vehRegPns.session().hasBeforeSnap) {
             vehRegPns.attachAfterSnapshot(captureVehicleDiagSnapNow());
@@ -2057,6 +2220,25 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         }
         host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [RegisterCar]: " + feedbackOut);
         showToast(ok ? "Car registered" : kuro::shortRegRefusalToast(rawFb, true),
+                  nowMs, ok ? 2400u : 5000u);
+    }
+
+    void finalizeGamePnsDevRegReport(bool ok, const std::string& rawFb, uint64_t nowMs, std::string& feedbackOut) {
+        if (vehRegPnsDev.session().hasBeforeSnap) {
+            if (!vehRegPnsDev.session().hasAfterSnap) {
+                vehRegPnsDev.attachAfterSnapshot(captureVehicleDiagSnapNow());
+            }
+            std::string filename;
+            if (kuro::pns_dev::writeDevRegFile(std::filesystem::path(pluginDir), vehRegPnsDev.session(), filename)) {
+                feedbackOut = rawFb + " (" + filename + ")";
+            } else {
+                feedbackOut = rawFb + " (report write failed)";
+            }
+        } else {
+            feedbackOut = rawFb;
+        }
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [RegisterCarDev]: " + feedbackOut);
+        showToast(ok ? "Car registered (Dev)" : kuro::shortRegRefusalToast(rawFb, true),
                   nowMs, ok ? 2400u : 5000u);
     }
 
@@ -2092,46 +2274,6 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         return true;
     }
 
-    bool registerCurrentVehicle(std::string& feedbackOut) override {
-        const uint64_t nowMs = GetTickCount64();
-        if (!cfg.devMode) {
-            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use experimental car registration";
-            showToast(kuro::shortRegRefusalToast(feedbackOut, false), nowMs, 5000u);
-            return false;
-        }
-        if (service && service->isStoryBlocked()) {
-            feedbackOut = "Story Lock blocked Register Current Car: mission/cutscene active or state unknown";
-            showToast(kuro::shortRegRefusalToast(feedbackOut, false), nowMs, 5000u);
-            return false;
-        }
-        if (vehReg.isBusy() || vehRegPns.isBusy()) {
-            feedbackOut = "Vehicle registration already in progress";
-            showToast(kuro::shortRegRefusalToast(feedbackOut, false), nowMs, 5000u);
-            return false;
-        }
-        const kuro::VehicleInfoSnapshot beforeSnap = captureVehicleDiagSnapNow();
-        if (handleInList(gamePnsTouchedVehs, beforeSnap.currentVeh)) {
-            feedbackOut = "Refused: this vehicle was already touched by Game PnS in this session — test Native v5.1 on a fresh car/save";
-            host.log(VISE_LOG_WARN, "Kuro MDRenu [VehicleReg]: " + feedbackOut);
-            showToast(kuro::shortRegRefusalToast(feedbackOut, false), nowMs, 5000u);
-            return false;
-        }
-        std::string rawFb;
-        const bool accepted = vehReg.beginRegistration(target, beforeSnap, nowMs, rawFb);
-        const auto& sess = vehReg.session();
-        if (vehReg.isBusy() || sess.addVehSubmitted || sess.trackerRemoveCalled || sess.setStolenOk || sess.setOwnedOk) {
-            recordHandleOnce(nativeV51TouchedVehs, beforeSnap.currentVeh);
-        }
-        if (!vehReg.isBusy()) {
-            finalizeVehicleRegReport(accepted, rawFb, nowMs, feedbackOut);
-            return accepted;
-        }
-        feedbackOut = rawFb;
-        host.log(VISE_LOG_INFO, "Kuro MDRenu [VehicleReg]: " + feedbackOut);
-        showToast("Registering car (v5.1)...", nowMs, 2000u);
-        return true;
-    }
-
     bool registerCurrentVehiclePns(std::string& feedbackOut) override {
         const uint64_t nowMs = GetTickCount64();
         if (service && service->isStoryBlocked()) {
@@ -2139,16 +2281,22 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
             return false;
         }
-        if (vehReg.isBusy() || vehRegPns.isBusy()) {
+        if (vehRegPns.isVmFaultLatched() || vehRegPnsDev.isVmFaultLatched()) {
+            feedbackOut = "Script VM path is latched OFF after a prior fault — do NOT save; restart game";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [RegisterCar]: " + feedbackOut);
+            showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
+            return false;
+        }
+        if (vehRegPns.isBusy() || vehRegPnsDev.isBusy()) {
             feedbackOut = "Vehicle registration already in progress";
             showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
             return false;
         }
         const kuro::VehicleInfoSnapshot beforeSnap = captureVehicleDiagSnapNow();
-        const bool touchedByV51 = handleInList(nativeV51TouchedVehs, beforeSnap.currentVeh);
+        const bool touchedByOther = handleInList(gamePnsDevTouchedVehs, beforeSnap.currentVeh);
         std::string rawFb;
         const bool accepted = vehRegPns.beginRegistration(
-            target, beforeSnap, nullptr, vehReg.isBusy(), touchedByV51, nowMs, rawFb);
+            target, beforeSnap, nullptr, vehRegPnsDev.isBusy(), touchedByOther, nowMs, rawFb);
         const auto& sess = vehRegPns.session();
         if (vehRegPns.isBusy() || sess.vmCallAttempted || sess.trackerRemoveCalled ||
             sess.trackerDecorCleared || sess.hotwireCleared) {
@@ -2161,6 +2309,49 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         feedbackOut = rawFb;
         host.log(VISE_LOG_INFO, "Kuro MDRenu [RegisterCar]: " + feedbackOut);
         showToast("Registering car...", nowMs, 2000u);
+        return true;
+    }
+
+    bool registerCurrentVehiclePnsDev(std::string& feedbackOut) override {
+        const uint64_t nowMs = GetTickCount64();
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true to use Register Car - Native (Dev)";
+            showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
+            return false;
+        }
+        if (service && service->isStoryBlocked()) {
+            feedbackOut = "Story Lock blocked Register Car - Native (Dev): mission/cutscene active or state unknown";
+            showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
+            return false;
+        }
+        if (vehRegPns.isVmFaultLatched() || vehRegPnsDev.isVmFaultLatched()) {
+            feedbackOut = "Script VM path is latched OFF after a prior fault — do NOT save; restart game";
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [RegisterCarDev]: " + feedbackOut);
+            showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
+            return false;
+        }
+        if (vehRegPns.isBusy() || vehRegPnsDev.isBusy()) {
+            feedbackOut = "Vehicle registration already in progress";
+            showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
+            return false;
+        }
+        const kuro::VehicleInfoSnapshot beforeSnap = captureVehicleDiagSnapNow();
+        const bool touchedByOther = handleInList(gamePnsTouchedVehs, beforeSnap.currentVeh);
+        std::string rawFb;
+        const bool accepted = vehRegPnsDev.beginRegistration(
+            target, beforeSnap, nullptr, vehRegPns.isBusy(), touchedByOther, nowMs, rawFb);
+        const auto& sess = vehRegPnsDev.session();
+        if (vehRegPnsDev.isBusy() || sess.vmCallAttempted || sess.trackerRemoveCalled ||
+            sess.trackerDecorCleared || sess.hotwireCleared) {
+            recordHandleOnce(gamePnsDevTouchedVehs, beforeSnap.currentVeh);
+        }
+        if (!vehRegPnsDev.isBusy()) {
+            finalizeGamePnsDevRegReport(accepted, rawFb, nowMs, feedbackOut);
+            return accepted;
+        }
+        feedbackOut = rawFb;
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [RegisterCarDev]: " + feedbackOut);
+        showToast("Registering car (Dev)...", nowMs, 2000u);
         return true;
     }
 
@@ -2656,6 +2847,8 @@ void VISE_CALL onScriptTick(void* user, double) {
                 rt.probedLiveNatives    = true;
                 rt.loggedOfflineStandby = false;
                 (void)rt.game->ensureProbed();
+                if (rt.savedVehCtrl) rt.savedVehCtrl->ensureProbed();
+                rt.inputGuard.probeActions(rt.host);
                 rt.pcApi.probeCapabilities();
                 logPlayerCapabilities(rt.pcApi);
                 rt.cfBridge.probeNatives();
@@ -2735,21 +2928,18 @@ void VISE_CALL onScriptTick(void* user, double) {
         if (!wasOpen && openNow) {
             rt.menuOpenedAtMs = nowMs;
             ++rt.hitCounter;
+        } else if (wasOpen && !openNow && rt.savedVehCtrl && rt.savedVehCtrl->hasPendingCapture()) {
+            rt.savedVehCtrl->cancelPendingCapture();
         }
         rt.inputGuard.update(openNow, rt.cfg.hotkey, nowMs, wasOpen && !openNow && menuIn.closeEsc);
 
         // Unified KuroMDRenu.ini auto-reload check (every 1000 ms; malformed reload fails closed).
-        if ((nowMs - rt.lastWatchCheckMs) >= 1000u) {
-            rt.lastWatchCheckMs = nowMs;
-            uint64_t currentMtime = 0u;
-            if (queryFileWriteTime(rt.iniPath, currentMtime) && currentMtime != rt.lastIniMtime) {
-                rt.lastIniMtime = currentMtime;
-                std::string reloadFb;
-                (void)rt.reloadUnifiedConfig(reloadFb);
-                if (!reloadFb.empty()) {
-                    rt.model.setFeedback(std::move(reloadFb));
-                    rt.feedbackUntil = nowMs + 4000u;
-                }
+        if (rt.iniWatcher.poll(rt.iniPath, nowMs)) {
+            std::string reloadFb;
+            (void)rt.reloadUnifiedConfig(reloadFb);
+            if (!reloadFb.empty()) {
+                rt.model.setFeedback(std::move(reloadFb));
+                rt.feedbackUntil = nowMs + 4000u;
             }
         }
 
@@ -2810,7 +3000,10 @@ void VISE_CALL onScriptTick(void* user, double) {
 
             // Core Kuro service: Focus (independent of Story Lock; keeps IS_SPECIAL_ABILITY_ENABLED)
             // + Criminal Profile locks (gated by Story Lock).
-            rt.service->tick(static_cast<double>(nowMs) / 1000.0);
+            // A load can leave temperament records readable after the player disappears.
+            const bool locked = rt.service->characterLock(0) || rt.service->characterLock(1);
+            rt.service->tick(static_cast<double>(nowMs) / 1000.0,
+                             !locked || rt.pcApi.entityExists(rt.pcApi.playerPed()));
 
             // Integrated PlayerControl (independent of Story Lock; menu-open feeds all-false input).
             pc2::InputState pcIn{};
@@ -2865,26 +3058,39 @@ void VISE_CALL onScriptTick(void* user, double) {
                 }
             }
 
-            // DevMode experimental multi-phase CInventory vehicle registration follow-up (Native v5.1).
-            if (rt.vehReg.isBusy()) {
-                bool regOk = false;
-                std::string regFb;
-                if (rt.vehReg.tickFollowUp(rt.target, nowMs, rt.service->isStoryBlocked(), regOk, regFb)) {
+            // Saved Vehicles async spawn/appearance state machine (separate from registration).
+            if (rt.savedVehCtrl && rt.savedVehCtrl->isBusy()) {
+                bool svOk = false;
+                std::string svFb;
+                if (rt.savedVehCtrl->tick(nowMs, rt.service->isStoryBlocked(), svOk, svFb)) {
+                    rt.host.log(svOk ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + svFb);
+                    rt.model.setFeedback(svFb);
+                    rt.feedbackUntil = nowMs + 5000u;
+                    rt.showToast(svFb, nowMs, 3000u);
+                    toastChanged = true;
+                }
+            }
+
+            // Promoted live Game PnS script-VM registration follow-up poll.
+            if (!rt.vehRegPnsDev.isBusy() && rt.vehRegPns.isBusy()) {
+                bool pnsRegOk = false;
+                std::string pnsRegFb;
+                if (rt.vehRegPns.tickFollowUp(rt.target, nowMs, rt.service->isStoryBlocked(), pnsRegOk, pnsRegFb)) {
                     std::string finalFb;
-                    rt.finalizeVehicleRegReport(regOk, regFb, nowMs, finalFb);
+                    rt.finalizeGamePnsRegReport(pnsRegOk, pnsRegFb, nowMs, finalFb);
                     rt.model.setFeedback(std::move(finalFb));
                     rt.feedbackUntil = nowMs + 5000u;
                     toastChanged     = true;
                 }
             }
 
-            // DevMode experimental Game PnS script-VM registration follow-up poll.
-            if (rt.vehRegPns.isBusy()) {
-                bool pnsRegOk = false;
-                std::string pnsRegFb;
-                if (rt.vehRegPns.tickFollowUp(rt.target, nowMs, rt.service->isStoryBlocked(), pnsRegOk, pnsRegFb)) {
+            // DevMode isolated experimental Native (Dev) registration follow-up poll.
+            if (!rt.vehRegPns.isBusy() && rt.vehRegPnsDev.isBusy()) {
+                bool pnsDevOk = false;
+                std::string pnsDevFb;
+                if (rt.vehRegPnsDev.tickFollowUp(rt.target, nowMs, rt.service->isStoryBlocked(), pnsDevOk, pnsDevFb)) {
                     std::string finalFb;
-                    rt.finalizeGamePnsRegReport(pnsRegOk, pnsRegFb, nowMs, finalFb);
+                    rt.finalizeGamePnsDevRegReport(pnsDevOk, pnsDevFb, nowMs, finalFb);
                     rt.model.setFeedback(std::move(finalFb));
                     rt.feedbackUntil = nowMs + 5000u;
                     toastChanged     = true;
@@ -2990,11 +3196,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         const mm::TargetImageMatch target = mm::locateAmericasImage();
 
         auto rt = std::make_unique<Runtime>(host, target, cfg);
-        rt->lastDiskCfg      = cfg;
-        rt->pluginDir        = dir;
-        rt->iniPath          = ini;
-        rt->lastWatchCheckMs = GetTickCount64();
-        (void)queryFileWriteTime(ini, rt->lastIniMtime);
+        rt->lastDiskCfg = cfg;
+        rt->pluginDir   = dir;
+        rt->iniPath     = ini;
+        rt->iniWatcher.observe(ini);
 
         if (!rt->coexistence.claimAtInit(ownerTag)) {
             api.log(VISE_LOG_WARN, "Kuro MDRenu: another copy already owns this process; standing by with zero hooks");
@@ -3059,6 +3264,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         // Lazy native bridge (does NOT probe natives during VISE_PLUGIN_ENTRY).
         rt->game    = kuro::makeViseGameBridge(host, target);
         rt->service = std::make_unique<kuro::FeatureService>(*rt->game, rt.get());
+        rt->seedServiceSettings();
+        {
+            std::string svLoadErr;
+            if (!rt->savedVehStore.loadFromPluginDir(std::filesystem::path(dir), svLoadErr)) {
+                api.log(VISE_LOG_WARN, "Kuro MDRenu [SavedVeh]: " + svLoadErr);
+            } else {
+                api.log(VISE_LOG_INFO,
+                        "Kuro MDRenu [SavedVeh]: loaded " + std::to_string(rt->savedVehStore.entries().size()) +
+                            " saved vehicles (" + target.plateCompatDetail + ")");
+            }
+        }
         rt->overlay.setBannerPath(dir + L"\\assets\\kuro-banner.png");
         rt->lastRefresh = GetTickCount64();
 
@@ -3109,11 +3325,17 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         rt->overlay.stop();
 
         // Tear down optional read-only unlock poll and DevMode camera trace observers if active before unloading.
-        if (rt->vehReg.isBusy()) {
-            rt->vehReg.cancel("Plugin unloading");
+        if (rt->savedVehCtrl && rt->savedVehCtrl->isBusy()) {
+            rt->savedVehCtrl->cancel("Plugin unloading", true);
         }
         if (rt->vehRegPns.isBusy()) {
             rt->vehRegPns.cancel("Plugin unloading");
+        }
+        if (rt->vehRegPnsDev.isBusy()) {
+            rt->vehRegPnsDev.cancel("Plugin unloading");
+            std::string devFile;
+            if (!kuro::pns_dev::writeDevRegFile(std::filesystem::path(rt->pluginDir), rt->vehRegPnsDev.session(), devFile))
+                rt->host.log(VISE_LOG_WARN, "Native (Dev) cancellation report write failed");
         }
         if (rt->pollRecordingActive || rt->unlockPollDetour.installed() || rt->unlockPollDetour.hasAllocatedTrampoline()) {
             std::string ignoredFb;

@@ -141,6 +141,7 @@ std::string shortRegRefusalToast(const std::string& summary, bool isGamePns) {
         return "Partial change - reload save";
     }
     if (has("DevMode")) return "DevMode required";
+    if (has("Forced interrupted")) return "Unverified - do NOT save";
     if (has("Story Lock")) return "Story Lock active";
     if (has("already in progress")) return "Register busy - wait";
     if (has("already has a personal car") || has("Park your current personal car")) {
@@ -226,6 +227,7 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Focus")            return "keep the bar full. pretend it's skill.";
         if (label == "PlayerControl")    return "ragdoll goes brrr. hold mouse3.";
         if (label == "No Forced Cam")    return "the camera is drunk. i fix it.";
+        if (label == "Saved Vehicles")   return "pocket garage. zero game-save drama.";
         if (label == "Tools & Unlocks")  return "things the game charges you for. now free.";
         if (label == "Cyberpunk (WIP)")  return "dev sandbox. touch nothing (jk).";
         if (label == "Story Lock")       return "don't break the story. i will anyway.";
@@ -262,6 +264,32 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Camera Auto-Grab")       return "rolling -10s..+10s black box armed.";
         if (label == "Record Camera Trace")    return "freeze -10s pre-roll + collect +10s.";
         if (label == "Detour & Guard")         return "atomic near-relay. clean teardown.";
+    } else if (page == Page::SavedVehicles) {
+        if (label == "Save Current Vehicle") return "snapshot this ride into kuro's own json.";
+        if (label == "Garage File Error")    return "file broken. i didn't overwrite it.";
+        if (label == "No Saved Vehicles")    return "empty garage. go steal something cute.";
+        if (label == "< Previous Page")      return "flip back a page.";
+        if (label == "Next Page >")          return "more rides on the next page.";
+        return "saved ride. enter to spawn, overwrite, or delete.";
+    } else if (page == Page::SavedVehicleDetail) {
+        if (label == "Spawn Vehicle")          return "drops it ahead of you. no forced teleport.";
+        if (label == "Overwrite With Current") return "replace this slot with your current ride.";
+        if (label == "Rename")                 return "pick a fresh name without leaking keys.";
+        if (label == "Delete")                 return "scrap this entry (confirms first).";
+        if (label == "Back to Saved Vehicles") return "back to the garage list.";
+        return "saved mods, paint, plate, dirt, health & lights.";
+    } else if (page == Page::SavedVehicleNamePrompt) {
+        if (label == "Vehicle Name")           return "live draft name (max 64 chars, unique).";
+        if (label == "Confirm Save")           return "write the already-captured car to json.";
+        if (label == "Confirm Rename")         return "apply the new name atomically.";
+        if (label == "Preset Label")           return "left/right picks a preset; enter applies it.";
+        if (label == "Add Character")          return "left/right picks a char; enter appends it.";
+        if (label == "Backspace")              return "erase the last character.";
+        if (label == "Clear Name")             return "wipe the draft and start fresh.";
+        if (label == "Cancel")                 return "back out without saving changes.";
+    } else if (page == Page::SavedVehicleDeleteConfirm) {
+        if (label == "Confirm Delete") return "gone from kuro's json. game saves untouched.";
+        if (label == "Cancel")         return "changed your mind? smart.";
     } else if (page == Page::ToolsUnlocks) {
         if (label == "Bypass Vehicle Hotwire")     return "steal cars without the minigame. skill issue.";
         if (label == "Unlock Bank Account")        return "buckme checking unlocked. zero effort.";
@@ -269,8 +297,8 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Register Current Car")       return "claim your current street car as personal (park current car first).";
         if (label == "Record Unlock Polls")        return "15s read-only observer on unlock polls.";
         if (label == "Dump Unlock Snapshot")       return "read-only unlock + inventory tree dump.";
-        if (label == "Dump Vehicle Info")          return "read-only car flags + storage dump.";
-        if (label == "Register Car - Forced (Exp)") return "dev forced path: direct C++ engine/native registration (backup!).";
+        if (label == "Dump Vehicle Info")           return "read-only car flags + storage dump.";
+        if (label == "Register Car - Native (Dev)") return "dev copy of native Method_155 path (live untouched; backup!).";
         if (label == "Pay 'n' Spray Observer")     return "surgical 5-hook tree-add tracer + F8 hotkey, zero lag.";
         if (label == "Unlock Engine")              return "18/18 anchors verified. i counted.";
         if (label == "Reload Config")              return "same ini, again. love that for us.";

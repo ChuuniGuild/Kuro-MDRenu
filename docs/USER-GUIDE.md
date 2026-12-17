@@ -46,6 +46,7 @@ The menu opens at the **top-left** of the game window (`gameRc.left + 16, gameRc
 
 While the menu is open:
 - Menu navigation keys (arrows, Enter, Backspace, Escape, PageUp/PageDown, Home/End, numpad nav, `/`) and XInput D-Pad + A/B/X are suppressed from the game.
+- With VISE native support, Up Arrow navigates without opening the phone. The menu also blocks conflicting actions such as attack, sprint, vehicle exit and horn until you close it. Looking and steering remain available.
 - Closing with **Esc** arms a bounded release latch (up to 400 ms or key-up) so Escape does not leak into the game's pause menu.
 - **PlayerControl receives all-false input** whenever the menu is open, cleanly releasing any held vehicle freeze or on-foot ragdoll hold without snapping.
 
@@ -58,19 +59,21 @@ While the menu is open:
 - **Focus** — opens Unlimited Focus, manual Refill Focus, and live meter readout.
 - **PlayerControl** — opens on-foot ragdoll and vehicle physics controls (default **ON**, Hold on Mouse3 or optional Toggle).
 - **No Forced Cam** — blocks forced vehicle slow-mo and combat headshot killcams (default **OFF**).
+- **Saved Vehicles** *(DevMode only, WIP — paint jobs not yet reliably saved)* — save and respawn customized vehicles in Kuro's separate garage store (`plugins\KuroSavedVehicles\vehicles.json`) ahead of you without teleporting you inside or modifying game saves/vehicle registration.
 - **Tools & Unlocks** — opens Vehicle Hotwire Bypass (`L` hotkey), Unlock Bank Account (4 BuckMe checking tiers), Unlock Workshops, and (in `DevMode`) diagnostic dump tools.
 - **Cyberpunk (WIP)** *(DevMode only)* — read-only staging slot for in-progress QuickHack & Sandevistan work.
-- **Story Lock** — session-only safety toggle (always boots **ON**).
+- **Story Lock** — session-only safety toggle (always boots **ON**; never written to the INI).
 - **Reload Config** — reloads `KuroMDRenu.ini` cleanly on demand (auto-reload also checks the file once per second).
+- **Saved automatically** — toggling either **Lock Profile** switch, **Unlimited Focus**, **Enable PlayerControl**, **Vehicle Control**, **Activate Mode**, **Release Mode**, **Enable No Forced Cam**, **Suppress Vehicle Cam**, **Suppress Combat Killcam**, **Exit Active Cinematics**, or **Diagnostics** writes that one setting back to `KuroMDRenu.ini` at once, so it is still set after a game restart (see section 5).
 
 ### Criminal Profile
 - **Jason / Lucia — Profile**: select among `Professional`, `Hardened`, `Violent`, `Psycho`, and `Irredeemable`, then press Enter to apply.
 - **Jason / Lucia — Score**: adjust exact temperament score from `-100` to `+10` and press Enter to apply.
-- **Jason / Lucia — Lock Profile**: polls once per second and restores the pinned profile/score if it drifts.
+- **Jason / Lucia — Lock Profile**: saves ON/OFF separately for each character. On startup or config reload, each enabled lock captures the first readable score and condition from the current game. It restores drift once per second. If the player disappears or script ticks pause for two seconds, the locks capture fresh values when play resumes.
 - **Story Lock**: all Criminal Profile writes and lock restorations pause while Story Lock is ON and a mission, cutscene, or unknown story state is active.
 
 ### Focus
-- **Unlimited Focus**: tops up the Focus meter four times per second while ON.
+- **Unlimited Focus**: tops up the Focus meter four times per second while ON (default **OFF**; saved automatically).
 - **Refill Focus**: runs a bounded saturation pass until full.
 - **Current Focus**: displays the game's live meter value (`Off` when story-disabled).
 - **Story Lock**: Focus is **independent** of mission/cutscene Story Lock, but **always preserves** the game's native `IS_SPECIAL_ABILITY_ENABLED` check so it never charges a story-disabled Focus (even if Story Lock is turned OFF).
@@ -85,6 +88,7 @@ While the menu is open:
 - **Reload Config**: reloads `[PlayerControl]` tuning from `KuroMDRenu.ini`.
 - **Controls (Gen-5)**: hold **Mouse3** (`activate`), **WASD** move, **X / Z** up/down, **Shift** (3x), **Ctrl** (10x), **Shift+Ctrl** (30x), **RMB** freeze, **Space** vehicle spin mode, **Q** hop, **N** explicit ragdoll cut.
 - **Story Lock**: PlayerControl is **completely independent** of Story Lock.
+- **Saved automatically**: **Enable PlayerControl** (`[PlayerControl] enabled`), **Vehicle Control** (`vehicleEnabled`), **Activate Mode** (`activateMode`), and **Release Mode** (`releaseMode`) are written to `KuroMDRenu.ini` when you toggle them.
 - Retired standalone controls: dead **F10** HUD toggle and standalone **F9** reload are removed; use the menu and unified `KuroMDRenu.ini`.
 
 ### No Forced Cam (Default OFF)
@@ -99,15 +103,25 @@ While the menu is open:
 - **Suppress Combat Killcam**: blocks combat headshot/execute killcam activation (`0xBAEE1CD8`) and its coupled `slot0` slow-mo at SM3 `ContextUpdate` (`0x05069930`) while active. Respects Story Lock, script force bits (`+0x3F6` b6, `+0x3F7` b0/b5, `+0x3F9` b1), and mid-shot toggle safety.
 - **Exit Active Cinematics**: calls `_TRIGGER_CINEMATIC_CAM_EXIT` while in-vehicle (`+0x3F7` bit 3) during active cinematic rendering when no script force bits are set, bounded by `exitRetryMs` and `maxExitAttempts` (skipped on foot because SM2 ignores the exit bit off-vehicle).
 - **Diagnostics**: toggles rate-limited hook/director/read-only timescale diagnostic logs.
+- **Saved automatically**: **Enable No Forced Cam**, **Suppress Vehicle Cam**, **Suppress Combat Killcam**, **Exit Active Cinematics**, and **Diagnostics** are written to `[NoForcedCam]` in `KuroMDRenu.ini` (or to your legacy `[CameraFix]` section) when you toggle them.
 - **Detour & Guard**: displays detour install mode and current Story Lock state.
 - **DevMode Camera Diagnostics** *(only visible when `DevMode = true`)*: **Camera Auto-Grab** (`cameraAutoGrab = true` by default in DevMode) keeps a lightweight `-10s .. +10s` rolling pre-roll buffer plus read-only pass-through observers on `PlayBehaviourById` (`0x04166C40`) and `PushBehaviourStack` (`0x05761F60`), automatically saving `KuroCameraAuto_*.txt` whenever a vehicle/combat cinematic or slot-0 slow-mo triggers (skipping active story cutscenes). **Dump Camera State** (`O` hotkey in-game with menu closed) writes `KuroCameraState_*.txt` and triggers a manual `-10s .. +10s` `KuroCameraTrace_*.txt` capture using the same pre-roll buffer. When `DevMode = false`, zero extra observer hooks or rolling buffers run.
 - Retired standalone controls: standalone **F7** toggle and redundant `Scope` INI setting are replaced by the Kuro menu and Story Lock.
 
+### Saved Vehicles (DevMode Only, Separate Kuro Garage — WIP)
+- **Visibility & WIP status**: hidden unless `DevMode = true` in `[General]` of `KuroMDRenu.ini` (paint jobs are not yet reliably saved/restored). Turning `DevMode` off on config reload cancels any active spawn or pending capture and returns from Saved Vehicles pages to Home.
+- **Storage**: saved in `plugins\KuroSavedVehicles\vehicles.json` (with atomic writes and `vehicles.json.bak` backup), **100% separate** from VISE's `vise-menu-garage.json` and completely separate from game saves or vehicle registration. Never calls any registration, ownership, GUID, or save-file native.
+- **What is saved**: 64-bit vehicle model hash, installed mod/shop items (up to 256), paint slots (WIP), license plate text/type, dirt/interior dirt, engine/body/tank health, and cosmetic light overrides (headlights, fullbeam, DRL/aux, interior, taxi). Handling/stance settings are **not** saved.
+- **Save Current Vehicle**: sit in the vehicle you want to keep and press Enter. Kuro immediately captures the full vehicle snapshot first, then opens the **Name Vehicle** prompt pre-filled with a unique name (press Enter on **Confirm Save** right away, or pick a preset / build a custom name with **Add Character** / **Backspace** / **Clear Name** using only already-suppressed menu keys so nothing leaks into gameplay). Up to 64 saved entries; allowed anytime in `DevMode` (read-only on game state).
+- **Vehicle Detail (`Spawn Vehicle` / `Overwrite With Current` / `Rename` / `Delete`)**:
+  - **Spawn Vehicle** *(gated by Story Lock)*: spawns an ordinary temporary mission vehicle ahead of you via VISE's `VISE::_CREATE_VEHICLE` native (requires VISE 0.6+), waits for default modkit settle, restores mods in safe 8-per-tick batches, verifies exact installed items, applies plate/dirt/health/lights (honestly reporting partial restoration if any setter or mod fails), and starts the engine **without warping or teleporting you into the vehicle**. Never deletes your previous vehicle and fails closed before spawning if any pre-existing same-model car already sits within the spawn area.
+  - **Overwrite With Current**, **Rename** (with case-insensitive collision rejection), & **Delete** (confirmation screen): update, rename, or remove the entry in Kuro's JSON only. If `vehicles.json` is unreadable or corrupted, Kuro preserves the file untouched and disables writes until repaired or removed.
+
 ### DevMode & Companion Plugins (VISE v0.6.0)
-- **`DevMode = false`** (default in `[General]`): hides diagnostic and experimental actions (`Record Unlock Polls`, `Dump Unlock Snapshot`, `Dump Vehicle Info`, `Register Car - Forced (Exp)`, `Pay 'n' Spray Observer`, `Dump Camera State`, `Camera Auto-Grab`, `Record Camera Trace`), disables `cameraDumpKey` (`O`) and `paynSprayObsKey` (`F8`), and hides `Cyberpunk (WIP)`.
+- **`DevMode = false`** (default in `[General]`; INI-only, the menu never shows or writes it): hides diagnostic and experimental actions (`Saved Vehicles`, `Record Unlock Polls`, `Dump Unlock Snapshot`, `Dump Vehicle Info`, `Register Car - Native (Dev)`, `Pay 'n' Spray Observer`, `Dump Camera State`, `Camera Auto-Grab`, `Record Camera Trace`), disables `cameraDumpKey` (`O`) and `paynSprayObsKey` (`F8`), and hides `Cyberpunk (WIP)`.
 - **`Register Current Car`** *(standard Tools & Unlocks action, gated by Story Lock)*: claims your current civilian road car as Jason's personal vehicle using the game's own `gamemodes.story000` `Method_155` (`func_3B079C`) Pay 'n' Spray storage routine—free and without a shop trip (**park Jason's current personal car in a garage first**). Runs eligibility, four-state entity-bind (`UNBOUND` / `UNBOUND (sentinel)` / `BOUND` / `MALFORMED`), high-end locked-tracker (`0xBCD8A25F`/`0x6CFDDD3E`), park-first, and `MISC::_IS_SAVE_IN_PROGRESS` preflight, strips removable street trackers asynchronously (`StrippingTracker`), cross-matches the executing script thread via `SCRIPT::GET_ID_OF_THIS_THREAD` (`owner+0x348`) and `SCRIPT::GET_HASH_OF_THIS_SCRIPT_NAME` (`owner+0x2B8`) across raw TLS slots `0..127` with verified frame/argument-stack headroom, `func_3B079C` bytecode, and unique live vehicle manager (`type 1233`), invokes `Method_155`, polls observed inventory + full 128-bit non-zero entity-bind readback for completion, and latches OFF for the session on any VM fault. Diagnostic `KuroVehicleReg_GamePns_*.txt` reports are written automatically when `DevMode = true` or on any refusal/failure.
 - **`Dump Vehicle Info`** *(DevMode)*: writes a read-only `KuroVehicleInfo_*.txt` capturing VISE host ABI / target image identity, active player index & character hash (`PLAYER::_GET_PLAYER_CHARACTER_HASH`), current/nearby/last/owned (`ENTITY::_GET_OWNED_ENTITY`) vehicle candidates, target vehicle natives (`_GET_CURRENT_VEHICLE_ITEM`, `_GET_ITEM_VARIANT`, `_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE(tracker)`, `_GET_MOD_ITEMS_ON_VEHICLE`, `VEHICLE::IS_BIG_VEHICLE`, `AUDIO::_GET_ENTITY_RADIO_IS_ON`/`_STATION`, `AITRANSPORT::GET_TRANSPORT_CONFIG_FLAG(40/48/60)`, decorators `0x4B4CB035`/`0x2819DF1C`/`0xEFBEAB71`/`0x05C88851`/`0x34482059`/`0x45EEBD7D`/`0x8966D371`, `PLAYER::_HAS_PLAYER_STORED_CURRENT_VEHICLE`, `_GET_IS_VEHICLE_PARKED_AND_UNCLAIMED`), `PlayerPedComp511` (`+0x24/+0x28`), `CVehicle+0xE0` owned/stolen flags, `CEntity+0xE8` mission bits, `CVehicleInventoryComponent` (`+0x2E0` key, runtime mods `[+0x20]`, and CInventory storage mods `[[+0x10]+0x10]`), `KeysObj` entitlement flags (explicit bit 22 / bit 23), the global stored-vehicle registry (`0x0A4B9C2C`) cross-referenced by `stateId`, the labeled `SLOTID_VEHICLE_STORAGE` (`0x54952067` / `slotid_vehicle_0..19` / garage & exclusive containers / `slotid_trunk`) subtree with all 13 inline `CInventoryVehicleItemData` (`+0x48`) fields (`f8`..`b38`), and ItemDB declared slot counts/lists for each vehicle container.
-- **`Register Car - Forced (Exp)`** *(DevMode)*: experimental DevMode-only, Story-Lock-gated direct C++ engine/native registration path (**test on a backup save only; park Jason's current personal car in a garage first**). Pre-validates eligibility and free personal slot (park-first, never auto-evicts), strips removable street trackers, reuses/creates `StoredVehicleState`, writes inline `CInventoryVehicleItemData` (`+0x48`), binds via `INVENTORY::_SET_ITEM_FOR_ENTITY` (`0x9B10D2F10DC7C11E`, allocating component `0x21` on demand) + readback + `ENTITY::_SET_ENTITY_OWNER`, commits trunk + mods, and always writes `KuroVehicleReg_NativeV51_*.txt`. Mutually exclusive with `Register Current Car` in the same session.
+- **`Register Car - Native (Dev)`** *(DevMode, Story Lock, backup save only)*: isolated experimental copy of the live `Register Current Car` (`Method_155`) storage path kept in `src/vehicle_reg_pns_dev.h/.cpp` so future experimental changes happen in DevMode while the live promoted `Register Current Car` stays untouched. Shares mutual exclusion, cross-path vehicle separation, and session VM fault latching with `Register Current Car`, and always writes `KuroVehicleReg_NativeDev_*.txt`.
 - **`Pay 'n' Spray Observer`**: read-only DevMode-only recorder (zero game state mutation; independent of Story Lock). Park right outside a Pay 'n' Spray, press **`F8`** in-game (menu closed; configurable via `paynSprayObsKey` in `[General]`) or toggle the menu row to start, drive in and register the car, then press **`F8`** again right after to stop (or auto-stop after 180s). Runs in zero-lag surgical mode: VISE native tracer is OFF, hooks install once per DevMode session with zero live Start/Stop hook churn, and 5 ultra-cold atomic near-relay mutation hooks (`0x01113190`/`0x02EB6790`/`0x02EB65C0` recursive tree-add + `0x02EBA520`/`0x01794D60` inventory add/remove) feed a 65,536-event lock-free ring plus a one-shot 96-byte vehicle `optDef`/`[optDef]` sample and before/after Vehicle Info Snapshots -> `KuroPaynSprayTrace_*.txt`. **Warning: don't report issues with DevMode on unless told to do so.**
 - **VISE v0.4.0 / v0.5.x / v0.6.0 hot-reload (`enable_plugin_watch = true`)**: Kuro strips `.vise-hot` from its module path so `KuroMDRenu.ini`, `assets\`, and dump files stay in `plugins\`. If a hot-reloaded replacement binary fails `vise_plugin_init`, VISE stops the old generation first—fix the build and reload again to recover. Keep `enable_plugin_watch` off if running unpatched `vise-ctx` (which does not yet strip `.vise-hot`).
 - **`vise-ctx` / `vise-mnk` coexistence**: `vise-ctx` yields vehicle inputs to Kuro through the KVP1 priority channel (including while PlayerControl is latched ON in Toggle mode). If `vise-mnk` is active simultaneously, note that PlayerControl reads WASD/Mouse3 directly and Kuro's default `L` hotwire key overlaps `vise-mnk`'s keyboard camera-right key (remap `hotwireKey` in `KuroMDRenu.ini` if needed).
@@ -124,6 +138,7 @@ While the menu is open:
 | **PlayerControl** | **NO** | Completely independent of Story Lock. |
 
 - Story Lock **always boots ON** at every launch and is **never persisted OFF** to `KuroMDRenu.ini`. Turning it OFF on the Home page applies to the current session only.
+- Kuro never writes a `storyLock` key. The parser ignores a hand-written `storyLock = false`; the next time the menu saves a setting, that line is rewritten to `storyLock = true` so the file matches what really boots.
 
 ---
 
@@ -135,7 +150,16 @@ While the menu is open:
   - `[PlayerControl]`: `enabled`, `activateMode` (`hold` default / `toggle`), Gen-5 key bindings, Gen-4 ragdoll/settle settings, on-foot force tuning, `vehicle*` tuning, `notifications`, `verboseLog`.
   - `[NoForcedCam]` *(legacy `[CameraFix]` alias still supported)*: `enabled`, `suppressVehicleCam`, `suppressCombatCam`, `exitActiveCinematics`, `diagnostics`, `exitRetryMs`, `maxExitAttempts`, `observeHeadshotRegister`.
   - `[Unlocks]`: `workshopIds`, `setVisible`, `markPersist`.
+  - `[CriminalProfile]`: `jasonLock` and `luciaLock` (both default `false`). Scores and conditions stay out of the INI.
+  - `[Focus]`: `unlimited` (default `false`) — Unlimited Focus, saved automatically.
 - **Legacy `PlayerControl.ini` migration**: if you paste existing `[Keys]`, `[Ragdoll]`, `[OnFootForce]`, or `[Vehicle]` sections into `KuroMDRenu.ini`, the parser accepts them cleanly while ignoring retired `hud` / `reload` keys.
+- **Automatic saving**: toggling a saved setting in the menu rewrites exactly that setting's line in `KuroMDRenu.ini`.
+  - Nothing else in the file changes: comments, blank lines, key order, alias and legacy section names (`[CameraFix]`, `[Player_Control]`, `[Keys]`, ...), column alignment, inline comments, line endings, and a UTF-8 BOM are kept byte for byte. A setting that has no line yet is added to its section, and a missing section (such as `[Focus]` on an older INI) is appended.
+  - `DevMode` is **INI-only**: the menu never shows a toggle for it and never writes its line. `hotkey`, `hotwireKey`, tuning values, and `[Unlocks] workshopIds` (including an intentionally empty list) are never touched.
+  - The file is never truncated in place: the new text goes to `KuroMDRenu.ini.tmp`, is flushed, and then replaces `KuroMDRenu.ini` in one step, so a crash during a save cannot leave a half-written INI.
+  - Kuro refuses to save when `KuroMDRenu.ini` has a typo or unknown key (the strict parser rejects it), when the file is read-only, or when another program holds it locked. The toggle still applies to the current session and the menu says `(not saved to KuroMDRenu.ini)`; fix the file (or make it writable) and toggle again.
+  - With no `KuroMDRenu.ini` at all, the first toggle creates the complete file from the current settings.
+  - Saving is not retried in a loop: after a failed save the menu waits a few seconds before trying the disk again.
 - **Fail-closed strict reload**: if `KuroMDRenu.ini` has syntax errors, unknown sections/keys (typos), out-of-range numeric overflows, or invalid values on hot-reload, Kuro rejects the file, logs a warning, keeps your previous active settings, and **never** silently resets keys to defaults or enables features.
 
 ---
@@ -154,6 +178,7 @@ While the menu is open:
 - **`Disabled (standalone)` on PlayerControl or No Forced Cam**: remove standalone `PlayerControl.asi` or `CameraFix.asi` from `plugins\` and restart the game.
 - **`Unavailable` on No Forced Cam while core features work**: the split target check matched the 8 core anchors but failed one of the 6 No Forced Cam detour anchors, or the `<=8`-byte atomic near-relay detour could not be installed (No Forced Cam fails closed with the reason shown in Details even when cinematic natives resolve). Core features continue working safely.
 - **`Story Lock: story state unknown`**: live natives have not attached yet, the executable anchors did not match Americas 1.0.2.1, or `ANIMSCENE::_IS_CUTSCENE_PLAYING` returned an error (fails closed immediately).
+- **A toggle shows `(not saved to KuroMDRenu.ini)`**: `KuroMDRenu.ini` has a typo or unknown key, is read-only, or is held open by another program. The VISE log line `KuroMDRenu.ini was not saved` names the reason. Fix the file, then toggle again; hand-editing the file also works and hot-reloads within a second.
 - **Known runtime-unverified items** (offline gates pass; live in-game verification still needed):
   - Live FrameGen / DWM flicker elimination and top-left multi-monitor/DPI rendering in-game.
   - Live one-shot 7B/8B atomic near-relay No Forced Cam detour transitions across story missions/cutscenes (free-roam vehicle slow-mo and combat headshot killcam blocking live-verified).

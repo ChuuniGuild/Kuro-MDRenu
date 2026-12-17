@@ -25,6 +25,7 @@ struct TargetImageMatch {
     bool        vehicleRegMatched     = false;  // Core 8/8 AND DevMode Vehicle Registration tier 8/8
     bool        paynSprayObsMatched   = false;  // Core 8/8 AND DevMode Pay 'n' Spray observer tier 4/4
     bool        scriptVmMatched       = false;  // Core 8/8 AND DevMode Game PnS Script VM tier 2/2
+    bool        plateCompatMatched    = false;  // Core 8/8 AND Saved Vehicles plate compatibility tier 5/5
     uintptr_t   imageBase             = 0u;
     uint32_t    sizeOfImage           = 0u;
     uint32_t    coffStamp             = 0u;
@@ -44,6 +45,8 @@ struct TargetImageMatch {
     uint32_t    paynSprayObsAnchorsTotal    = 4u;
     uint32_t    scriptVmAnchorsVerified     = 0u;
     uint32_t    scriptVmAnchorsTotal        = 2u;
+    uint32_t    plateCompatAnchorsVerified  = 0u;
+    uint32_t    plateCompatAnchorsTotal     = 5u;
     std::string detail{};
     std::string cameraDetail{};
     std::string unlockDetail{};
@@ -52,6 +55,7 @@ struct TargetImageMatch {
     std::string vehicleRegDetail{};
     std::string paynSprayObsDetail{};
     std::string scriptVmDetail{};
+    std::string plateCompatDetail{};
 
     uintptr_t va(uint32_t rva) const noexcept {
         return coreMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
@@ -84,6 +88,10 @@ struct TargetImageMatch {
     uintptr_t scriptVmVa(uint32_t rva) const noexcept {
         return scriptVmMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
     }
+
+    uintptr_t plateCompatVa(uint32_t rva) const noexcept {
+        return plateCompatMatched ? (imageBase + static_cast<uintptr_t>(rva)) : 0u;
+    }
 };
 
 PeIdentity parsePe32PlusHeader(std::span<const uint8_t> headerBytes) noexcept;
@@ -100,7 +108,8 @@ TargetImageMatch evaluateSplitTargetIdentity(const PeIdentity& id,
                                              uint32_t vehicleDiagVerified = 5u,
                                              uint32_t vehicleRegVerified = 8u,
                                              uint32_t paynSprayObsVerified = 4u,
-                                             uint32_t scriptVmVerified = 2u) noexcept;
+                                             uint32_t scriptVmVerified = 2u,
+                                             uint32_t plateCompatVerified = 5u) noexcept;
 
 // Scans mapped virtual memory via VirtualQuery (SEH-guarded) for Americas 1.0.2.1 PE32+
 // matching exact COFF timestamp, SizeOfImage, 8 core anchors, and 6 CameraFix detour anchors.

@@ -101,9 +101,8 @@ struct SlotSelectionResult {
 
 enum class VehicleRegPhase : uint8_t {
     Idle = 0,
-    AddingVehicle,
-    WritingMeta,
-    AddingChildren,
+    ManagerCommit,
+    Verifying,
     Completed,
     Failed,
 };
@@ -185,10 +184,13 @@ struct VehicleRegSession {
     VehicleInfoSnapshot             afterSnap{};
     std::string                     summary{};
 
+    bool managerStarted = false;
+    bool touched = false;
+    uint64_t verifyingSinceMs = 0;
+    std::string managerReport{};
+
     bool active() const noexcept {
-        return phase == VehicleRegPhase::AddingVehicle ||
-               phase == VehicleRegPhase::WritingMeta ||
-               phase == VehicleRegPhase::AddingChildren;
+        return phase == VehicleRegPhase::ManagerCommit || phase == VehicleRegPhase::Verifying;
     }
 
     void reset() noexcept { *this = {}; }
@@ -326,9 +328,18 @@ bool writeVehicleRegFile(const std::filesystem::path& pluginDir,
                          std::string& filenameOut);
 
 // Experimental DevMode vehicle registration controller (strictly DevMode + Story Lock gated; zero hooks).
+class GamePnsRegController;
+struct GamePnsRegSession;
+
+// Empty result means all witnesses required for this stage agree.
+std::string checkForcedDestination(const VehicleRegSession& plan, const VehicleInfoSnapshot& live);
+std::string checkForcedCommit(const VehicleRegSession& plan, const GamePnsRegSession& commit,
+                              const VehicleInfoSnapshot& live);
+
 class VehicleRegController {
 public:
-    explicit VehicleRegController(const vise_host_api_v1* rawHost) noexcept;
+    explicit VehicleRegController(const vise_host_api_v1* rawHost,
+                                  GamePnsRegController* manager = nullptr) noexcept;
 
     void ensureProbed() noexcept;
     bool isProbed() const noexcept { return probed_; }
@@ -342,10 +353,11 @@ public:
                            uint64_t nowMs,
                            std::string& feedbackOut);
 
-    // Advances any in-flight multi-phase CInventory registration; returns true once finished (success or failure).
+    // Advances any in-flight manager transaction and readback; returns true once finished (success or failure).
     bool tickFollowUp(const mm::TargetImageMatch& target,
                       uint64_t nowMs,
                       bool storyBlocked,
+                      const std::function<VehicleInfoSnapshot()>& capture,
                       bool& completedOkOut,
                       std::string& feedbackOut);
 
@@ -391,7 +403,8 @@ public:
 
 private:
     bool resolveExact(const char* name, uint64_t expectedHash) const noexcept;
-    void executeStep(const mm::TargetImageMatch& target, uint64_t nowMs, bool& completedOut);
+    // Shared with standard registration so a VM fault latches both paths off.
+    GamePnsRegController* manager_;
 
     vise::Host        host_;
     bool              probed_ = false;

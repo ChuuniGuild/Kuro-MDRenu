@@ -1,4 +1,5 @@
 #include "vehicle_reg.h"
+#include "vehicle_reg_pns.h"
 #include "paynspray_diag.h"
 
 #include <windows.h>
@@ -12,55 +13,6 @@
 
 namespace kuro {
 namespace {
-
-using VehHandleToEntityFn = void*(__fastcall*)(const EntityHandle16* handle);
-using VehIdToInvCompFn    = void*(__fastcall*)(uint32_t entityId);
-using VehIdToKeysObjFn    = void*(__fastcall*)(uint32_t entityId);
-using VehIdToBindCompFn   = void*(__fastcall*)(uint32_t entityId);
-using KeysEntitledSetFn   = void(__fastcall*)(uint32_t entityId, uint8_t entitled);
-using KeysSetEntitledFn   = void(__fastcall*)(void* keysObj, uint32_t entityId);
-
-bool readBindCompPtrSeh(uintptr_t handleFnVa,
-                        uintptr_t bindCompFnVa,
-                        const EntityHandle16& vehHandle,
-                        uintptr_t& compOut) noexcept {
-    compOut = 0u;
-    __try {
-        const auto handleToEnt  = reinterpret_cast<VehHandleToEntityFn>(handleFnVa);
-        const auto idToBindComp = reinterpret_cast<VehIdToBindCompFn>(bindCompFnVa);
-
-        EntityHandle16 hCopy = vehHandle;
-        void* ent = handleToEnt(&hCopy);
-        if (!ent) return false;
-
-        const uint32_t entityId = *reinterpret_cast<const volatile uint32_t*>(
-            reinterpret_cast<const uint8_t*>(ent) + kEntityOffPackedId);
-        if (entityId == 0u || (entityId & 0x1FFFFu) == 0x1FFFFu) return false;
-
-        void* comp = idToBindComp(entityId);
-        if (!comp) return false;
-        compOut = reinterpret_cast<uintptr_t>(comp);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        compOut = 0u;
-        return false;
-    }
-}
-
-bool readBindCompPtrGuarded(const mm::TargetImageMatch& target,
-                            const EntityHandle16& vehHandle,
-                            uintptr_t& compOut) noexcept {
-    compOut = 0u;
-    if (!target.vehicleDiagMatched || !target.vehicleRegMatched || !vehHandle.valid()) {
-        return false;
-    }
-    const uintptr_t handleFnVa   = target.vehicleDiagVa(mm::kRvaVehHandleToEntity);
-    const uintptr_t bindCompFnVa = target.vehicleRegVa(mm::kRvaVehIdToBindComp);
-    if (handleFnVa == 0u || bindCompFnVa == 0u) {
-        return false;
-    }
-    return readBindCompPtrSeh(handleFnVa, bindCompFnVa, vehHandle, compOut);
-}
 
 bool resolveStorageItemFromItemDbSeh(uintptr_t itemDbMgrGlobalVa,
                                      uint32_t liveKey,
@@ -95,75 +47,6 @@ bool resolveVehicleStorageItemFromItemDbGuarded(const mm::TargetImageMatch& targ
     const uintptr_t mgrGlobalVa = target.vehicleRegVa(mm::kRvaItemDbMgr);
     if (mgrGlobalVa == 0u) return false;
     return resolveStorageItemFromItemDbSeh(mgrGlobalVa, liveKey, storageItemOut, rowCountOut);
-}
-
-bool applyDurableKeysEntitlementSeh(uintptr_t handleFnVa,
-                                    uintptr_t keysObjFnVa,
-                                    uintptr_t keysTblGlobalVa,
-                                    uintptr_t keysTblSetFnVa,
-                                    uintptr_t keysSetEntitledFnVa,
-                                    const EntityHandle16& vehHandle,
-                                    uint32_t& entityIdOut,
-                                    uint32_t& flagsBeforeOut,
-                                    uint32_t& flagsAfterOut) noexcept {
-    entityIdOut    = 0u;
-    flagsBeforeOut = 0u;
-    flagsAfterOut  = 0u;
-    __try {
-        const auto handleToEnt     = reinterpret_cast<VehHandleToEntityFn>(handleFnVa);
-        const auto idToKeysObj     = reinterpret_cast<VehIdToKeysObjFn>(keysObjFnVa);
-        const auto keysTblSet      = reinterpret_cast<KeysEntitledSetFn>(keysTblSetFnVa);
-        const auto keysSetEntitled = reinterpret_cast<KeysSetEntitledFn>(keysSetEntitledFnVa);
-
-        EntityHandle16 hCopy = vehHandle;
-        void* ent = handleToEnt(&hCopy);
-        if (!ent) return false;
-
-        const uint32_t entityId = *reinterpret_cast<const volatile uint32_t*>(
-            reinterpret_cast<const uint8_t*>(ent) + kEntityOffPackedId);
-        entityIdOut = entityId;
-        if (entityId == 0u || (entityId & 0x1FFFFu) == 0x1FFFFu) return false;
-
-        void* keysObj = idToKeysObj(entityId);
-        if (!keysObj) return false;
-
-        const auto* keysBytes = reinterpret_cast<const uint8_t*>(keysObj);
-        flagsBeforeOut = *reinterpret_cast<const volatile uint32_t*>(keysBytes + 0x10u);
-
-        const auto* tbl = *reinterpret_cast<const uint8_t* const volatile*>(keysTblGlobalVa);
-        if (!tbl) return false;
-
-        keysTblSet(entityId, 1u);
-        keysSetEntitled(keysObj, entityId);
-
-        flagsAfterOut = *reinterpret_cast<const volatile uint32_t*>(keysBytes + 0x10u);
-        return (flagsAfterOut & kKeysEntitledBitMask) != 0u;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-bool applyDurableVehicleKeyEntitlementGuarded(const mm::TargetImageMatch& target,
-                                              const EntityHandle16& vehHandle,
-                                              uint32_t& entityIdOut,
-                                              uint32_t& flagsBeforeOut,
-                                              uint32_t& flagsAfterOut) noexcept {
-    entityIdOut    = 0u;
-    flagsBeforeOut = 0u;
-    flagsAfterOut  = 0u;
-    if (!target.vehicleDiagMatched || !target.vehicleRegMatched || !vehHandle.valid()) return false;
-    const uintptr_t handleFnVa          = target.vehicleDiagVa(mm::kRvaVehHandleToEntity);
-    const uintptr_t keysObjFnVa         = target.vehicleDiagVa(mm::kRvaVehIdToKeysObj);
-    const uintptr_t keysTblGlobalVa     = target.vehicleRegVa(mm::kRvaKeysEntitledTable);
-    const uintptr_t keysTblSetFnVa      = target.vehicleRegVa(mm::kRvaKeysEntitledSet);
-    const uintptr_t keysSetEntitledFnVa = target.vehicleRegVa(mm::kRvaKeysSetEntitled);
-    if (handleFnVa == 0u || keysObjFnVa == 0u || keysTblGlobalVa == 0u ||
-        keysTblSetFnVa == 0u || keysSetEntitledFnVa == 0u) {
-        return false;
-    }
-    return applyDurableKeysEntitlementSeh(handleFnVa, keysObjFnVa, keysTblGlobalVa,
-                                          keysTblSetFnVa, keysSetEntitledFnVa, vehHandle,
-                                          entityIdOut, flagsBeforeOut, flagsAfterOut);
 }
 
 bool queryItemDbRawKeysSeh(uintptr_t mgrGlobalVa,
@@ -255,88 +138,11 @@ bool queryItemDbModelItemKeysGuarded(const mm::TargetImageMatch& target,
     }
 }
 
-bool readFittedStorageModsRawSeh(uintptr_t handleFnVa,
-                                 uintptr_t invCompFnVa,
-                                 const EntityHandle16& vehHandle,
-                                 uint32_t* rawStorageModsOut,
-                                 uint32_t maxMods,
-                                 uint32_t& countOut) noexcept {
-    countOut = 0u;
-    __try {
-        const auto handleToEnt = reinterpret_cast<VehHandleToEntityFn>(handleFnVa);
-        const auto idToInvComp = reinterpret_cast<VehIdToInvCompFn>(invCompFnVa);
-        EntityHandle16 hCopy   = vehHandle;
-        void* ent              = handleToEnt(&hCopy);
-        if (!ent) return false;
-        const uint32_t entityId = *reinterpret_cast<const volatile uint32_t*>(
-            reinterpret_cast<const uint8_t*>(ent) + kEntityOffPackedId);
-        if (entityId == 0u) return false;
-
-        void* comp = idToInvComp(entityId);
-        if (!comp) return false;
-        const auto* compBytes = reinterpret_cast<const uint8_t*>(comp);
-        const uint32_t count  = *reinterpret_cast<const volatile uint32_t*>(compBytes + 0x304u);
-        const auto* ptrArray  = *reinterpret_cast<const uint8_t* const* const volatile*>(compBytes + 0x308u);
-        if (!ptrArray || count == 0u) return true;
-
-        // Exact 1.0.2.1 VEHICLE::_GET_INVENTORY_ITEMS_OF_VEHICLE chain (0x144AB1E5A..0x144AB1E65):
-        //   desc = *(uint8_t* const*)(itemRec + 0x10), storageItem = *(uint32_t*)(desc + 0x10)
-        // Reads the exact CInventory vehicleMod storage hashes directly with zero script-GC allocation.
-        const uint32_t lim = (count < maxMods) ? count : maxMods;
-        for (uint32_t i = 0u; i < lim; ++i) {
-            const uint8_t* itemRec = ptrArray[i];
-            if (!itemRec) continue;
-            const uint8_t* desc = *reinterpret_cast<const uint8_t* const volatile*>(itemRec + 0x10u);
-            if (!desc) continue;
-            const uint32_t storKey = *reinterpret_cast<const volatile uint32_t*>(desc + 0x10u);
-            if (storKey != 0u) {
-                rawStorageModsOut[countOut++] = storKey;
-            }
-        }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        countOut = 0u;
-        return false;
-    }
-}
-
-bool readFittedVehicleStorageModsGuarded(const mm::TargetImageMatch& target,
-                                         const EntityHandle16& vehHandle,
-                                         std::vector<uint32_t>& storageModsOut) noexcept {
-    storageModsOut.clear();
-    if (!target.vehicleDiagMatched || !target.vehicleRegMatched || !vehHandle.valid()) return false;
-    const uintptr_t handleFnVa  = target.vehicleDiagVa(mm::kRvaVehHandleToEntity);
-    const uintptr_t invCompFnVa = target.vehicleRegVa(mm::kRvaVehIdToInvComp);
-    if (handleFnVa == 0u || invCompFnVa == 0u) return false;
-
-    uint32_t rawMods[kVehicleRegMaxMods]{};
-    uint32_t rawCount = 0u;
-    if (!readFittedStorageModsRawSeh(handleFnVa, invCompFnVa, vehHandle, rawMods,
-                                     static_cast<uint32_t>(kVehicleRegMaxMods), rawCount)) {
-        return false;
-    }
-
-    try {
-        std::unordered_set<uint32_t> seen;
-        storageModsOut.reserve(rawCount);
-        for (uint32_t i = 0u; i < rawCount; ++i) {
-            if (seen.insert(rawMods[i]).second) {
-                storageModsOut.push_back(rawMods[i]);
-            }
-        }
-        return true;
-    } catch (...) {
-        storageModsOut.clear();
-        return false;
-    }
-}
-
 const char* phaseName(VehicleRegPhase p) noexcept {
     switch (p) {
+    case VehicleRegPhase::ManagerCommit: return "ManagerCommit";
+    case VehicleRegPhase::Verifying:     return "Verifying";
     case VehicleRegPhase::Idle:           return "Idle";
-    case VehicleRegPhase::AddingVehicle:  return "AddingVehicle";
-    case VehicleRegPhase::WritingMeta:    return "WritingMeta";
-    case VehicleRegPhase::AddingChildren: return "AddingChildren";
     case VehicleRegPhase::Completed:      return "Completed";
     case VehicleRegPhase::Failed:         return "Failed";
     default:                              return "Unknown";
@@ -900,6 +706,14 @@ std::string formatVehicleRegReport(const VehicleRegSession& s) {
     std::ostringstream ss;
     char buf[256];
 
+    if (s.managerStarted) {
+        ss << "Forced (DevMode) path=NativeV51 commit=Method_155 phase=" << phaseName(s.phase)
+           << "\nsummary=" << s.summary << "\nexpected slot=0x" << std::hex << s.targetSlotHash
+           << " item=0x" << s.targetItemHash << " key=0x" << s.liveVehicleKey
+           << " priorState=0x" << s.storedStateId << "\n[Manager transaction]\n" << s.managerReport;
+        if (s.hasAfterSnap) ss << "\n[Forced readback]\n" << formatVehicleInfoReport(s.afterSnap);
+        return ss.str();
+    }
     ss << "Kuro MDRenu Experimental Vehicle Registration Report (v0.2.1 DevMode, v5.1)\n";
     ss << "path=NativeV51 phase=" << phaseName(s.phase)
        << " startedMs=" << s.startedAtMs
@@ -1063,11 +877,13 @@ bool writeVehicleRegFile(const std::filesystem::path& pluginDir,
     if (!out) return false;
     const std::string body = formatVehicleRegReport(session);
     out.write(body.data(), static_cast<std::streamsize>(body.size()));
+    out.close();
     return out.good();
 }
 
-VehicleRegController::VehicleRegController(const vise_host_api_v1* rawHost) noexcept
-    : host_(rawHost) {}
+VehicleRegController::VehicleRegController(const vise_host_api_v1* rawHost,
+                                           GamePnsRegController* manager) noexcept
+    : manager_(manager), host_(rawHost) {}
 
 bool VehicleRegController::resolveExact(const char* name, uint64_t expectedHash) const noexcept {
     if (!host_.has_natives() || !name) return false;
@@ -1506,7 +1322,8 @@ std::vector<uint32_t> VehicleRegController::enumerateDeclaredItemSlots(uint32_t 
         count = static_cast<uint32_t>(c.return_u64(0u) & 0xFFFFFFFFull);
     }
 
-    const uint32_t lim = std::min<uint32_t>(count, kVehDiagMaxDeclaredSlots);
+    if (count > kVehDiagMaxDeclaredSlots) return {};
+    const uint32_t lim = count;
     slots.reserve(lim);
     for (uint32_t i = 0u; i < lim; ++i) {
         alignas(16) uint32_t slotInfo[4]{};
@@ -1519,13 +1336,17 @@ std::vector<uint32_t> VehicleRegController::enumerateDeclaredItemSlots(uint32_t 
             (c.return_u64(0u) & 0xFFull) != 0u &&
             slotInfo[0u] != 0u) {
             slots.push_back(slotInfo[0u]);
-        }
+        } else return {};
     }
     return slots;
 }
 
 void VehicleRegController::cancel(const std::string& reason) {
     if (!session_.active()) return;
+    if (manager_ && session_.managerStarted) {
+        if (manager_->isBusy()) manager_->cancel(reason);
+        session_.managerReport = formatGamePnsRegReport(manager_->session());
+    }
     session_.phase   = VehicleRegPhase::Failed;
     session_.summary = reason;
 }
@@ -1535,7 +1356,7 @@ bool VehicleRegController::beginRegistration(const mm::TargetImageMatch& target,
                                              uint64_t nowMs,
                                              std::string& feedbackOut) {
     ensureProbed();
-    if (session_.active()) {
+    if (session_.active() || (manager_ && manager_->isBusy())) {
         feedbackOut = "Vehicle registration already in progress";
         return false;
     }
@@ -1765,23 +1586,8 @@ bool VehicleRegController::beginRegistration(const mm::TargetImageMatch& target,
         return false;
     }
 
-    // Refuse vehicles already bound to an inventory item UNLESS it is an idempotent re-register of our own personal slot.
     if (beforeSnap.entityItemBinding.bound()) {
-        const PersonalVehicleSlotEntry* ownSlot =
-            (session_.vehInstanceId != 0u) ? invBefore.findModifiableByInstId(session_.vehInstanceId) : nullptr;
-        const uint64_t boundRawLo = unrotateScriptGuidHalf(beforeSnap.entityItemBinding.guidLo);
-        const uint64_t boundRawHi = unrotateScriptGuidHalf(beforeSnap.entityItemBinding.guidHi);
-        const bool samePersonalItem = ownSlot && ownSlot->found &&
-                                      ownSlot->vehOwnerChar() == activeCharHash &&
-                                      ownSlot->guidLo == boundRawLo &&
-                                      ownSlot->guidHi == boundRawHi &&
-                                      beforeSnap.entityItemBinding.invId == session_.playerInvId;
-        if (!samePersonalItem) {
-            session_.phase   = VehicleRegPhase::Failed;
-            session_.summary = "Refused: vehicle entity is already bound to another inventory item";
-            feedbackOut      = session_.summary;
-            return false;
-        }
+        return failPreflight("Refused: vehicle entity is already bound to an inventory item");
     }
 
     // Park-first no-eviction rule (v5.0): refuse if active character already has a DIFFERENT active personal car.
@@ -1845,476 +1651,239 @@ bool VehicleRegController::beginRegistration(const mm::TargetImageMatch& target,
         return false;
     }
 
-    // Collect existing slot metadata if reusing our own instId slot (so f_18/f_1C/f_20/f_24 can be preserved).
-    bool existingHasMeta = false;
-    std::array<uint32_t, 13u> existingMetaWords{};
-    uint32_t existingStateId = 0u;
-    if (session_.reusedExistingSlot) {
-        const PersonalVehicleSlotEntry* curSlot = invBefore.findSlot(session_.targetSlotHash);
-        if (curSlot && curSlot->found) {
-            if (curSlot->itemHash != session_.targetItemHash) {
-                session_.phase   = VehicleRegPhase::Failed;
-                session_.summary = "Target slot item hash mismatch on existing instId — failed closed";
-                feedbackOut      = session_.summary;
-                return false;
-            }
-            existingHasMeta   = curSlot->hasVehMeta;
-            existingMetaWords = curSlot->vehMetaWords;
-            existingStateId   = curSlot->vehStateId();
-        }
+    if (session_.reusedExistingSlot || session_.targetSlotHash != kSlotIdVehicle0) {
+        return failPreflight("Refused: park the current personal car first (Forced requires slot 0 free)");
     }
 
     // Pre-resolve StoredVehicleState reuse / cap check BEFORE any mutation (twin-safe via CEntity+0xF8).
     const StoredStateReuseDecision stateDec = resolveLiveStoredVehicleStateV5(beforeSnap, session_.liveVehicleKey);
     session_.detailedActiveCount            = stateDec.detailedActiveCount;
-    if (existingStateId == 0u && (stateDec.ambiguous || stateDec.alreadyReferenced)) {
+    if (stateDec.ambiguous || stateDec.alreadyReferenced) {
         session_.phase   = VehicleRegPhase::Failed;
         session_.summary = stateDec.detail;
         feedbackOut      = session_.summary;
         return false;
     }
-    if (existingStateId == 0u && !stateDec.reused && stateDec.detailedActiveCount >= 50u) {
+    if (!stateDec.reused && stateDec.detailedActiveCount >= 50u) {
         session_.phase   = VehicleRegPhase::Failed;
         session_.summary = "Refused: StoredVehicleState detailed pool is full (50/50) and target has no reusable live state";
         feedbackOut      = session_.summary;
         return false;
     }
 
-    // Ensure non-zero vehInstanceId BEFORE mutating anything else (mirrors Method_155 L220373-220386).
-    if (session_.vehInstanceId == 0u) {
-        std::vector<uint32_t> usedIds = invBefore.otherContainerInstIds;
-        for (const auto& sl : invBefore.slots) {
-            if (sl.found && sl.vehInstId() != 0u) usedIds.push_back(sl.vehInstId());
-        }
-        for (const auto& pn : beforeSnap.propertyGarageNodes) {
-            if (pn.hasVehMeta && pn.vehMetaWords[3u] != 0u) usedIds.push_back(pn.vehMetaWords[3u]);
-        }
-        const uint32_t minted = mintUniqueVehicleInstId(session_.modelHash, nowMs, usedIds);
-        if (minted == 0u || !callSetDecorIntIfRegistered(session_.vehHandle, kDecorVehInstanceId, static_cast<int32_t>(minted))) {
-            session_.phase   = VehicleRegPhase::Failed;
-            session_.summary = "Could not mint/write vehicle instance ID decorator (0x45EEBD7D) — failed closed";
-            feedbackOut      = session_.summary;
-            return false;
-        }
-        session_.vehInstanceId = minted;
-        session_.instIdMinted  = true;
-    }
+    session_.storedStateId = stateDec.stateId;
+    if (auto reason = checkForcedDestination(session_, beforeSnap); !reason.empty())
+        return failPreflight(reason);
+    const auto* protectedSlot = invBefore.findSlot(kSlotIdVehicle1);
+    if (invBefore.slots.size() != 1 || !protectedSlot || !protectedSlot->found ||
+        protectedSlot->committedByte44 != 1 || protectedSlot->vehOwnerChar() != kCharHashLucia)
+        return failPreflight("Forced: live personal slot occupancy changed");
+    if (!manager_) return failPreflight("Forced registration requires the story manager");
 
-    // === ALL PRE-VALIDATION PASSED — SAFE TO APPLY ENTITY MUTATIONS & INVENTORY COMMIT ===
-
-    // Step 1: Strip any removable street tracker BEFORE reading mods / committing inventory; fail closed if still present.
-    if (session_.trackerModBefore != 0u) {
-        session_.trackerRemoveCalled = callRemoveModItemFromVehicle(session_.vehHandle, session_.trackerModBefore);
-        if (!callGetCurrentModItemInSlot(session_.vehHandle, kVehSlotTracker, session_.trackerModAfter)) {
-            session_.trackerModAfter = session_.trackerModBefore;
-        }
-        session_.trackerStillPresent = (session_.trackerModAfter != 0u);
-        if (session_.trackerStillPresent) {
-            char buf[160]{};
-            std::snprintf(buf, sizeof(buf),
-                          "Refused: failed to remove tracker mod 0x%08X (still reads 0x%08X) — aborted before inventory commit",
-                          session_.trackerModBefore, session_.trackerModAfter);
-            session_.phase   = VehicleRegPhase::Failed;
-            session_.summary = buf;
-            feedbackOut      = session_.summary;
-            return false;
-        }
-    }
-    session_.trackerDecorCleared =
-        callSetDecorBoolIfRegistered(session_.vehHandle, kDecorVehForceTracker, false, true);
-    session_.hotwireCleared = callSetVehicleNeedsToBeHotwired(session_.vehHandle, false);
-
-    // Step 2: Collect real CInventory vehicleMod storage items (cap 256) and resolve each child's default slot,
-    // capturing the vehicle's real per-model trunk item if present.
-    std::vector<uint32_t> fittedStorageMods;
-    if (readFittedVehicleStorageModsGuarded(target, session_.vehHandle, fittedStorageMods)) {
-        uint32_t perModelTrunk = 0u;
-        session_.mods = buildStorageModSlotPairs(
-            fittedStorageMods,
-            [this](uint32_t childItem, uint32_t& slotOut) {
-                return callItemDbGetDefaultItemSlot(childItem, session_.targetItemHash, slotOut);
-            },
-            &perModelTrunk);
-        if (perModelTrunk != 0u) {
-            session_.resolvedTrunkItem    = perModelTrunk;
-            session_.trunkItemFromVehicle = true;
-        }
-    }
-
-    // Step 3: Reuse existing slot or unique live StoredVehicleState (+ _SET_DETAILED_STORED_VEHICLE_STATE(id, true)),
-    // falling back to _ADD_VEHICLE_TO_STORED_STATES(veh, true) only when no unreferenced live state matched.
-    if (existingStateId != 0u) {
-        session_.storedStateId      = existingStateId;
-        session_.storedStateReused  = true;
-        session_.setDetailedStateOk = callSetDetailedStoredState(session_.storedStateId, true);
-        std::string upgErr;
-        if (!evaluateReusedStoredStateUpgradeV5(session_.storedStateId, session_.setDetailedStateOk, upgErr)) {
-            session_.phase   = VehicleRegPhase::Failed;
-            session_.summary = upgErr;
-            feedbackOut      = session_.summary;
-            return false;
-        }
-    } else if (stateDec.reused && stateDec.stateId != 0u) {
-        session_.storedStateId      = stateDec.stateId;
-        session_.storedStateReused  = true;
-        session_.setDetailedStateOk = callSetDetailedStoredState(session_.storedStateId, true);
-        std::string upgErr;
-        if (!evaluateReusedStoredStateUpgradeV5(session_.storedStateId, session_.setDetailedStateOk, upgErr)) {
-            session_.phase   = VehicleRegPhase::Failed;
-            session_.summary = upgErr;
-            feedbackOut      = session_.summary;
-            return false;
-        }
-    } else {
-        if (!callAddVehicleToStoredStates(session_.vehHandle, true, session_.storedStateId) ||
-            session_.storedStateId == 0u) {
-            session_.phase   = VehicleRegPhase::Failed;
-            session_.summary = "VEHICLE::_ADD_VEHICLE_TO_STORED_STATES(veh, true) returned 0 — failed closed";
-            feedbackOut      = session_.summary;
-            return false;
-        }
-    }
-
-    // Step 4: Apply ONLY game-verified personal-vehicle entity flags (V5 live capture + func_3A1A82 + func_3A4394 parity).
-    // Intentionally omits 0x2819DF1C=1, 0xEFBEAB71=0, transport flags 40/60, and unconditional SET_ENTITY_AS_MISSION_ENTITY.
-    session_.setStolenOk         = callSetVehicleIsStolen(session_.vehHandle, false);
-    session_.setOwnedOk          = callSetVehicleHasBeenOwned(session_.vehHandle, true);
-    session_.keysEntitledApplied = applyDurableVehicleKeyEntitlementGuarded(
-        target, session_.vehHandle, session_.entityId,
-        session_.keysFlagsBefore, session_.keysFlagsAfter);
-    session_.trackPosOk          = callTrackVehiclePosition(session_.vehHandle, true);
-    session_.transportFlag48Ok   = callSetTransportConfigFlag(session_.vehHandle, 48, true);
-    if (beforeSnap.hasTransportFlag77 && beforeSnap.transportFlag77) {
-        session_.transportFlag77WasSet = true;
-        session_.transportFlag77Ok     = true;
-    } else {
-        session_.transportFlag77WasSet = false;
-        session_.transportFlag77Ok     = callSetTransportConfigFlag(session_.vehHandle, 77, true);
-    }
-    session_.personalFlagDecorOk = callSetDecorBoolIfRegistered(session_.vehHandle, kDecorVehPersonalFlag, true, false);
-
-    // Step 5: Read live radio state and build exact 13-word inline vehMeta (+0x48) payload.
-    if (beforeSnap.hasRadioIsOn)    session_.radioIsOn    = beforeSnap.radioIsOn;
-    if (beforeSnap.hasRadioStation) session_.radioStation = beforeSnap.radioStation;
-    (void)callGetRadioState(session_.vehHandle, session_.radioIsOn, session_.radioStation);
-
-    const bool personalFlag32 = session_.personalFlagDecorOk ||
-                                (beforeSnap.decorPersonalFlag.registered && beforeSnap.decorPersonalFlag.exists &&
-                                 beforeSnap.decorPersonalFlag.readOk && beforeSnap.decorPersonalFlag.value);
-
-    session_.plannedVehMeta = buildPersonalVehicleMetaWords(
-        session_.activeCharHash,
-        session_.vehInstanceId,
-        session_.storedStateId,
-        session_.variantDecor,
-        session_.radioStation,
-        session_.radioIsOn,
-        personalFlag32,
-        existingHasMeta,
-        existingMetaWords,
-        session_.vehMetaTagFlag64);
-
-    // Step 6: Run first inventory phase synchronously; async CInventory flush completes in tickFollowUp().
-    session_.phase = VehicleRegPhase::AddingVehicle;
-    bool completedNow = false;
-    executeStep(target, nowMs, completedNow);
-
-    if (session_.phase == VehicleRegPhase::Failed) {
-        feedbackOut = session_.summary;
+    // A native add-op can persist an orphan with byte44=0. Only the manager owns
+    // the async callback, record dictionary and save bookkeeping. Never submit
+    // a second add or patch the tree after handing ownership to the script.
+    session_.managerStarted = true;
+    const bool accepted = manager_->beginRegistration(target, beforeSnap, &invBefore, false, false,
+                                                       nowMs, feedbackOut);
+    const auto& m = manager_->session();
+    session_.touched = accepted || m.vmCallAttempted || m.trackerRemoveCalled ||
+                       m.trackerDecorCleared || m.hotwireCleared;
+    if (!accepted) {
+        session_.phase = VehicleRegPhase::Failed;
+        session_.summary = feedbackOut;
+        session_.managerReport = formatGamePnsRegReport(m);
         return false;
     }
-
-    if (completedNow) {
-        feedbackOut = session_.summary;
-        return true;
-    }
-
-    char buf[224];
-    std::snprintf(buf, sizeof(buf),
-                  "Registering car (v5.1) 0x%08X into %s (inst=0x%08X, state=0x%08X, keys=%d, mods=%zu)...",
-                  session_.targetItemHash, personalVehicleSlotName(session_.targetSlotHash),
-                  session_.vehInstanceId, session_.storedStateId,
-                  session_.keysEntitledApplied ? 1 : 0, session_.mods.size());
-    feedbackOut = buf;
+    session_.phase = VehicleRegPhase::ManagerCommit;
+    feedbackOut = "Forced: waiting for the story manager";
     return true;
 }
 
-void VehicleRegController::executeStep(const mm::TargetImageMatch& target,
-                                       uint64_t nowMs,
-                                       bool& completedOut) {
-    completedOut = false;
-    session_.lastStepAtMs = nowMs;
+namespace {
+struct PersonalRoots {
+    const InventorySnapshotNode* parent = nullptr;
+    const InventorySnapshotNode* protectedCar = nullptr;
+    const InventorySnapshotNode* car = nullptr;
+};
 
-    // Owner-at-callback race guard: fail closed if active character query fails OR character swapped mid-flight.
-    uint32_t liveCharHash = 0u;
-    const bool charQueryOk = callGetActiveCharHash(liveCharHash);
-    std::string charErr;
-    if (!verifyMidFlightCharHashV5(charQueryOk, liveCharHash, session_.activeCharHash, charErr)) {
-        session_.phase   = VehicleRegPhase::Failed;
-        session_.summary = charErr;
-        completedOut     = true;
-        return;
+// Use the filtered snapshot's remapped parent indices. Garage slots can have
+// identical hashes, and personal children need not be contiguous.
+bool readRoots(const VehicleInfoSnapshot& s, PersonalRoots& roots) {
+    const auto& nodes = s.vehicleStorageNodes;
+    if (!s.inventoryLoaded || s.inventoryTruncated) return false;
+    for (const auto& n : nodes) {
+        if (n.itemHash != kItemVehicleStoragePersonal) continue;
+        if (roots.parent || n.slotHash != kSlotVehicleStoragePersonal || !n.guidLo || !n.guidHi)
+            return false;
+        roots.parent = &n;
     }
-
-    PersonalVehicleSlotState tree{};
-    if (!inspectPersonalVehicleSlot(target, tree)) {
-        session_.phase   = VehicleRegPhase::Failed;
-        session_.summary = "Lost access to local player inventory during vehicle registration";
-        completedOut     = true;
-        return;
+    if (!roots.parent) return false;
+    const auto parent = roots.parent - nodes.data();
+    unsigned count = 0;
+    for (const auto& n : nodes) {
+        if (n.parentIndex != parent) continue;
+        ++count;
+        if (!n.hasVehMeta || !n.guidLo || !n.guidHi || !n.itemHash || n.quantity != 1) return false;
+        if (n.slotHash == kSlotIdVehicle1 && !roots.protectedCar) roots.protectedCar = &n;
+        else if (n.slotHash == kSlotIdVehicle0 && !roots.car) roots.car = &n;
+        else return false;
     }
-
-    const VehicleRegStepPlan plan = planVehicleRegStep(tree, session_);
-    if (plan.failed) {
-        session_.phase   = VehicleRegPhase::Failed;
-        session_.summary = plan.reason;
-        completedOut     = true;
-        return;
-    }
-
-    const uint32_t slotHash = session_.targetSlotHash;
-    const char* slotName    = personalVehicleSlotName(slotHash);
-    const PersonalVehicleSlotEntry* slot = tree.findSlot(slotHash);
-
-    if (plan.finished && slot && slot->found && canCompleteVehicleRegV5(session_)) {
-        session_.finalVehGuidLo  = slot->guidLo;
-        session_.finalVehGuidHi  = slot->guidHi;
-        session_.committedByte44 = slot->committedByte44;
-        session_.phase           = VehicleRegPhase::Completed;
-        char buf[256];
-        std::snprintf(buf, sizeof(buf),
-                      "Car registered (Exp v5.1): %s item=0x%08X inst=0x%08X state=0x%08X(reused=%d) bind=%d/%d owner=%d b44=0x%02X mods=%u/%zu",
-                      slotName, session_.targetItemHash,
-                      session_.vehInstanceId, session_.storedStateId,
-                      session_.storedStateReused ? 1 : 0,
-                      session_.entityBindApplied ? 1 : 0,
-                      session_.entityBindVerified ? 1 : 0,
-                      session_.setEntityOwnerOk ? 1 : 0,
-                      static_cast<unsigned>(session_.committedByte44),
-                      session_.modsSubmittedCount, session_.mods.size());
-        session_.summary = buf;
-        completedOut     = true;
-        return;
-    }
-
-    // Phase 1: add vehicle storage item into free declared slot.
-    if (!slot || !slot->found) {
-        session_.phase = VehicleRegPhase::AddingVehicle;
-        if (!session_.addVehSubmitted) {
-            uint32_t txId = 0xFFFFFFFFu;
-            if (submitDirectInventoryAdd(target, session_.targetItemHash, 1,
-                                         tree.personalGuidLo, tree.personalGuidHi,
-                                         slotHash, txId)) {
-                session_.addVehSubmitted = true;
-                session_.addVehTxId      = txId;
-            } else {
-                session_.phase   = VehicleRegPhase::Failed;
-                session_.summary = std::string("CInventory rejected add of storage item into ") + slotName;
-                completedOut     = true;
-                return;
-            }
-        }
-        if (!inspectPersonalVehicleSlot(target, tree)) return;
-        slot = tree.findSlot(slotHash);
-        if (!slot || !slot->found || slot->itemHash != session_.targetItemHash || !slot->guidValid()) {
-            return;
-        }
-    }
-
-    // Guard against another instance occupying the slot before writing inline vehMeta.
-    if (slot->itemHash != session_.targetItemHash ||
-        (slot->vehInstId() != 0u && slot->vehInstId() != session_.vehInstanceId)) {
-        session_.phase   = VehicleRegPhase::Failed;
-        session_.summary = std::string(slotName) + " changed owner/item mid-registration — failed closed";
-        completedOut     = true;
-        return;
-    }
-
-    // Phase 2: write inline CInventoryVehicleItemData (+0x48) & verify exact readback.
-    // Never poke CInventoryItem+0x44 blindly; read back and report committedByte44 as created by TREE_ADD_ENTRY.
-    if (!session_.vehMetaWritten) {
-        session_.phase           = VehicleRegPhase::WritingMeta;
-        session_.finalVehGuidLo  = slot->guidLo;
-        session_.finalVehGuidHi  = slot->guidHi;
-        session_.committedByte44 = slot->committedByte44;
-        if (!writePersonalVehicleMetaInPlace(target, slotHash, session_.targetItemHash,
-                                             slot->guidLo, slot->guidHi,
-                                             session_.plannedVehMeta, session_.writtenVehMeta)) {
-            session_.phase   = VehicleRegPhase::Failed;
-            session_.summary = std::string("Failed writing/verifying inline vehMeta (+0x48) on ") + slotName;
-            completedOut     = true;
-            return;
-        }
-        session_.vehMetaWritten = true;
-    }
-
-    // Phase 2b: bind live vehicle entity -> committed raw inventory node GUID via official native
-    // INVENTORY::_SET_ITEM_FOR_ENTITY (0x9B10D2F10DC7C11E; allocates slot-0x59 component 0x21 on demand via
-    // 0x14052A0C0 when absent on fresh street cars, validates GUID in inventory, and calls 0x05DE4A50 + slot-0x77 notify),
-    // verify via ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY, and set owner via ENTITY::_SET_ENTITY_OWNER(veh, playerPed).
-    if (session_.vehMetaWritten && !session_.entityBindAttempted) {
-        session_.entityBindAttempted = true;
-        session_.entityBindApplied   = callSetItemForEntity(
-            session_.playerInvId, session_.vehHandle, slot->guidLo, slot->guidHi);
-        if (session_.entityBindApplied) {
-            (void)readBindCompPtrGuarded(target, session_.vehHandle, session_.bindCompPtr);
-        }
-
-        bool readbackOk = false;
-        if (session_.entityBindApplied) {
-            readbackOk = callGetEntityItemBinding(session_.vehHandle,
-                                                  session_.bindReadbackInvId,
-                                                  session_.bindReadbackRawLo,
-                                                  session_.bindReadbackRawHi);
-        }
-        const bool bindMatched = session_.entityBindApplied && readbackOk &&
-                                 session_.bindReadbackInvId == session_.playerInvId &&
-                                 session_.bindReadbackRawLo == slot->guidLo &&
-                                 session_.bindReadbackRawHi == slot->guidHi;
-        if (bindMatched) {
-            session_.setEntityOwnerOk = callSetEntityOwner(session_.vehHandle, session_.playerPed);
-        }
-
-        std::string postBindErr;
-        if (!evaluatePostBindAndOwnerGateV5(session_.entityBindApplied,
-                                            readbackOk,
-                                            session_.playerInvId,
-                                            slot->guidLo,
-                                            slot->guidHi,
-                                            session_.bindReadbackInvId,
-                                            session_.bindReadbackRawLo,
-                                            session_.bindReadbackRawHi,
-                                            session_.setEntityOwnerOk,
-                                            session_.entityBindVerified,
-                                            postBindErr)) {
-            session_.phase   = VehicleRegPhase::Failed;
-            session_.summary = postBindErr;
-            completedOut     = true;
-            return;
-        }
-    }
-
-    // Phase 3: add per-model trunk + fitted storage mods (real CInventory tx commits after vehMeta write,
-    // triggering 0x00DAABA0 -> 0x00DAAC10 -> 0x00DAACB0 dirty notification).
-    if (slot->found && slot->itemHash == session_.targetItemHash && slot->guidValid() &&
-        canCompleteVehicleRegV5(session_)) {
-        session_.phase           = VehicleRegPhase::AddingChildren;
-        session_.finalVehGuidLo  = slot->guidLo;
-        session_.finalVehGuidHi  = slot->guidHi;
-        session_.committedByte44 = slot->committedByte44;
-
-        const VehicleRegStepPlan childPlan = planVehicleRegStep(tree, session_);
-        if (childPlan.submitAddTrunk) {
-            uint32_t txId = 0xFFFFFFFFu;
-            if (submitDirectInventoryAdd(target, session_.resolvedTrunkItem, 1,
-                                         slot->guidLo, slot->guidHi,
-                                         kSlotIdTrunk, txId)) {
-                session_.trunkSubmitted   = true;
-                session_.trunkTxId        = txId;
-                session_.dirtyTxAfterMeta = true;
-            }
-        }
-
-        for (size_t idx : childPlan.submitModIndices) {
-            if (idx >= session_.mods.size()) continue;
-            auto& m = session_.mods[idx];
-            uint32_t txId = 0xFFFFFFFFu;
-            if (submitDirectInventoryAdd(target, m.itemHash, 1,
-                                         slot->guidLo, slot->guidHi,
-                                         m.slotHash, txId)) {
-                m.submitted               = true;
-                m.txId                    = txId;
-                ++session_.modsSubmittedCount;
-                session_.dirtyTxAfterMeta = true;
-            }
-        }
-
-        if (inspectPersonalVehicleSlot(target, tree)) {
-            const PersonalVehicleSlotEntry* postSlot = tree.findSlot(slotHash);
-            const VehicleRegStepPlan post = planVehicleRegStep(tree, session_);
-            if (post.finished && postSlot) {
-                session_.finalVehGuidLo  = postSlot->guidLo;
-                session_.finalVehGuidHi  = postSlot->guidHi;
-                session_.committedByte44 = postSlot->committedByte44;
-                session_.phase           = VehicleRegPhase::Completed;
-                char buf[256];
-                std::snprintf(buf, sizeof(buf),
-                              "Car registered (Exp v5.1): %s item=0x%08X inst=0x%08X state=0x%08X(reused=%d) bind=%d/%d owner=%d b44=0x%02X mods=%u/%zu",
-                              slotName, session_.targetItemHash,
-                              session_.vehInstanceId, session_.storedStateId,
-                              session_.storedStateReused ? 1 : 0,
-                              session_.entityBindApplied ? 1 : 0,
-                              session_.entityBindVerified ? 1 : 0,
-                              session_.setEntityOwnerOk ? 1 : 0,
-                              static_cast<unsigned>(session_.committedByte44),
-                              session_.modsSubmittedCount, session_.mods.size());
-                session_.summary = buf;
-                completedOut     = true;
-            }
-        }
-    }
+    const auto* p = roots.protectedCar;
+    return count == roots.parent->childCount && p && p->committedByte44 == 1 &&
+           p->vehMetaWords[2] == kCharHashLucia && p->vehMetaWords[3] && p->vehMetaWords[6];
 }
 
-bool VehicleRegController::tickFollowUp(const mm::TargetImageMatch& target,
-                                        uint64_t nowMs,
-                                        bool storyBlocked,
-                                        bool& completedOkOut,
-                                        std::string& feedbackOut) {
+bool sameItem(const InventorySnapshotNode& a, const InventorySnapshotNode& b) {
+    return a.guidLo == b.guidLo && a.guidHi == b.guidHi && a.itemHash == b.itemHash &&
+           a.vehMetaWords[3] == b.vehMetaWords[3] && a.vehMetaWords[6] == b.vehMetaWords[6];
+}
+
+std::string checkContext(const VehicleRegSession& p, const VehicleInfoSnapshot& s, PersonalRoots& roots) {
+    if (!s.storyKnown || s.missionFlag || s.cutsceneActive || !s.hasCharSwapFlag || s.charSwapFlagByte ||
+        !s.hasActiveCharHash || s.activeCharHash != kCharHashJason || s.playerPed != p.playerPed ||
+        !s.hasPlayerInvId || s.playerInvId != p.playerInvId)
+        return "Story Lock or player identity changed";
+    if (!s.currentVeh.valid() || s.currentVeh != p.vehHandle || s.targetVeh != p.vehHandle ||
+        !s.hasModelHash || s.modelHash != p.modelHash || !s.hasCurrentVehItem ||
+        !p.liveVehicleKey || s.currentVehItem != p.liveVehicleKey || !s.structs.hasEntityFieldF8 ||
+        !s.structs.entityFieldF8 || s.structs.entityFieldF8 != p.beforeSnap.structs.entityFieldF8)
+        return "Forced: vehicle identity changed or unavailable";
+    if (!s.hasStoredRegistry || s.storedRegistryCount != s.storedEntries.size() ||
+        std::any_of(s.storedEntries.begin(), s.storedEntries.end(), [](const auto& e) { return !e.hasRawBytes; }))
+        return "Forced: incomplete stored-state registry";
+    PersonalRoots before{};
+    if (!readRoots(p.beforeSnap, before) || before.car || !readRoots(s, roots) ||
+        !sameItem(*before.parent, *roots.parent) || !sameItem(*before.protectedCar, *roots.protectedCar))
+        return "Forced: require unchanged occupied Lucia slot 1 and no other personal cars before registration";
+    return {};
+}
+}  // namespace
+
+std::string checkForcedDestination(const VehicleRegSession& p, const VehicleInfoSnapshot& s) {
+    PersonalRoots roots{};
+    if (auto error = checkContext(p, s, roots); !error.empty()) return error;
+    if (roots.car || p.targetSlotHash != kSlotIdVehicle0 || !p.targetItemHash ||
+        p.declaredPersonalSlots.size() < 2 || p.declaredPersonalSlots[0] != kSlotIdVehicle1 ||
+        p.declaredPersonalSlots[1] != kSlotIdVehicle0)
+        return "Forced: cannot prove first free personal slot is slot 0";
+    if (countPersistentOwnedVehicles(s) >= 15) return "Refused: persistent vehicle storage is at cap (15/15)";
+    if (s.entityItemBinding.state() != EntityItemBindState::Unbound || !s.hasTrackerModItem ||
+        isLockedTrackerMod(s.trackerModItem) || !s.hasDriveable || !s.driveable ||
+        !s.hasTransportFlag60 || s.transportFlag60)
+        return "Forced: vehicle binding, tracker or eligibility changed";
+    const auto& id = s.decorInstanceId;
+    if (!id.probed || !id.registered || (id.exists && !id.readOk) ||
+        (id.exists ? static_cast<uint32_t>(id.value) : 0u) != p.vehInstanceId ||
+        (p.vehInstanceId && (hasInstIdInPropertyTree(s, p.vehInstanceId) ||
+         std::any_of(s.vehicleStorageNodes.begin(), s.vehicleStorageNodes.end(), [&](const auto& n) {
+             return n.hasVehMeta && n.vehMetaWords[3] == p.vehInstanceId;
+         }))))
+        return "Forced: instance unavailable, changed or already stored";
+    const auto state = resolveLiveStoredVehicleStateV5(s, p.liveVehicleKey);
+    if (state.detailedActiveCount >= 50 &&
+        std::none_of(s.storedEntries.begin(), s.storedEntries.end(), [&](const auto& e) {
+            return state.reused && e.stateId == state.stateId && e.detailedActive;
+        }))
+        return "Forced: no capacity for a detailed stored state";
+    if (state.ambiguous || state.alreadyReferenced || state.stateId != p.storedStateId)
+        return "Forced: stored-state destination changed or ambiguous";
+    return {};
+}
+
+std::string checkForcedCommit(const VehicleRegSession& p, const GamePnsRegSession& m,
+                              const VehicleInfoSnapshot& s) {
+    PersonalRoots roots{};
+    if (auto error = checkContext(p, s, roots); !error.empty()) return error;
+    const auto* n = roots.car;
+    if (m.phase != GamePnsRegPhase::Completed || !m.vmInvoke.ok() || !m.observedBindMatch ||
+        m.vehHandle != p.vehHandle || m.observedSlotHash != kSlotIdVehicle0 || !n ||
+        n->itemHash != p.targetItemHash || n->itemHash != m.observedItemHash ||
+        n->guidLo != m.observedGuidLo || n->guidHi != m.observedGuidHi ||
+        n->committedByte44 != 1 || n->vehMetaWords[2] != kCharHashJason ||
+        (n->vehMetaWords[12] & 0xffu) != 1u)
+        return "personal slot, byte44 or metadata mismatch";
+    const auto parent = n - s.vehicleStorageNodes.data();
+    std::unordered_set<uint32_t> items;
+    unsigned children = 0;
+    unsigned trunks = 0;
+    for (const auto& child : s.vehicleStorageNodes) {
+        if (child.parentIndex != parent) continue;
+        if (!child.itemHash || child.quantity <= 0) return "invalid vehicle child";
+        ++children;
+        if (child.slotHash == kSlotIdTrunk) ++trunks;
+        items.insert(child.itemHash);
+    }
+    if (children != n->childCount || trunks != 1) return "incomplete vehicle tree or missing trunk";
+    for (auto key : s.structs.invCompStorageItems)
+        if (key && !items.contains(key)) return "missing fitted storage item";
+
+    const auto& b = s.entityItemBinding;
+    if (!s.structs.hasBindComp || s.structs.bindCompInvId != p.playerInvId ||
+        s.structs.bindCompGuidLo != n->guidLo || s.structs.bindCompGuidHi != n->guidHi)
+        return "raw binding component mismatch";
+    if (!b.bound() || b.invId != p.playerInvId || unrotateScriptGuidHalf(b.guidLo) != n->guidLo ||
+        unrotateScriptGuidHalf(b.guidHi) != n->guidHi || !s.ownedVehMatch || s.ownedVeh != p.vehHandle)
+        return "live owner or entity GUID mismatch";
+    const auto& id = s.decorInstanceId;
+    if (!id.probed || !id.registered || !id.exists || !id.readOk || !m.observedInstId ||
+        static_cast<uint32_t>(id.value) != m.observedInstId || n->vehMetaWords[3] != m.observedInstId ||
+        (p.vehInstanceId && p.vehInstanceId != m.observedInstId))
+        return "instance mismatch";
+    if (!s.hasTrackerModItem || s.trackerModItem) return "tracker still present or unreadable";
+    if (!m.observedStateId || n->vehMetaWords[6] != m.observedStateId ||
+        (p.storedStateId && p.storedStateId != m.observedStateId))
+        return "stored-state ID mismatch";
+    unsigned matches = 0;
+    for (const auto& e : s.storedEntries) {
+        if (e.stateId != m.observedStateId) continue;
+        if (!e.detailedActive || e.entityFieldF8 != s.structs.entityFieldF8 || e.itemKey18 != p.liveVehicleKey)
+            return "inactive or unrelated stored state";
+        ++matches;
+    }
+    if (matches != 1) return "missing or duplicate stored state";
+    return {};
+}
+
+bool VehicleRegController::tickFollowUp(const mm::TargetImageMatch& target, uint64_t nowMs,
+                                        bool storyBlocked, const std::function<VehicleInfoSnapshot()>& capture,
+                                        bool& completedOkOut, std::string& feedbackOut) {
     completedOkOut = false;
-    feedbackOut.clear();
-    if (!session_.active()) return false;
-
-    if (storyBlocked) {
-        session_.phase   = VehicleRegPhase::Failed;
-        session_.summary = "Story Lock paused experimental car registration";
-        feedbackOut      = session_.summary;
-        return true;
-    }
-
-    if (nowMs >= session_.lastStepAtMs && (nowMs - session_.lastStepAtMs) < kVehicleRegStepIntervalMs) {
-        return false;
-    }
-
-    bool doneNow = false;
-    executeStep(target, nowMs, doneNow);
-    if (doneNow) {
-        completedOkOut = (session_.phase == VehicleRegPhase::Completed);
-        feedbackOut    = session_.summary;
-        return true;
-    }
-
-    if (nowMs >= session_.startedAtMs && (nowMs - session_.startedAtMs) >= kVehicleRegTimeoutMs) {
-        PersonalVehicleSlotState finalTree{};
-        const PersonalVehicleSlotEntry* finalSlot = nullptr;
-        const bool materialized = inspectPersonalVehicleSlot(target, finalTree) &&
-                                  (finalSlot = finalTree.findSlot(session_.targetSlotHash)) != nullptr &&
-                                  finalSlot->found &&
-                                  finalSlot->itemHash == session_.targetItemHash;
-        const char* slotName = personalVehicleSlotName(session_.targetSlotHash);
-        if (materialized && canCompleteVehicleRegV5(session_)) {
-            session_.finalVehGuidLo  = finalSlot->guidLo;
-            session_.finalVehGuidHi  = finalSlot->guidHi;
-            session_.committedByte44 = finalSlot->committedByte44;
-            session_.phase           = VehicleRegPhase::Completed;
-            completedOkOut           = true;
-            char buf[256];
-            std::snprintf(buf, sizeof(buf),
-                          "Car registered (Exp v5.1, partial children): %s item=0x%08X inst=0x%08X state=0x%08X bind=%d/%d owner=%d mods=%u/%zu",
-                          slotName, session_.targetItemHash, session_.vehInstanceId, session_.storedStateId,
-                          session_.entityBindApplied ? 1 : 0,
-                          session_.entityBindVerified ? 1 : 0,
-                          session_.setEntityOwnerOk ? 1 : 0,
-                          session_.modsSubmittedCount, session_.mods.size());
-            session_.summary = buf;
-        } else {
-            session_.phase   = VehicleRegPhase::Failed;
-            completedOkOut   = false;
-            session_.summary = std::string("Timed out waiting for ") + slotName + " CInventory commit/vehMeta/bind";
-        }
+    if (!isBusy()) return false;
+    auto fail = [&](const std::string& reason) {
+        cancel(reason + " [Forced interrupted; do not save, reload backup]");
         feedbackOut = session_.summary;
         return true;
+    };
+    if (storyBlocked || !manager_) return fail("Story Lock or manager unavailable");
+    const auto& m = manager_->session();
+    if (session_.phase == VehicleRegPhase::ManagerCommit) {
+        if (m.phase == GamePnsRegPhase::StrippingTracker &&
+            (nowMs < m.lastPollAtMs || nowMs - m.lastPollAtMs >= kGamePnsTrackerStripPollMs)) {
+            bool saving = true;
+            if (!manager_->callIsSaveInProgress(saving) || saving) return fail("Save in progress or unknown");
+            if (auto reason = checkForcedDestination(session_, capture()); !reason.empty()) return fail(reason);
+        }
+        bool committed = false;
+        if (!manager_->tickFollowUp(target, nowMs, false, committed, feedbackOut)) return false;
+        if (!committed) return fail(feedbackOut);
+        session_.managerReport = formatGamePnsRegReport(m);
+        session_.phase = VehicleRegPhase::Verifying;
+        session_.verifyingSinceMs = nowMs;
+    } else if (nowMs - session_.lastStepAtMs < kGamePnsPollIntervalMs) {
+        return false;
     }
-    return false;
+    session_.lastStepAtMs = nowMs;
+    attachAfterSnapshot(capture());
+    if (auto reason = checkForcedCommit(session_, m, session_.afterSnap); !reason.empty()) {
+        if (nowMs - session_.verifyingSinceMs < 2500u) return false;
+        return fail("Forced unconfirmed: " + reason);
+    }
+    session_.phase = VehicleRegPhase::Completed;
+    session_.summary = "Forced: slot 0 committed, byte44=1, owner, GUID and detailed state verified";
+    feedbackOut = session_.summary;
+    completedOkOut = true;
+    return true;
 }
 
 }  // namespace kuro

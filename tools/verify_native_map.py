@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify all 104 unique native IDs (+ VISE::_SHOW_HINT), 56 unique anchors, PE identity, and forbidden patterns."""
+"""Verify all 127 unique native IDs (+ VISE::_SHOW_HINT, VISE::_CREATE_VEHICLE), 61 unique anchors, PE identity, and forbidden patterns."""
 import hashlib
 import json
 import os
@@ -11,8 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_EXE_SHA256 = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"
 
-# 104 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+38), VehicleReg (+17), and GamePns (+3)
+# 127 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+38), VehicleReg (+17), GamePns (+3), menu input (+1), and SavedVehicles (+22)
 EXPECTED_NATIVES = {
+    "PAD::DISABLE_CONTROL_ACTION": 0xF863094301664992,
     # Kuro core (11)
     "PLAYER::PLAYER_PED_ID": 0x6471F11FF69D8A77,
     "ENTITY::DOES_ENTITY_EXIST": 0xD1F0E9882BD42914,
@@ -124,9 +125,32 @@ EXPECTED_NATIVES = {
     "MISC::_IS_SAVE_IN_PROGRESS": 0xF5B05E48C919637E,
     "SCRIPT::GET_ID_OF_THIS_THREAD": 0x9410969FAAADA3CB,
     "SCRIPT::GET_HASH_OF_THIS_SCRIPT_NAME": 0xA3D9B69F43D36D80,
+    # Saved Vehicles separate garage & async appearance restore (+22 unique; verified 1.0.2.1 hashes)
+    "ENTITY::GET_ENTITY_HEADING": 0x91D0AAF83DCF226A,
+    "ENTITY::SET_ENTITY_AS_MISSION_ENTITY": 0xF7D1A79123E63D77,
+    "ENTITY::_DELETE_ENTITY_DEFERRED": 0x18DF83E9A16B15F6,
+    "STREAMING::REQUEST_MODEL": 0x9DB903CF05D701C5,
+    "STREAMING::HAS_MODEL_LOADED": 0x622A2E49ED7C4747,
+    "STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED": 0xD742B065B5269106,
+    "STREAMING::IS_MODEL_VALID": 0xF848F103C6D37271,
+    "STREAMING::IS_MODEL_A_VEHICLE": 0xD21824F5CAB09D98,
+    "STREAMING::REQUEST_COLLISION_AT_COORD": 0x9D5FCC36F5C8DF0E,
+    "VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE": 0xF8D9720AB9633C40,
+    "VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE": 0x2A3EF9B7C56C783A,
+    "VEHICLE::GET_VEHICLE_DIRT_LEVEL": 0x08DEC77710F86AAA,
+    "VEHICLE::SET_VEHICLE_DIRT_LEVEL": 0x116EA2F58A73CB9F,
+    "VEHICLE::_GET_INTERIOR_DIRT_LEVEL": 0x5F025CB9FDEB6D7D,
+    "VEHICLE::_SET_INTERIOR_DIRT_LEVEL": 0x5575CDEB38C8B5A0,
+    "VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH": 0x92AF6741E1A564CA,
+    "VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH": 0x1C4136B3954D6E71,
+    "VEHICLE::SET_VEHICLE_ENGINE_HEALTH": 0x74B9AB107423A466,
+    "VEHICLE::SET_VEHICLE_BODY_HEALTH": 0x0D73985FAA33551B,
+    "VEHICLE::_GET_LIGHTS_STATE": 0x67AB7A0838693A63,
+    "VEHICLE::_GET_LIGHTS_FLAG": 0x4D649D5A69C1BD17,
+    "VEHICLE::_SET_LIGHTS_STATE": 0x322DBCF7D628E999,
 }
 
-# 56 unique anchors: 8 core + 6 CameraFix + 18 Unlock/BankTx/Poll + 5 CameraDiag + 5 VehicleDiag + 8 VehicleReg + 4 PaynSprayObs + 2 ScriptVM tier
+# 61 unique anchors: 8 core + 6 CameraFix + 18 Unlock/BankTx/Poll + 5 CameraDiag + 5 VehicleDiag + 8 VehicleReg + 4 PaynSprayObs + 2 ScriptVM + 5 PlateCompat tier
 EXPECTED_ANCHORS = [
     # Core tier (8)
     ("kRvaTempResolver",      0x01B36C20, "kBytesTempResolver",     24),
@@ -192,6 +216,12 @@ EXPECTED_ANCHORS = [
     # DevMode alternate Game PnS ScriptVM tier (2 code anchors around TLS load; zero startup patches)
     ("kRvaScriptCall",           0x03DE1F10, "kBytesScriptCall",           21),
     ("kRvaScriptCallSuffix",     0x03DE1F2E, "kBytesScriptCallSuffix",     16),
+    # Saved Vehicles license-plate text compatibility tier (5 call-only 16B anchors; zero inline patches)
+    ("kRvaVehEcsToVisualC16",    0x04EC8C40, "kBytesVehEcsToVisualC16",    16),
+    ("kRvaPlateDataFromOwner",   0x0037D880, "kBytesPlateDataFromOwner",   16),
+    ("kRvaPlateSetText",         0x038A34C0, "kBytesPlateSetText",         16),
+    ("kRvaPlateGetDecodedText",  0x012941F0, "kBytesPlateGetDecodedText",  16),
+    ("kRvaPlateApplyShader",     0x03D3B2B0, "kBytesPlateApplyShader",     16),
 ]
 
 FORBIDDEN_PATTERNS = [
@@ -239,8 +269,8 @@ def locate_target_exe_by_sha256(target_path: Path, expected_sha256: str) -> byte
 
 
 def main() -> int:
-    assert len(EXPECTED_NATIVES) == 104, f"expected 104 unique natives, got {len(EXPECTED_NATIVES)}"
-    assert len(EXPECTED_ANCHORS) == 56, f"expected 56 unique anchors, got {len(EXPECTED_ANCHORS)}"
+    assert len(EXPECTED_NATIVES) == 127, f"expected 127 unique natives, got {len(EXPECTED_NATIVES)}"
+    assert len(EXPECTED_ANCHORS) == 61, f"expected 61 unique anchors, got {len(EXPECTED_ANCHORS)}"
 
     failures = []
     skipped = []
@@ -273,13 +303,16 @@ def main() -> int:
                     failures.append(f"{name}: hash {actual:#018x} != {expected:#018x}")
                 elif not entry.get("rva"):
                     failures.append(f"{name}: missing verified handler RVA")
+                elif name == "PAD::DISABLE_CONTROL_ACTION" and int(entry["rva"], 16) != 0x04BC94F0:
+                    failures.append(f"{name}: unexpected 1.0.2.1 handler RVA")
                 else:
                     passed += 1
     else:
         skipped.append("native catalog (set KURO_NATIVE_MAP)")
 
-    # Verify all 72 constants + VISE::_SHOW_HINT exist in merged source files
+    # Verify all constants + VISE::_SHOW_HINT + VISE::_CREATE_VEHICLE exist in merged source files
     combined_src = "\n".join([
+        (ROOT / "src" / "input_guard.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "vise_game.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "pc2" / "vise_game_api.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "cf" / "types.h").read_text(encoding="utf-8"),
@@ -287,10 +320,14 @@ def main() -> int:
         (ROOT / "src" / "vehicle_diag.h").read_text(encoding="utf-8"),
         (ROOT / "src" / "vehicle_reg.h").read_text(encoding="utf-8"),
         (ROOT / "src" / "vehicle_reg_pns.h").read_text(encoding="utf-8"),
+        (ROOT / "src" / "saved_vehicles" / "saved_vehicles.h").read_text(encoding="utf-8"),
+        (ROOT / "src" / "saved_vehicles" / "saved_vehicles.cpp").read_text(encoding="utf-8"),
     ])
     for name, expected in EXPECTED_NATIVES.items():
         check(f"{expected:016X}ull" in combined_src, f"source missing constant {name} ({expected:#018x})")
     check('"VISE::_SHOW_HINT"' in combined_src, "source missing dynamic VISE::_SHOW_HINT lookup")
+    check('"VISE::_CREATE_VEHICLE"' in combined_src, "source missing dynamic VISE::_CREATE_VEHICLE lookup")
+    check("5649534543525631ull" in combined_src, "source missing VISE::_CREATE_VEHICLE expected hash constant")
 
     # 2. Forbidden pattern scan across ALL files under src/
     for src_file in sorted((ROOT / "src").rglob("*")):
@@ -335,7 +372,7 @@ def main() -> int:
         return 1
 
     skip_note = f"; skipped: {', '.join(skipped)}" if skipped else ""
-    print(f"PASS {len(EXPECTED_NATIVES)}/{len(EXPECTED_NATIVES)} unique native IDs (+ VISE::_SHOW_HINT), {len(EXPECTED_ANCHORS)}/{len(EXPECTED_ANCHORS)} unique anchors, PE identity, and forbidden checks ({passed} checks, 0 failures{skip_note})")
+    print(f"PASS {len(EXPECTED_NATIVES)}/{len(EXPECTED_NATIVES)} unique native IDs (+ VISE::_SHOW_HINT, VISE::_CREATE_VEHICLE), {len(EXPECTED_ANCHORS)}/{len(EXPECTED_ANCHORS)} unique anchors, PE identity, and forbidden checks ({passed} checks, 0 failures{skip_note})")
     return 0
 
 

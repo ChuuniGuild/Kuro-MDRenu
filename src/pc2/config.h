@@ -76,6 +76,8 @@ struct Config {
     bool hudEnabled    = true;
     bool notifications = true;
     bool verboseLog    = true;
+
+    bool operator==(const Config&) const noexcept = default;
 };
 
 // Parse INI text into `out` (starting from defaults or existing values). Unknown keys are ignored cleanly.

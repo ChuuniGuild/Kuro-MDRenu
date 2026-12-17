@@ -54,7 +54,8 @@ int main(int argc, char** argv) {
     view.toolsUnlocks.bankBalance = 25000;
     view.toolsUnlocks.workshopsConfigured = 9u;
     view.toolsUnlocks.workshopsUnlocked = 9u;
-    view.toolsUnlocks.vehicleRegReady = true;
+    view.toolsUnlocks.vehicleRegPnsReady = true;
+    view.toolsUnlocks.vehicleRegPnsDevReady = true;
     view.toolsUnlocks.paynSprayObsReady = true;
     view.toolsUnlocks.viseTracerAvailable = true;
 

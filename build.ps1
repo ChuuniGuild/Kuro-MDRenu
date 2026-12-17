@@ -23,6 +23,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'cf_tests failed' }
     Write-Output "cf_tests: $cfOut"
 
+    $svOut = & ".\build\$Configuration\saved_vehicles_tests.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'saved_vehicles_tests failed' }
+    Write-Output "saved_vehicles_tests: $svOut"
+
+    # The shipped KuroMDRenu.ini must strict-parse (zero unknown keys/sections): menu toggles are saved
+    # into that file, and Kuro refuses to save into an INI its parser rejects.
+    $iniOut = & ".\build\$Configuration\kuro_tests.exe" --check-ini ".\KuroMDRenu.ini" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Shipped KuroMDRenu.ini failed the strict parse: $iniOut" }
+    Write-Output "$iniOut"
+
     ctest --test-dir build -C $Configuration --output-on-failure
     if ($LASTEXITCODE -ne 0) { throw 'CTest failed' }
 
@@ -121,12 +131,13 @@ print(f'PE PASS exports={exports} imports={imports}')
 # Kuro MDRenu v$version build report
 
 - Configuration: x64 $Configuration, MSVC /W4 /WX /utf-8, static CRT (/MT)
-- VISE: v0.3.2 / v0.4.0 / v0.5.0 C ABI 1.1-1.5; $peCheck
+- VISE: v0.3.2 / v0.4.0 / v0.5.x / v0.6.x C ABI 1.1-1.7; $peCheck
 - Unit & integration tests:
   - kuro_tests: $kuroOut
   - pc2_tests: $pc2Out
   - cf_tests: $cfOut
-  - CTest: 3/3 PASS
+  - saved_vehicles_tests: $svOut
+  - CTest: 4/4 PASS
 - Verifier: $verifyOut
 - Preview renderer: exit 0; preview PNGs generated under assets\
 - VISE SDK host: $sdkHostStatus
@@ -134,10 +145,10 @@ print(f'PE PASS exports={exports} imports={imports}')
 - ASI SHA-256: $asiHash
 - Banner SHA-256: $bannerHash
 
-## Runtime-unverified / WIP items
-- Experimental DevMode Register Current Car (`slotid_vehicle_0` / save persistence) is still under live testing before the next tagged release.
-- Live mission-flag gating during an active story mission transition and Criminal Profile sync/lock round-trip across save reloads.
-- Live FrameGen / DWM flicker elimination, Win98 overlay presentation, and multi-monitor/DPI placement in-game.
+## WIP / DevMode items
+- DevMode **Saved Vehicles** paint-job persistence is still WIP (spawns appear ahead of the player without forced driver-seat warping).
+- DevMode **Register Car - Native (Dev)** is an isolated experimental sandbox copy of the promoted **Register Current Car** (`Method_155`) path.
+- Seamless save-file changes without an observable player-entity or script-tick gap remain a known limitation of persisted Criminal Profile locks.
 "@
     Set-Content -LiteralPath (Join-Path $stage 'BUILD-REPORT.md') -Value $report -Encoding utf8
     Copy-Item (Join-Path $stage 'BUILD-REPORT.md') (Join-Path $root 'BUILD-REPORT.md')
