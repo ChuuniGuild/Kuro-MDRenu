@@ -7290,6 +7290,14 @@ void testNativeDevRegSandbox() {
     CHECK(devCtrl.isVmFaultLatched() && fb.find("do NOT save") != std::string::npos);
     CHECK(!devCtrl.beginRegistration(fakeTarget, cleanSnap, &inv, false, false, 3100u, fb));
     CHECK(fb.find("latched OFF") != std::string::npos);
+
+    // 5. Vehicle registration report file dumps are strictly DevMode-only (never written for regular users, even on failure or DevMode-off reload cancel)
+    CHECK(!kuro::shouldWriteGamePnsRegReport(false, false));
+    CHECK(!kuro::shouldWriteGamePnsRegReport(false, true));
+    CHECK(!kuro::shouldWriteGamePnsRegReport(true, false));
+    CHECK(kuro::shouldWriteGamePnsRegReport(true, true));
+    CHECK(devCtrl.session().hasBeforeSnap);
+    CHECK(!kuro::shouldWriteGamePnsRegReport(/*devMode=*/false, devCtrl.session().hasBeforeSnap));
 }
 
 } // namespace

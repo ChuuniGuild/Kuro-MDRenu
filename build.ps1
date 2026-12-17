@@ -1,7 +1,7 @@
 param([string]$Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$version = '0.2.1'
+$version = '0.2.2'
 $sdkHost = $env:VISE_SDK_HOST
 
 Push-Location $root

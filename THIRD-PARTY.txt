@@ -1,4 +1,4 @@
-Kuro MDRenu v0.2.1 third-party notices
+Kuro MDRenu v0.2.2 third-party notices
 
 Kerosene v0.10.1-alpha
 Copyright (c) 2026 ACDevkit and the Kerosene contributors

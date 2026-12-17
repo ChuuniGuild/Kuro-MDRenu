@@ -1,4 +1,4 @@
-Kuro MDRenu v0.2.1 - Installation Notes
+Kuro MDRenu v0.2.2 - Installation Notes
 Target: Americas / Sun VIulcan 1.0.2.1 (Helios 4.2)
 Loader: VISE v0.3.2–v0.6.2 (C ABI 1.1–1.7, zero ViceHook dependency)
 

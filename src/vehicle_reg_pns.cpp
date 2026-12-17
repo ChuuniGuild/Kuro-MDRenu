@@ -952,7 +952,7 @@ std::string formatGamePnsRegReport(const GamePnsRegSession& s) {
     std::ostringstream ss;
     char buf[768]{};
 
-    ss << "Kuro MDRenu Vehicle Registration Report (v0.2.1, Game PnS Script Path)\n";
+    ss << "Kuro MDRenu Vehicle Registration Report (v0.2.2, Game PnS Script Path)\n";
     ss << "path=GamePns_Method155 runId=" << s.runId
        << " phase=" << pnsPhaseName(s.phase)
        << " startedMs=" << s.startedAtMs

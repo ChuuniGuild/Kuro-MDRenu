@@ -43,7 +43,7 @@
 namespace {
 
 constexpr char kPluginName[]    = "Kuro MDRenu";
-constexpr char kPluginVersion[] = "0.2.1";
+constexpr char kPluginVersion[] = "0.2.2";
 constexpr char kPluginAuthor[]  = "Chuuni";
 
 using HeadshotRegFn        = void(__fastcall*)(const cf::EntityRef16*, uint8_t, uint8_t);
@@ -1754,9 +1754,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             }
             if (vehRegPnsDev.isBusy()) {
                 vehRegPnsDev.cancel("DevMode disabled on config reload");
-                std::string devFile;
-                if (!kuro::pns_dev::writeDevRegFile(std::filesystem::path(pluginDir), vehRegPnsDev.session(), devFile))
-                    host.log(VISE_LOG_WARN, "Native (Dev) cancellation report write failed");
+                host.log(VISE_LOG_WARN, "Kuro MDRenu [RegisterCarDev]: DevMode disabled on config reload — cancelled without writing report file");
             }
             if (pnsObsActive || pnsHooksArmed || hasAnyPnsTrampoline()) {
                 (void)stopPaynSprayObserver(/*writeReport=*/false, /*teardownHooks=*/true, ignoredFb);
@@ -2207,7 +2205,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     void finalizeGamePnsRegReport(bool ok, const std::string& rawFb, uint64_t nowMs, std::string& feedbackOut) {
-        if ((cfg.devMode || !ok) && vehRegPns.session().hasBeforeSnap) {
+        if (kuro::shouldWriteGamePnsRegReport(cfg.devMode, vehRegPns.session().hasBeforeSnap)) {
             vehRegPns.attachAfterSnapshot(captureVehicleDiagSnapNow());
             std::string filename;
             if (kuro::writeGamePnsRegFile(std::filesystem::path(pluginDir), vehRegPns.session(), filename)) {
@@ -2224,7 +2222,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     void finalizeGamePnsDevRegReport(bool ok, const std::string& rawFb, uint64_t nowMs, std::string& feedbackOut) {
-        if (vehRegPnsDev.session().hasBeforeSnap) {
+        if (kuro::shouldWriteGamePnsRegReport(cfg.devMode, vehRegPnsDev.session().hasBeforeSnap)) {
             if (!vehRegPnsDev.session().hasAfterSnap) {
                 vehRegPnsDev.attachAfterSnapshot(captureVehicleDiagSnapNow());
             }
@@ -2890,10 +2888,10 @@ void VISE_CALL onScriptTick(void* user, double) {
                     }
                 }
 
-                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1: live VISE natives probed and submodules initialized");
+                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.2: live VISE natives probed and submodules initialized");
             } else if (!rt.loggedOfflineStandby) {
                 rt.loggedOfflineStandby = true;
-                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1: natives capability inactive (offline/standby mode; failing closed)");
+                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.2: natives capability inactive (offline/standby mode; failing closed)");
             }
         }
 
@@ -3283,7 +3281,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return status;
         }
 
-        api.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1 loaded (VISE ABI " +
+        api.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.2 loaded (VISE ABI " +
                                    std::to_string(info->abi_major) + "." + std::to_string(info->abi_minor) + "): " +
                                    hotkeyLabel(cfg.hotkey) +
                                    " opens menu | hotwire=" + (cfg.hotwireKey > 0 ? hotkeyLabel(cfg.hotwireKey) : std::string("OFF")) +
@@ -3333,9 +3331,11 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         }
         if (rt->vehRegPnsDev.isBusy()) {
             rt->vehRegPnsDev.cancel("Plugin unloading");
-            std::string devFile;
-            if (!kuro::pns_dev::writeDevRegFile(std::filesystem::path(rt->pluginDir), rt->vehRegPnsDev.session(), devFile))
-                rt->host.log(VISE_LOG_WARN, "Native (Dev) cancellation report write failed");
+            if (kuro::shouldWriteGamePnsRegReport(rt->cfg.devMode, rt->vehRegPnsDev.session().hasBeforeSnap)) {
+                std::string devFile;
+                if (!kuro::pns_dev::writeDevRegFile(std::filesystem::path(rt->pluginDir), rt->vehRegPnsDev.session(), devFile))
+                    rt->host.log(VISE_LOG_WARN, "Native (Dev) cancellation report write failed");
+            }
         }
         if (rt->pollRecordingActive || rt->unlockPollDetour.installed() || rt->unlockPollDetour.hasAllocatedTrampoline()) {
             std::string ignoredFb;
@@ -3364,12 +3364,12 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
 
         if (active) {
             if (sum.allTargetsRestored && sum.drained && sum.allTrampolinesFreed) {
-                vise::Host(active).log(VISE_LOG_INFO, "Kuro MDRenu v0.2.1 unloaded cleanly");
+                vise::Host(active).log(VISE_LOG_INFO, "Kuro MDRenu v0.2.2 unloaded cleanly");
             } else {
                 char warnBuf[256];
                 std::snprintf(
                     warnBuf, sizeof(warnBuf),
-                    "Kuro MDRenu v0.2.1: shutdown detour drain incomplete (targetsRestored=%d, drained=%d, remainingInFlight=%u, trampolinesFreed=%d, modulePinned=%d); retained trampolines to prevent UAF",
+                    "Kuro MDRenu v0.2.2: shutdown detour drain incomplete (targetsRestored=%d, drained=%d, remainingInFlight=%u, trampolinesFreed=%d, modulePinned=%d); retained trampolines to prevent UAF",
                     sum.allTargetsRestored ? 1 : 0,
                     sum.drained ? 1 : 0,
                     sum.remainingInFlight,

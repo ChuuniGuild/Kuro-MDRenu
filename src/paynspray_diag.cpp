@@ -183,7 +183,7 @@ std::string formatPaynSprayReport(const PaynSprayCaptureReport& r) {
     std::ostringstream ss;
     const uint64_t durationMs = (r.stoppedAtMs >= r.startedAtMs) ? (r.stoppedAtMs - r.startedAtMs) : 0u;
 
-    ss << "Kuro MDRenu Pay 'n' Spray Read-Only Observer Report (v0.2.1 DevMode)\n";
+    ss << "Kuro MDRenu Pay 'n' Spray Read-Only Observer Report (v0.2.2 DevMode)\n";
     ss << "startedMs=" << r.startedAtMs
        << " stoppedMs=" << r.stoppedAtMs
        << " durationMs=" << durationMs

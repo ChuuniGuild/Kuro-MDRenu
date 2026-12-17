@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.2
+
+- Disabled `KuroVehicleReg_GamePns_*.txt` diagnostic report file dumps unless `DevMode = true`, preventing regular users' `plugins\` folder from filling with `.txt` files on registration refusals or failures (while keeping normal `vise.log` diagnostics intact).
+
 ## v0.2.1
 
 - Retired the archived DevMode **Register Car - Forced (Exp)** menu action and runtime controller wiring (keeping live **Register Current Car**, DevMode **Register Car - Native (Dev)**, and shared vehicle-registration helper modules intact).

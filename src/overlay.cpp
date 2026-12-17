@@ -506,8 +506,8 @@ void drawPanel(HDC hdc, PaintState& st) {
     fillDitheredGradient(hdc, titleRc, kGradTitleFrom, kGradTitleTo, 2);
     drawPixelMonitorIcon(hdc, 8, 7);
     const std::string titleText = st.snap.devMode
-        ? "Kuro MDRenu - Unified VISE menu  v0.2.1  [DEV MODE]"
-        : "Kuro MDRenu - Unified VISE menu  v0.2.1";
+        ? "Kuro MDRenu - Unified VISE menu  v0.2.2  [DEV MODE]"
+        : "Kuro MDRenu - Unified VISE menu  v0.2.2";
     // Crisp 1px dark shadow for maximum readability on dithered titlebar
     drawTextUtf8(hdc, st.titleBarFont, kColWinDark, titleText,
                  {29, 5, kPanelWidth - 68, 27}, DT_LEFT | DT_VCENTER | DT_SINGLELINE);

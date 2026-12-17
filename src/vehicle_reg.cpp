@@ -714,7 +714,7 @@ std::string formatVehicleRegReport(const VehicleRegSession& s) {
         if (s.hasAfterSnap) ss << "\n[Forced readback]\n" << formatVehicleInfoReport(s.afterSnap);
         return ss.str();
     }
-    ss << "Kuro MDRenu Experimental Vehicle Registration Report (v0.2.1 DevMode, v5.1)\n";
+    ss << "Kuro MDRenu Experimental Vehicle Registration Report (v0.2.2 DevMode, v5.1)\n";
     ss << "path=NativeV51 phase=" << phaseName(s.phase)
        << " startedMs=" << s.startedAtMs
        << " lastStepMs=" << s.lastStepAtMs << "\n";

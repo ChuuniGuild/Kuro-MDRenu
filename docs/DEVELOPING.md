@@ -1,4 +1,4 @@
-# Kuro MDRenu Developer Guide (v0.2.1)
+# Kuro MDRenu Developer Guide (v0.2.2)
 
 Kuro MDRenu is the **single-ASI VISE v0.6.0 (C ABI 1.7, backward-compatible with v0.5.2 ABI 1.6, v0.5.0 ABI 1.5, and v0.3.2 / v0.4.0 ABI 1.1) base** for all future Americas / Sun VIulcan mods. New features should be added as static modules linked into `KuroMDRenu.asi` rather than shipping separate ASIs with competing ticks, hotkeys, overlays, or hooks.
 
@@ -172,7 +172,7 @@ It executes in order:
 4. `kuro_preview.exe` (renders all 7 menu page PNGs under `assets\`).
 5. `vise-sdk-host.exe` smoke test (load, init, ticks, clean unload; honored via `VISE_SDK_HOST`).
 6. PE export/import verification (`vise_plugin_init`, `vise_plugin_shutdown`, zero `ViceHook` or `vise_core.dll` static import).
-7. Staging into `dist\KuroMDRenu-v0.2.1\` and packaging `dist\KuroMDRenu-v0.2.1.zip` with SHA-256 hashes in `BUILD-REPORT.md`.
+7. Staging into `dist\KuroMDRenu-v0.2.2\` and packaging `dist\KuroMDRenu-v0.2.2.zip` with SHA-256 hashes in `BUILD-REPORT.md`.
 
 ---
 

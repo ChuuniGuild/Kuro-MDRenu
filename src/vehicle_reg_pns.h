@@ -313,6 +313,12 @@ bool evaluateGamePnsCompletion(const PersonalVehicleSlotState& tree,
 
 std::string formatGamePnsRegReport(const GamePnsRegSession& session);
 
+// Registration report dumps (KuroVehicleReg_GamePns_*.txt) are strictly DevMode-only so regular users
+// never get diagnostic .txt files written into their plugins folder on success or refusal/failure.
+inline constexpr bool shouldWriteGamePnsRegReport(bool devMode, bool hasBeforeSnap) noexcept {
+    return devMode && hasBeforeSnap;
+}
+
 bool writeGamePnsRegFile(const std::filesystem::path& pluginDir,
                          const GamePnsRegSession& session,
                          std::string& filenameOut);
