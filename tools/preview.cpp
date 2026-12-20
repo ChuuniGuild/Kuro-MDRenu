@@ -56,6 +56,7 @@ int main(int argc, char** argv) {
     view.toolsUnlocks.workshopsUnlocked = 9u;
     view.toolsUnlocks.vehicleRegPnsReady = true;
     view.toolsUnlocks.vehicleRegPnsDevReady = true;
+    view.toolsUnlocks.phoneDndArmed = true;
     view.toolsUnlocks.paynSprayObsReady = true;
     view.toolsUnlocks.viseTracerAvailable = true;
 
@@ -93,7 +94,7 @@ int main(int argc, char** argv) {
     // 2. Home (DevMode ON: 1,000,000th Visitor retro ad + Cyberpunk WIP tab + Emote 3: Win98 pop-up Kuro)
     renderPage(Page::Home, 0, L"preview-home-devmode.png", true, 3u, 481u);
 
-    // 3. Tools & Unlocks (DevMode ON: Pay 'n' Spray Observer + Register Current Car Exp + scrollbar + Emote 5)
+    // 3. Tools & Unlocks (DevMode ON: live Do Not Disturb + Pay 'n' Spray Observer + scrollbar + Emote 5)
     renderPage(Page::ToolsUnlocks, 7, L"preview-tools-devmode.png", true, 5u, 482u,
                "Pay 'n' Spray observer: ready (5 surgical hooks, 65k ring, F8 hotkey, tracer OFF)");
 

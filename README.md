@@ -11,11 +11,11 @@ Kuro MDRenu is a unified VISE menu and mod base for **Live Action Roleplay**. It
 - Criminal Profile presets, synced temperament score (-100 to +10) and tier readouts, and per-character profile locks (including Irredeemable condition-3 verification).
 - Unlimited and manual Refill Focus with the game's native Focus-enabled check.
 - PlayerControl ragdoll and vehicle physics controls, default ON (Hold/Toggle Mouse3, `vise-ctx` priority handoff).
-- No Forced Cam v0.2: blocks forced vehicle slow-mo and combat headshot killcams, default OFF.
+- No Forced Cam v0.2: blocks forced vehicle slow-mo and combat headshot killcams, default OFF. Vehicle suppression also targets a suspected stunt-jump camera in free roam when the game confirms the player is in a vehicle within the last 100 ms. If that check fails, the jump camera plays normally. Mission, cutscene and character-swap protections stay on for this camera even with Story Lock off.
 - Saved Vehicles (`DevMode = true`, WIP — paint jobs not yet reliably saved): separate Kuro vehicle garage (`plugins\KuroSavedVehicles\vehicles.json`, completely separate from VISE's garage and game saves) with capture-before-name-prompt, Save/Overwrite/Rename/Delete, and async spawns ahead of you via `VISE::_CREATE_VEHICLE` without teleporting you into the vehicle.
-- Tools & Unlocks: direct `L` vehicle Hotwire Bypass, Bank Account Unlock (all 4 official BuckMe checking tiers), **Register Current Car** for street cars and **Register High-End Car** for cars with locked trackers. Both use the game's Pay 'n' Spray storage script and respect Story Lock. Park Jason's personal car first. Vehicle Info Dump, Pay 'n' Spray Observer and registration reports require `DevMode = true`.
-- Story Lock, default ON, gating Criminal Profile, No Forced Cam, Saved Vehicle spawns, and Unlock/Registration writes during missions, cutscenes, or unknown story state.
-- Automatic settings persistence: Jason and Lucia's individual Criminal Profile locks (both default OFF), Unlimited Focus, PlayerControl, and No Forced Cam toggles are saved straight back to `KuroMDRenu.ini` (only the toggled line changes; atomic temp-file replace). Story Lock still boots ON every launch, and DevMode stays a hand-edited INI switch.
+- Tools & Unlocks: direct `L` vehicle Hotwire Bypass, Bank Account Unlock (all 4 official BuckMe checking tiers), **Register Current Car** for street cars, **Register High-End Car** for cars with locked trackers (both use the game's Pay 'n' Spray storage script and respect Story Lock; park Jason's personal car first), and **Do Not Disturb** (live-toggleable incoming-call suppression via official goal context `0x61C1B6BF` with zero binary hooks, keeping phone apps, camera, and outgoing calls working while auto-disengaging on Story Lock). All diagnostic dump/trace scanners (Vehicle Info Dump, Camera Trace observers, Pay 'n' Spray Observer, PhoneTrace V3, Unlock Polls, and registration `.txt` reports) stay completely dormant unless `DevMode = true`.
+- Story Lock, default ON, gating Criminal Profile, No Forced Cam, Do Not Disturb, Saved Vehicle spawns, and Unlock/Registration writes during missions, cutscenes, or unknown story state.
+- Automatic settings persistence: Jason and Lucia's individual Criminal Profile locks (both default OFF), Unlimited Focus, PlayerControl, No Forced Cam, and Do Not Disturb toggles are saved straight back to `KuroMDRenu.ini` (only the toggled line changes; atomic temp-file replace). Story Lock still boots ON every launch, and DevMode stays a hand-edited INI switch.
 - Strict unified `KuroMDRenu.ini`, VISE v0.3.2 / v0.4.0 / v0.5.0 / v0.5.2 / v0.6.0 C ABI 1.1–1.7 compatibility (including `.vise-hot` path resolution and VISE v0.5.x–v0.6.0 native tracer / ABI 1.6 hook / ABI 1.7 log_read capability support), legacy hotkey compatibility, and fail-closed reloads.
 - Single-ASI coexistence guards for legacy standalone plugins.
 
@@ -46,7 +46,7 @@ Story Lock always boots ON and is never persisted OFF. It blocks only:
 - Criminal Profile writes and lock restoration.
 - No Forced Cam suppression and director-exit actions.
 - Saved Vehicles spawning in `DevMode` (Save, Overwrite, Rename, and Delete remain available because they only touch Kuro's JSON file).
-- Tools & Unlocks state writes (Bank Account Unlock, Unlock Workshops, Register Current Car, and Register High-End Car).
+- Tools & Unlocks state writes and Do Not Disturb (Bank Account Unlock, Unlock Workshops, Register Current Car, Register High-End Car, and Do Not Disturb).
 
 PlayerControl is independent. Focus is independent of mission/cutscene Story Lock, but always keeps the native `IS_SPECIAL_ABILITY_ENABLED` guard.
 

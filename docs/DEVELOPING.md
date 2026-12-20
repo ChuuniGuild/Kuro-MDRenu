@@ -1,4 +1,4 @@
-# Kuro MDRenu Developer Guide (v0.2.2)
+# Kuro MDRenu Developer Guide (v0.2.3)
 
 Kuro MDRenu is the **single-ASI VISE v0.6.0 (C ABI 1.7, backward-compatible with v0.5.2 ABI 1.6, v0.5.0 ABI 1.5, and v0.3.2 / v0.4.0 ABI 1.1) base** for all future Americas / Sun VIulcan mods. New features should be added as static modules linked into `KuroMDRenu.asi` rather than shipping separate ASIs with competing ticks, hotkeys, overlays, or hooks.
 
@@ -32,7 +32,8 @@ KuroMDRenu.asi (single VISE v0.6.0/v0.5.2/v0.5.0/v0.4.0/v0.3.2 DLL, zero ViceHoo
 │   ├── loader_guard.*    Process-scoped Kuro single-instance slot
 │   └── overlay_policy.*  Pure testable top-left geometry + toast geometry + generation/invalidation policy
 ├── pc2_core (STATIC)     PlayerControl V2.1 (ragdoll, vehicle, Hold/Toggle activate, KVP1 priority, handoff, 24 natives)
-└── cf_core (STATIC)      CameraFix v0.1 (policy, lock-free ring, x64 atomic detour, 10 camera/cutscene natives)
+├── cf_core (STATIC)      CameraFix v0.1 (policy, lock-free ring, x64 atomic detour, 10 camera/cutscene natives)
+└── pt_core (STATIC)      PhoneTrace V3 (DevMode-only opt-in 3-hook host-managed VISE tracer H01/H06/H13, exact-arity stubs, observe-only KuroPhoneTail.txt; skipped completely when DevMode = false); live Goal-Context Do Not Disturb (zero hooks, official MISC goal context 0x61C1B6BF, auto-persisted `[General] phoneDnd`) lives in kuro_core (`src/dnd/`)
 ```
 
 Design rule: keep business logic, state machines, config parsing, and policy pure inside static libraries (`kuro_core`, `pc2_core`, `cf_core`) behind narrow interfaces (`IGameBridge`, `pc2::IGameApi`, `cf::IGameBridge`, `IIntegratedSubmodules`) so every feature has fast offline unit + integration tests.
@@ -152,10 +153,21 @@ Story Lock always boots **ON** and is session-only (never persisted OFF). Classi
 - **Live-tick detour rule**: because detours install on the first eligible live script tick while game threads are active, **only `<=8`-byte 8-byte-aligned atomic near-relay patches (`nearRelayOnly = true`) are permitted**. Fail closed if no ±1.5 GB relay page is available or alignment fails. Never fall back to non-atomic 14+-byte `memcpy` overwrites on live threads. If the vehicle detour install fails, force CameraFix OFF, skip the optional headshot observer, keep status `Unavailable` with the failure reason, and do not run `CameraFixController` director actions even if cinematic natives resolve.
 - **Inside detours**: zero native calls, zero heap allocations, zero locks, zero file I/O. Use lock-free atomics and `LockFreeEventRing` drained on the script tick.
 - **Never install/remove detours on toggle or INI reload**: flip atomic policy flags only.
+- **Exact-arity Windows x64 detour stubs (mandatory):** every C++ detour stub MUST declare the hooked target's exact parameter count, XMM/float argument types, and return type (never a generic over-declared 8-argument shim). Under the Windows x64 ABI, MSVC `/O2` may legally reuse incoming stack-argument slots (`[entry_rsp+0x28..]`) as local variable storage; over-declaring parameters on a `<=4`-argument target lets those writes corrupt caller-saved registers on the stack. Verify every new detour stub with an x64 stack-canary ABI test and post-build disassembly.
 - **Two-phase teardown**: `shuttingDown = true` -> restore original target bytes first -> drain `inFlight` -> free trampolines only when `targetRestored && inFlight == 0`; otherwise retain trampolines and pin the DLL (`GET_MODULE_HANDLE_EX_FLAG_PIN`).
 - **Prohibited patterns** (enforced by `tools/verify_native_map.py`): never reference/patch `0x142B1C7F0`, never block/hook `SET_TIME_SCALE` (`0xAF7AB7A9697D509F`), never invoke misnamed `0x27306B56B7FA2D4E`, and never import `ViceHook.dll`.
 
 ---
+
+### No Forced Cam jump candidate
+
+The existing ContextUpdate detour recognizes provisional hash `0xC413746F` only for suppression at selector return RVA `0x050697FF` on the matched build. It clears only the rising active bit after the original returns. Vehicle suppression, an in-vehicle player, zero force argument, clear script flags, inactive mission, cutscene and swap, and an unblocked story sample are required even in Always scope. Missing reads and script samples older than 100 ms pass through.
+
+The script tick validates the player ped and samples `PED::IS_PED_IN_ANY_VEHICLE` through the existing bridge. A missing ped, unavailable native or failed call publishes false. The same atomic word carries occupancy, story block, cutscene state and timestamp. The detour makes no native calls. Manager byte `+0x3F7` bit 3 reflects the camera provider. SM2 at `0x144167FC4` still requires it to consume exit bit 2. The legacy counter `exitGuardedByOnFoot` counts skips for a clear provider bit.
+
+With DevMode and matched camera anchors, Dump Camera State and the trigger and end snapshots of rolling traces include a read-only census. Capture each phase of interest (driving, jump, cutscene) at a snapshot boundary. The census records manager fields `+0x2C0`, `+0x2C8` and the provider byte, then reads the count at `+0x27C` and pointer array at `+0x280`. Counts above 64 skip the walk. Each readable row shows the key, raw metadata dwords at `+0x10/14/18`, byte `+0x26` and its low bit, and context flags at `+0x34`. Compare that bit across phases before inferring a classifier. No new keys are suppressed.
+
+For live validation, compare vehicle suppression off and on with DevMode enabled in both. Check the caller, pre/post flags, forceFlag, allowStop, story and swap guards, `inVehicle` alongside `storyFresh`, and the actual cleared field. Look for `suppressed_jump_candidate` before selection with no matching render start or exit burst. Check unrelated vehicle shots and story sequences too. The hash may have other uses.
 
 ## 8. Build, Test, Verifier & Packaging Workflow
 
@@ -167,12 +179,12 @@ Run the full offline pipeline with:
 
 It executes in order:
 1. CMake configure + Release x64 build (`/W4 /WX /utf-8`, static CRT `/MT`).
-2. `kuro_tests.exe`, `pc2_tests.exe`, `cf_tests.exe`, `saved_vehicles_tests.exe`, `kuro_tests.exe --check-ini KuroMDRenu.ini` (the shipped INI must strict-parse), and `ctest --output-on-failure` (4/4).
-3. `python tools\verify_native_map.py` (127 unique native IDs + `VISE::_SHOW_HINT` + `VISE::_CREATE_VEHICLE`, 61 unique anchors against target exe, PE identity, forbidden pattern scan; honors `KURO_NATIVE_MAP` and `KURO_TARGET_EXE`).
+2. `kuro_tests.exe`, `pc2_tests.exe`, `cf_tests.exe`, `saved_vehicles_tests.exe`, `pt_tests.exe`, `dnd_tests.exe`, `kuro_tests.exe --check-ini KuroMDRenu.ini` (the shipped INI must strict-parse), and `ctest --output-on-failure` (6/6).
+3. `python tools\verify_native_map.py` (132 unique native IDs + `VISE::_SHOW_HINT` + `VISE::_CREATE_VEHICLE`, 61 unique anchors against target exe, PE identity, forbidden pattern scan; honors `KURO_NATIVE_MAP` and `KURO_TARGET_EXE`).
 4. `kuro_preview.exe` (renders all 7 menu page PNGs under `assets\`).
 5. `vise-sdk-host.exe` smoke test (load, init, ticks, clean unload; honored via `VISE_SDK_HOST`).
 6. PE export/import verification (`vise_plugin_init`, `vise_plugin_shutdown`, zero `ViceHook` or `vise_core.dll` static import).
-7. Staging into `dist\KuroMDRenu-v0.2.2\` and packaging `dist\KuroMDRenu-v0.2.2.zip` with SHA-256 hashes in `BUILD-REPORT.md`.
+7. Staging into `dist\KuroMDRenu-v0.2.3\` and packaging `dist\KuroMDRenu-v0.2.3.zip` with SHA-256 hashes in `BUILD-REPORT.md`.
 
 ---
 

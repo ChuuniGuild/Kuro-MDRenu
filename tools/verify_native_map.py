@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify all 127 unique native IDs (+ VISE::_SHOW_HINT, VISE::_CREATE_VEHICLE), 61 unique anchors, PE identity, and forbidden patterns."""
+"""Verify all 132 unique native IDs (+ VISE::_SHOW_HINT, VISE::_CREATE_VEHICLE), 61 unique anchors, PE identity, and forbidden patterns."""
 import hashlib
 import json
 import os
@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_EXE_SHA256 = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"
 
-# 127 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+38), VehicleReg (+17), GamePns (+3), menu input (+1), and SavedVehicles (+22)
+# 132 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+38), VehicleReg (+17), GamePns (+3), menu input (+1), SavedVehicles (+22), and Goal-Context DnD v3 (+5)
 EXPECTED_NATIVES = {
     "PAD::DISABLE_CONTROL_ACTION": 0xF863094301664992,
     # Kuro core (11)
@@ -148,6 +148,12 @@ EXPECTED_NATIVES = {
     "VEHICLE::_GET_LIGHTS_STATE": 0x67AB7A0838693A63,
     "VEHICLE::_GET_LIGHTS_FLAG": 0x4D649D5A69C1BD17,
     "VEHICLE::_SET_LIGHTS_STATE": 0x322DBCF7D628E999,
+    # Live Goal-Context Do Not Disturb (+5 unique; verified 1.0.2.1 hashes)
+    "MISC::ACTIVATE_GOAL_CONTEXT": 0xA2BD4F18E965537B,
+    "MISC::DEACTIVATE_GOAL_CONTEXT": 0xEB6E2CA502645108,
+    "MISC::_ADD_CHILD_GOAL_CONTEXT": 0xB08642659114809D,
+    "MISC::_REMOVE_CHILD_GOAL_CONTEXT": 0x98681D8AAD9781C2,
+    "SCRIPT::IS_THREAD_ACTIVE": 0x27059BE8B91651C9,
 }
 
 # 61 unique anchors: 8 core + 6 CameraFix + 18 Unlock/BankTx/Poll + 5 CameraDiag + 5 VehicleDiag + 8 VehicleReg + 4 PaynSprayObs + 2 ScriptVM + 5 PlateCompat tier
@@ -269,7 +275,7 @@ def locate_target_exe_by_sha256(target_path: Path, expected_sha256: str) -> byte
 
 
 def main() -> int:
-    assert len(EXPECTED_NATIVES) == 127, f"expected 127 unique natives, got {len(EXPECTED_NATIVES)}"
+    assert len(EXPECTED_NATIVES) == 132, f"expected 132 unique natives, got {len(EXPECTED_NATIVES)}"
     assert len(EXPECTED_ANCHORS) == 61, f"expected 61 unique anchors, got {len(EXPECTED_ANCHORS)}"
 
     failures = []
@@ -322,6 +328,7 @@ def main() -> int:
         (ROOT / "src" / "vehicle_reg_pns.h").read_text(encoding="utf-8"),
         (ROOT / "src" / "saved_vehicles" / "saved_vehicles.h").read_text(encoding="utf-8"),
         (ROOT / "src" / "saved_vehicles" / "saved_vehicles.cpp").read_text(encoding="utf-8"),
+        (ROOT / "src" / "dnd" / "vise_phone_dnd_ops.h").read_text(encoding="utf-8"),
     ])
     for name, expected in EXPECTED_NATIVES.items():
         check(f"{expected:016X}ull" in combined_src, f"source missing constant {name} ({expected:#018x})")

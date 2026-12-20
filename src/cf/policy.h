@@ -31,6 +31,42 @@ VehicleHookResult evaluateVehicleHook(const Config& cfg,
                                       GuardState missionState,
                                       GuardState cutsceneState) noexcept;
 
+// One atomic word keeps the script-thread result and its sample time inseparable.
+// Zero means unpublished. Expire after 100 ms even when the script thread stalls.
+struct JumpStory {
+    GuardState cutscene = GuardState::Unknown;
+    bool blocked = true;
+    bool fresh = false;
+    bool inVehicle = false;
+};
+
+constexpr uint64_t packJumpStory(uint64_t ms, GuardState cutscene, bool blocked, bool inVehicle) noexcept {
+    return (ms << 5) | (inVehicle ? 16u : 0u) | 8u | (blocked ? 4u : 0u) | static_cast<uint8_t>(cutscene);
+}
+
+constexpr JumpStory unpackJumpStory(uint64_t word, uint64_t now) noexcept {
+    const uint64_t ms = word >> 5;
+    if (!(word & 8u) || now < ms || now - ms > 100u) return {};
+    return {sanitizeGuardState(static_cast<uint8_t>(word & 3u)), (word & 4u) != 0u, true, (word & 16u) != 0u};
+}
+
+struct JumpGuards {
+    uintptr_t verifiedBase = 0;
+    uintptr_t caller = 0;
+    uint32_t forceFlag = 0;
+    GuardState swap = GuardState::Unknown;
+    JumpStory story{};
+};
+
+// DevMode also needs disabled and falling edges for the candidate.
+constexpr bool inspectContext(ContextTarget target, bool enabled, bool devMode,
+                              uint8_t pre, uint8_t post) noexcept {
+    if (target == ContextTarget::Other) return false;
+    if (target == ContextTarget::JumpCandidate && devMode && ((pre ^ post) & kCamCtxFlagActiveBit0))
+        return true;
+    return enabled && (post & kCamCtxFlagActiveBit0) != 0u;
+}
+
 // Evaluates whether SM3 ContextUpdate (0x05069930) should have [ctx+0x34] bit 0 cleared
 // after the original call returns. Respects Story Lock, per-class toggles (vehicle 0x8EDAEADB
 // and combat 0xBAEE1CD8), script force bits (fail-closed if unreadable), and mid-shot safety
@@ -42,7 +78,8 @@ ContextGateResult evaluateContextGate(const Config& cfg,
                                       uint8_t postFlags,
                                       GuardState missionState,
                                       GuardState cutsceneState,
-                                      const CamForceFlags& camFlags) noexcept;
+                                      const CamForceFlags& camFlags,
+                                      const JumpGuards& jump = {}) noexcept;
 
 // Abstract game bridge implemented by ViseBridge in production and fakes in offline tests.
 class IGameBridge {

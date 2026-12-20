@@ -21,7 +21,11 @@ struct KuroConfig {
     bool devMode = false;              // Default OFF; gates diagnostic dumps/observers and WIP features (INI-only; the menu never writes it)
     int cameraDumpKey = 'O';           // VK 'O' (0 = disabled); DevMode-only camera dump + -10s..+10s trace hotkey
     int paynSprayObsKey = 0x77;        // VK_F8 (0 = disabled); DevMode-only Pay 'n' Spray observer start/stop hotkey
-    bool cameraAutoGrab = true;        // DevMode only: auto-capture -10s..+10s rolling trace when cinematic/slow-mo triggers
+    bool cameraAutoGrab = false;        // DevMode only: auto-capture -10s..+10s rolling trace when cinematic/slow-mo triggers
+    bool phoneTraceEnabled = false;     // DevMode only: explicit opt-in for PhoneTrace V3 (3 host-managed VISE hooks: H01/H06/H13; restart required)
+    int phoneTraceKey = 0x78;          // VK_F9 (0 = disabled); DevMode-only -10s..+15s phone trace grab hotkey (non-colliding with cameraDumpKey O)
+    bool phoneAutoGrab = true;         // DevMode only: auto-capture -10s..+15s KuroPhoneAuto_*.txt on player call ring or DnD block
+    bool phoneDnd = false;             // Do Not Disturb (native goal context 0x61C1B6BF incoming-call suppression; zero hooks; default OFF; saved automatically)
     bool playerControlEnabled = true;  // Default ON
     bool unlimitedFocus = false;       // Default OFF; [Focus] unlimited
     bool jasonLock = false;
@@ -83,8 +87,9 @@ enum class PersistedSetting : std::uint8_t {
     NoForcedCamDiagnostics,
     CriminalJasonLock,
     CriminalLuciaLock,
+    PhoneDnd,
 };
-inline constexpr std::size_t kPersistedSettingCount = 12u;
+inline constexpr std::size_t kPersistedSettingCount = 13u;
 inline constexpr std::array<PersistedSetting, kPersistedSettingCount> kPersistedSettings{{
     PersistedSetting::UnlimitedFocus,
     PersistedSetting::PlayerControlEnabled,
@@ -98,6 +103,7 @@ inline constexpr std::array<PersistedSetting, kPersistedSettingCount> kPersisted
     PersistedSetting::NoForcedCamDiagnostics,
     PersistedSetting::CriminalJasonLock,
     PersistedSetting::CriminalLuciaLock,
+    PersistedSetting::PhoneDnd,
 }};
 
 struct PersistedSettingAction {
@@ -120,6 +126,7 @@ inline constexpr std::array<PersistedSettingAction, kPersistedSettingCount> kPer
     {PersistedSetting::NoForcedCamDiagnostics,     ActionType::ToggleCameraFixDiagnostics},
     {PersistedSetting::CriminalJasonLock,          ActionType::ToggleLock, 0},
     {PersistedSetting::CriminalLuciaLock,          ActionType::ToggleLock, 1},
+    {PersistedSetting::PhoneDnd,                   ActionType::TogglePhoneDnd},
 }};
 
 // The persisted setting a menu action flips, or nullopt for actions that are never saved
@@ -146,6 +153,7 @@ inline constexpr std::array<PersistedSettingAction, kPersistedSettingCount> kPer
     case PersistedSetting::NoForcedCamSuppressCombat:  return "[NoForcedCam] suppressCombatCam";
     case PersistedSetting::NoForcedCamExitCinematics:  return "[NoForcedCam] exitActiveCinematics";
     case PersistedSetting::NoForcedCamDiagnostics:     return "[NoForcedCam] diagnostics";
+    case PersistedSetting::PhoneDnd:                   return "[General] phoneDnd";
     }
     return "setting";
 }

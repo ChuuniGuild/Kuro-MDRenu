@@ -30,6 +30,9 @@ enum class ContextGateAction : uint8_t {
     PassThroughInFlight = 4,
     SuppressedVehicle   = 5,
     SuppressedCombat    = 6,
+    SuppressedJump      = 7,
+    PassThroughJumpGuard = 8,
+    JumpClearFailed      = 9,
 };
 
 inline constexpr const char* contextGateActionName(ContextGateAction a) noexcept {
@@ -41,6 +44,9 @@ inline constexpr const char* contextGateActionName(ContextGateAction a) noexcept
     case ContextGateAction::PassThroughInFlight: return "pass_in_flight";
     case ContextGateAction::SuppressedVehicle:   return "suppressed_vehicle";
     case ContextGateAction::SuppressedCombat:    return "suppressed_combat";
+    case ContextGateAction::SuppressedJump:      return "suppressed_jump_candidate";
+    case ContextGateAction::PassThroughJumpGuard: return "pass_jump_guard";
+    case ContextGateAction::JumpClearFailed:      return "jump_clear_failed";
     default:                                     return "unknown";
     }
 }

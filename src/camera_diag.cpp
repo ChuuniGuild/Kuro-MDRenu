@@ -220,6 +220,7 @@ void appendSnapshotSection(std::ostringstream& ss, const CameraDiagSnapshot& sna
         ss << cfBuf << "\n";
     }
 
+    ss << snap.contextCensus;
     if (m.hasCamMgrWindow) {
         ss << "CameraManagerWindow [camMgr+0x3D0 .. +0x43F] (112 bytes):\n";
         for (std::size_t row = 0u; row < kCamMgrDumpSize; row += 16u) {
@@ -302,6 +303,13 @@ void appendCallLine(std::ostringstream& ss,
                       static_cast<unsigned>(c.arg1),
                       static_cast<unsigned>(c.forwarded));
         ss << bBuf;
+        if (c.argU32 == cf::kCamBehavHashJumpCandidate) {
+            ss << " forceFlag=" << c.forceFlag << " allowStop=" << static_cast<unsigned>(c.allowStop)
+               << " swap=" << cf::guardStateName(c.swap)
+               << " storyFresh=" << c.jumpStory.fresh << " storyBlocked=" << c.jumpStory.blocked
+               << " sampledCutscene=" << cf::guardStateName(c.jumpStory.cutscene)
+               << " inVehicle=" << c.jumpStory.inVehicle;
+        }
     }
     ss << " ret=" << formatAddrOrRva(c.returnAddress, imageBase)
        << " mission=" << cf::guardStateName(c.missionState)
@@ -360,6 +368,7 @@ void appendObserverSummary(std::ostringstream& ss,
 }  // namespace
 
 const char* classifyBehaviourHash(uint32_t hash) noexcept {
+    if (hash == cf::kCamBehavHashJumpCandidate) return "jump_candidate";
     if (hash == mm::kCamBehavHashCombat)  return "combat";
     if (hash == mm::kCamBehavHashVehicle) return "vehicle";
     if (hash == mm::kCamBehavHashClass2)  return "class2";
@@ -460,6 +469,7 @@ void CameraRollingCapture::beginCapture(const CameraDiagSnapshot& snap, bool isA
     postDeadlineMs_ = snap.timestampMs + kCamRollingPostRollMs;
     triggerReason_  = std::move(reason);
     triggerSnap_    = snap;
+    triggerSnap_.contextCensus = captureCameraContextCensus(snap);
 
     prunePreRing(snap.timestampMs);
     preFrozen_.assign(preRing_.begin(), preRing_.end());
@@ -530,6 +540,7 @@ CameraRollingReportBundle CameraRollingCapture::buildBundle(const CameraDiagSnap
     b.triggerReason = triggerReason_;
     b.triggerSnap   = triggerSnap_;
     b.endSnap       = endSnap;
+    b.endSnap.contextCensus = captureCameraContextCensus(endSnap);
     b.preTickCount  = preFrozen_.size();
     b.postTickCount = postTicks_.size();
 
@@ -597,6 +608,62 @@ bool CameraRollingCapture::forceFinishNow(const CameraDiagSnapshot& endSnap, Cam
     preFrozen_.clear();
     postTicks_.clear();
     return true;
+}
+
+// Script thread only. Freeze the report here so formatting never follows old game pointers.
+// The rolling pre/post buffers do not need an array walk on every frame.
+std::string captureCameraContextCensus(const CameraDiagSnapshot& snap) {
+    if (!snap.devMode) return {};
+    const auto& mem = snap.mem;
+    const uintptr_t mgr = mem.camMgrPtr;
+    if (!snap.cameraAnchorsMatched || !mem.baseValid || !mem.hasCamMgrPtr || !mgr)
+        return "CameraContextCensus: unavailable\n";
+
+    std::ostringstream ss;
+    uintptr_t owner{}, provider{};
+    uint8_t value{};
+    const bool hasOwner = readPodGuarded(mgr + 0x2C0u, owner);
+    const bool hasProvider = readPodGuarded(mgr + 0x2C8u, provider);
+    const bool hasByte = hasProvider && provider && readPodGuarded(provider, value);
+    auto field = [&](const char* label, bool valid, uintptr_t data) {
+        ss << label;
+        if (valid) ss << "0x" << std::hex << std::uppercase << data << std::dec;
+        else ss << "N/A";
+    };
+    ss << "CameraManagerWindow";
+    field(" mgr+0x2C0=", hasOwner, owner);
+    field(" mgr+0x2C8=", hasProvider, provider);
+    field(" *(mgr+0x2C8)=", hasByte, value);
+    ss << "\nCameraContextCensus";
+    uint32_t count{};
+    uintptr_t array{};
+    if (!readPodGuarded(mgr + 0x27Cu, count)) return ss.str() + ": count unavailable\n";
+    ss << " count(+0x27C)=" << count;
+    if (count > kMaxCameraContexts) return ss.str() + " exceeds limit, skipped\n";
+    if (!readPodGuarded(mgr + 0x280u, array) || (count && !array))
+        return ss.str() + " array(+0x280) unavailable\n";
+    field(" array(+0x280)=", true, array);
+    ss << '\n';
+    for (uint32_t i = 0; i < count; ++i) {
+        uintptr_t ctx{}, meta{};
+        uint32_t key{}, m10{}, m14{}, m18{};
+        uint8_t m26{}, flags{};
+        ss << "  ctx[" << i << "] ";
+        if (!readPodGuarded(array + i * sizeof(uintptr_t), ctx) || !ctx ||
+            !readPodGuarded(ctx, meta) || !meta || !readPodGuarded(meta, key) ||
+            !readPodGuarded(meta + 0x10u, m10) || !readPodGuarded(meta + 0x14u, m14) ||
+            !readPodGuarded(meta + 0x18u, m18) || !readPodGuarded(meta + 0x26u, m26) ||
+            !readPodGuarded(ctx + 0x34u, flags)) {
+            ss << "unavailable\n";
+            continue;
+        }
+        char row[192]{};
+        std::snprintf(row, sizeof(row),
+                      "key=0x%08X metadata+0x10=0x%08X +0x14=0x%08X +0x18=0x%08X +0x26=0x%02X bit0=%u ctx+0x34=0x%02X\n",
+                      key, m10, m14, m18, static_cast<unsigned>(m26), m26 & 1u, static_cast<unsigned>(flags));
+        ss << row;
+    }
+    return ss.str();
 }
 
 CameraMemoryDiag captureCameraMemoryDiag(uintptr_t imageBase) noexcept {

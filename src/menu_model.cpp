@@ -185,10 +185,10 @@ void MenuModel::rebuild(const FeatureView& view) {
                             view.devMode
                                 ? ("Vehicle hotwire bypass (hotkey " +
                                    (tu.hotwireKeyLabel.empty() ? std::string("OFF") : tu.hotwireKeyLabel) +
-                                   "), bank/workshop unlocks, and DevMode vehicle diagnostic tools.")
+                                   "), bank/workshop unlocks, car registration, Do Not Disturb, and DevMode diagnostic tools.")
                                 : ("Vehicle hotwire bypass (hotkey " +
                                    (tu.hotwireKeyLabel.empty() ? std::string("OFF") : tu.hotwireKeyLabel) +
-                                   "), bank account unlock, and workshop unlock engine."),
+                                   "), bank/workshop unlocks, car registration, and Do Not Disturb."),
                             true, -1, ActionType::OpenPage, static_cast<int>(Page::ToolsUnlocks)});
         }
         if (view.devMode && kEnableLegacyDevDumps) {
@@ -636,6 +636,31 @@ void MenuModel::rebuild(const FeatureView& view) {
                             : "Strips locked trackers and registers high-end cars using the game's native storage script. Park Jason's personal car first (slot 0 must be empty).",
                         canVehRegPnsDev, -1, ActionType::RegisterCurrentVehiclePnsDev, 0});
 
+        std::string dndVal;
+        if (!tu.phoneDndArmed) {
+            dndVal = tu.phoneDndError.empty() ? "Standby" : "Unavailable";
+        } else if (!tu.phoneDndEnabled) {
+            dndVal = tu.phoneDndPending ? "Disengaging..." : "OFF";
+        } else if (view.storyBlocked) {
+            dndVal = tu.phoneDndPending ? "Disengaging..." : "Blocked (Story Lock)";
+        } else if (tu.phoneDndFaulted) {
+            dndVal = "Faulted";
+        } else if (tu.phoneDndActive) {
+            dndVal = "ON (Active)";
+        } else {
+            dndVal = "ON (Pending)";
+        }
+        const std::string dndDesc =
+            tu.phoneDndFaulted && !tu.phoneDndError.empty()
+                ? std::string("Do Not Disturb faulted: ") + tu.phoneDndError + ". Toggle OFF/ON to retry."
+                : (!tu.phoneDndArmed
+                       ? std::string("Do Not Disturb: waiting for live VISE goal-context natives (zero binary hooks, no restart needed).")
+                       : std::string("Suppresses incoming phone calls in free roam via official goal context 0x61C1B6BF (zero hooks, live toggle, saved automatically). Keeps phone apps, camera, and outgoing calls working, and auto-disengages on Story Lock."));
+        rows.push_back({RowKind::Toggle, "Do Not Disturb",
+                        dndVal,
+                        dndDesc,
+                        tu.phoneDndArmed, -1, ActionType::TogglePhoneDnd, 0});
+
         if (view.devMode) {
             if (kEnableLegacyDevDumps) {
                 std::string pollVal;
@@ -682,6 +707,37 @@ void MenuModel::rebuild(const FeatureView& view) {
                                 " once parked at Pay 'n' Spray to arm 5 tree-add/remove hooks (65k ring + loaded def dump), then press again to save KuroPaynSprayTrace_*.txt. " +
                                 kDevModeWarning,
                             canPns, -1, ActionType::TogglePaynSprayObserver, 0});
+
+            const std::string ptKeyTag = tu.phoneTraceKeyLabel.empty() ? "" : (" [" + tu.phoneTraceKeyLabel + "]");
+            std::string ptGrabVal;
+            if (!tu.phoneTraceActive) {
+                ptGrabVal = (!tu.phoneTraceOptIn && tu.phoneTraceError.empty()) ? "Off (INI opt-in)" : "Unavailable";
+            } else if (tu.phoneTraceCapturing) {
+                ptGrabVal = "Capturing (" + std::to_string(tu.phoneTraceRemSec) + "s)";
+            } else {
+                ptGrabVal = "Grab" + ptKeyTag + " (" + std::to_string(tu.phoneTraceSitesOk) + "/" +
+                            std::to_string(tu.phoneTraceSitesTotal) + ")";
+            }
+            const std::string ptDesc =
+                !tu.phoneTraceActive && !tu.phoneTraceError.empty()
+                    ? std::string("PhoneTrace V3 failed closed: ") + tu.phoneTraceError + ". " + kDevModeWarning
+                    : (!tu.phoneTraceActive && !tu.phoneTraceOptIn
+                           ? std::string("DevMode: PhoneTrace V3 is dormant (zero hooks installed). Set phoneTraceEnabled = true under [General] in KuroMDRenu.ini and restart to arm 3 host-managed VISE hooks (H01/H06/H13). ") +
+                                 kDevModeWarning
+                           : std::string("DevMode: PhoneTrace V3 (-10s..+15s rolling window, auto-extended to 45s + crash-surviving KuroPhoneTail.txt across 3 host-managed VISE hooks: H01/H06/H13). Press ") +
+                                 (tu.phoneTraceKeyLabel.empty() ? "Enter" : tu.phoneTraceKeyLabel) +
+                                 " in-game (menu closed) during a call to save KuroPhoneTrace_*.txt next to KuroMDRenu.ini. " +
+                                 kDevModeWarning);
+            rows.push_back({RowKind::Action, "Grab Phone Trace",
+                            ptGrabVal,
+                            ptDesc,
+                            tu.phoneTraceActive, -1, ActionType::TriggerPhoneTraceGrab, 0});
+
+            rows.push_back({RowKind::Toggle, "Phone Auto-Grab",
+                            tu.phoneTraceAutoGrab ? (tu.phoneTraceActive ? "ON (Armed)" : "ON") : "OFF",
+                            std::string("DevMode: auto-captures -10s..+15s KuroPhoneAuto_*.txt on player incoming ring (CREATE 15 / SET 15) or DnD block (observational only). ") +
+                                kDevModeWarning,
+                            true, -1, ActionType::TogglePhoneAutoGrab, 0});
         }
 
         rows.push_back({RowKind::Info, "Unlock Engine",
@@ -735,7 +791,7 @@ void MenuModel::rebuild(const FeatureView& view) {
     rows.push_back({RowKind::Toggle, "Diagnostics", cf.diagnostics ? "ON" : "OFF",
                     "Logs hook events, director state changes, and read-only time-scale transitions.",
                     canToggleCf, -1, ActionType::ToggleCameraFixDiagnostics, 0});
-    if (view.devMode && kEnableLegacyDevDumps) {
+    if (view.devMode && kEnableDevCameraGrab) {
         const std::string dumpKeyVal = cf.cameraDumpKeyLabel.empty() ? "Write .txt" : ("Key: " + cf.cameraDumpKeyLabel);
         rows.push_back({RowKind::Action, "Dump Camera State", dumpKeyVal,
                         std::string("DevMode: writes KuroCameraState_*.txt (camera natives, FOV, CameraManager +0x230..+0x43F, director vtable, time-scale, recent hooks). Hotkey ") +
@@ -744,7 +800,7 @@ void MenuModel::rebuild(const FeatureView& view) {
                         true, -1, ActionType::DumpCameraSnapshot, 0});
         rows.push_back({RowKind::Toggle, "Camera Auto-Grab",
                         cf.cameraAutoGrab ? (cf.cameraRollingArmed ? "ON (Armed)" : "ON") : "OFF",
-                        std::string("DevMode: keeps a rolling -10s..+10s pre-roll buffer + PlayBehaviour/PushStack observers and auto-writes KuroCameraAuto_*.txt whenever a vehicle/combat cinematic or slot-0 slow-mo triggers. ") +
+                        std::string("DevMode: auto-writes KuroCameraAuto_*.txt on cinematic or slow-mo triggers. OFF by default. Manual capture keeps its 10s pre-roll either way. ") +
                             kDevModeWarning,
                         true, -1, ActionType::ToggleCameraAutoGrab, 0});
         std::string traceVal;

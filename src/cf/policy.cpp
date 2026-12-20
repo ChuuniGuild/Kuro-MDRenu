@@ -45,7 +45,8 @@ ContextGateResult evaluateContextGate(const Config& cfg,
                                       uint8_t postFlags,
                                       GuardState missionState,
                                       GuardState cutsceneState,
-                                      const CamForceFlags& camFlags) noexcept {
+                                      const CamForceFlags& camFlags,
+                                      const JumpGuards& jump) noexcept {
     if (!isSuppressionPermitted(cfg, missionState, cutsceneState)) {
         return {false, ContextGateAction::PassThroughDisabled};
     }
@@ -53,9 +54,10 @@ ContextGateResult evaluateContextGate(const Config& cfg,
         return {false, ContextGateAction::PassThroughHash};
     }
 
-    const bool isVehTarget    = (behavHash == kCamBehavHashVehicle) && cfg.suppressVehicleCam;
-    const bool isCombatTarget = (behavHash == kCamBehavHashCombat) && cfg.suppressCombatCam;
-    if (!isVehTarget && !isCombatTarget) {
+    const auto target = classifyContext(behavHash);
+    const bool isJump = target == ContextTarget::JumpCandidate;
+    if (target == ContextTarget::Other ||
+        !(target == ContextTarget::Combat ? cfg.suppressCombatCam : cfg.suppressVehicleCam)) {
         return {false, ContextGateAction::PassThroughHash};
     }
 
@@ -76,7 +78,17 @@ ContextGateResult evaluateContextGate(const Config& cfg,
         return {false, ContextGateAction::PassThroughInFlight};
     }
 
-    return {true, isVehTarget ? ContextGateAction::SuppressedVehicle : ContextGateAction::SuppressedCombat};
+    if (isJump) {
+        // Always scope never relaxes these constraints for the provisional class.
+        if (!jump.verifiedBase || jump.caller != jump.verifiedBase + kContextSelectorReturnRva ||
+            jump.forceFlag || !jump.story.inVehicle || jump.swap != GuardState::Inactive ||
+            !jump.story.fresh || jump.story.blocked || missionState != GuardState::Inactive ||
+            cutsceneState != GuardState::Inactive || jump.story.cutscene != GuardState::Inactive) {
+            return {false, ContextGateAction::PassThroughJumpGuard};
+        }
+        return {true, ContextGateAction::SuppressedJump};
+    }
+    return {true, target == ContextTarget::Vehicle ? ContextGateAction::SuppressedVehicle : ContextGateAction::SuppressedCombat};
 }
 
 CameraFixController::CameraFixController(const Config& initial) noexcept
@@ -236,14 +248,14 @@ void CameraFixController::runDirectorBackstop(IGameBridge& bridge,
     }
     prevForceGuardBlocked_ = false;
 
-    // SM2 (0x04167F30) ONLY consumes the _TRIGGER_CINEMATIC_CAM_EXIT bit (+0x3F7 bit 2)
-    // when in-vehicle (+0x3F7 bit 3 = 0x08). Skipping on foot avoids leaving a stale bit 2.
+    // SM2 at 0x144167FC4 checks provider bit 3 before consuming +0x3F7 bit 2.
+    // Keep this guard independent of seat occupancy to avoid a stale exit request.
     if (!flags.inVehicleBit()) {
         ++stats_.exitGuardedByOnFoot;
         if (cfg_.diagnostics && !prevOnFootGuardBlocked_) {
             char buf[192];
             std::snprintf(buf, sizeof(buf),
-                          "CameraFix: director exit skipped on foot (3F7=0x%02X, inVehB3=0; SM2 ignores exit bit off-vehicle)",
+                          "CameraFix: director exit skipped (3F7=0x%02X, provider bit 3 clear, SM2 ignores exit request)",
                           static_cast<unsigned>(flags.byte3F7));
             bridge.log(buf);
         }

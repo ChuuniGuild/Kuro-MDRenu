@@ -12,8 +12,8 @@ inline constexpr int kProfileCount = 5;
 inline constexpr int kMaxRows = 12;
 inline constexpr const char* kDevModeWarning =
     "Don't report issues with this on unless told to do so.";
-// Non-vehicle DevMode dump tools (Unlock Polls/Snapshot, Camera State/Auto-Grab/Trace, Cyberpunk WIP)
-// are disabled during focused vehicle diagnostics so only relevant vehicle tools & hotkeys remain active.
+// Camera capture is independent of the retired unlock dumps and Cyberpunk page.
+inline constexpr bool kEnableDevCameraGrab = true;
 inline constexpr bool kEnableLegacyDevDumps = false;
 
 enum class Page {
@@ -64,6 +64,9 @@ enum class ActionType {
     RegisterCurrentVehiclePns,
     RegisterCurrentVehiclePnsDev,
     TogglePaynSprayObserver,
+    TriggerPhoneTraceGrab,
+    TogglePhoneAutoGrab,
+    TogglePhoneDnd,
     DumpCameraSnapshot,
     ToggleCameraTraceRecord,
     ToggleCameraAutoGrab,
@@ -136,7 +139,7 @@ struct CameraFixView {
     std::string detail;
     bool        cameraDiagReady         = false;
     bool        cameraTraceRecording    = false;
-    bool        cameraAutoGrab          = true;
+    bool        cameraAutoGrab          = false;
     bool        cameraRollingArmed      = false;
     uint32_t    cameraTraceRemainingSec = 0u;
     std::string cameraDumpKeyLabel      = "O";
@@ -166,6 +169,23 @@ struct ToolsUnlocksView {
     uint32_t    paynSprayObsElapsedS = 0u;
     uint32_t    paynSprayObsEvents   = 0u;
     std::string paynSprayObsKeyLabel = "F8";
+    bool        phoneTraceOptIn       = false;
+    bool        phoneTraceActive      = false;
+    bool        phoneDndArmed         = false;
+    bool        phoneDndActive        = false;
+    bool        phoneDndPending       = false;
+    bool        phoneDndFaulted       = false;
+    bool        phoneTraceCapturing   = false;
+    bool        phoneTraceAutoGrab    = true;
+    bool        phoneDndEnabled       = false;
+    uint32_t    phoneTraceRemSec      = 0u;
+    uint32_t    phoneTraceSitesOk     = 0u;
+    uint32_t    phoneTraceSitesTotal  = 0u;
+    uint32_t    phoneTraceSavedCount  = 0u;
+    uint64_t    phoneDndBlockedCount  = 0u;
+    std::string phoneTraceKeyLabel    = "F9";
+    std::string phoneTraceError{};
+    std::string phoneDndError{};
     bool        viseTracerAvailable  = false;
     std::string unlockEngineDetail;
 };

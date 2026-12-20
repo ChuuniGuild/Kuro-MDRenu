@@ -284,13 +284,13 @@ void testGeneralForceBitsPreventDirectorExit() {
     CHECK(bridge.exitCalls == 0);
     CHECK(ctrl.stats().exitGuardedByForce == 5u);
 
-    // On-foot (+0x3F7 bit 3 clear) skips _TRIGGER_CINEMATIC_CAM_EXIT to avoid stale bit 2
+    // SM2 provider disabled (+0x3F7 bit 3 clear) skips _TRIGGER_CINEMATIC_CAM_EXIT to avoid stale bit 2
     bridge.forceFlags = {true, 0u, 0u, 0u};
     ctrl.tick(bridge, ring, 1900u);
     CHECK(bridge.exitCalls == 0);
     CHECK(ctrl.stats().exitGuardedByOnFoot == 1u);
 
-    // All force bits clear AND in-vehicle (+0x3F7 bit 3 = 0x08) -> director exit executes
+    // All force bits clear AND SM2 provider enabled (+0x3F7 bit 3 = 0x08) -> director exit executes
     bridge.forceFlags = {true, 0u, cf::kCamFlag3F7InVehicleB3, 0u};
     ctrl.tick(bridge, ring, 2000u);
     CHECK(bridge.exitCalls == 1);
@@ -1186,6 +1186,7 @@ static_assert(offsetof(FakeCamContext, flags) == cf::kCamCtxOffFlags, "FakeCamCo
 struct CtxDetourTestState {
     std::atomic<void*> orig{nullptr};
     cf::Config         cfg{};
+    cf::JumpGuards     jump{};
     cf::CamForceFlags  camFlags{true, 0x11u, cf::kCamFlag3F7InVehicleB3, 0x80u};
     int                calls = 0;
     int                clears = 0;
@@ -1202,10 +1203,13 @@ void __fastcall testDetourCamContextUpdate(void* ctx, uint32_t forceFlag, uint8_
     uint32_t hash = 0u;
     const bool postOk = cf::readCamContextFlagsGuarded(ctx, postFlags);
     const bool hashOk = cf::readCamContextHashGuarded(ctx, hash);
-    if (preOk && postOk) {
+    if (preOk && postOk && hashOk &&
+        cf::inspectContext(cf::classifyContext(hash), g_ctxDetourTest.cfg.enabled, false, preFlags, postFlags)) {
+        auto jump = g_ctxDetourTest.jump;
+        jump.forceFlag = forceFlag;
         const auto res = cf::evaluateContextGate(
             g_ctxDetourTest.cfg, hash, hashOk, preFlags, postFlags,
-            cf::GuardState::Inactive, cf::GuardState::Inactive, g_ctxDetourTest.camFlags);
+            cf::GuardState::Inactive, cf::GuardState::Inactive, g_ctxDetourTest.camFlags, jump);
         if (res.clearBit0) {
             if (cf::clearCamContextActiveBitGuarded(ctx)) ++g_ctxDetourTest.clears;
         }
@@ -1236,6 +1240,88 @@ void testContextGatePolicyAndLiveNearRelayDetour() {
     cfg.scope   = cf::Scope::FreeRoam;
     const cf::CamForceFlags freeRoamVeh{true, 0x11u, cf::kCamFlag3F7InVehicleB3, 0x80u};
     const cf::CamForceFlags freeRoamFoot{true, 0x11u, 0x00u, 0x80u};
+
+    for (const auto state : {G::Inactive, G::Active, G::Unknown}) {
+        for (bool blocked : {false, true}) {
+            for (bool seated : {false, true}) {
+                const auto word = cf::packJumpStory(1000u, state, blocked, seated);
+                const auto live = cf::unpackJumpStory(word, 1100u);
+                CHECK(live.fresh && live.cutscene == state && live.blocked == blocked && live.inVehicle == seated);
+                const auto stale = cf::unpackJumpStory(word, 1101u);
+                CHECK(!stale.fresh && stale.blocked && !stale.inVehicle && stale.cutscene == G::Unknown);
+            }
+        }
+    }
+    const auto sample = cf::packJumpStory(1000u, G::Inactive, false, true);
+    const cf::JumpGuards good{0x140000000ull, 0x1450697FFull, 0u, G::Inactive,
+                              cf::unpackJumpStory(sample, 1100u)};
+    const auto candidate = cf::classifyContext(0xC413746Fu);
+    CHECK(candidate == cf::ContextTarget::JumpCandidate);
+    CHECK(cf::inspectContext(candidate, false, true, 0u, 1u));
+    CHECK(cf::inspectContext(candidate, false, true, 1u, 0u));
+    CHECK(!cf::inspectContext(candidate, false, false, 0u, 1u));
+    CHECK(!cf::inspectContext(candidate, true, false, 1u, 0u));
+    CHECK(!cf::inspectContext(cf::classifyContext(cf::kCamBehavHashVehicle), false, true, 0u, 1u));
+    CHECK(cf::inspectContext(cf::classifyContext(cf::kCamBehavHashCombat), true, false, 0u, 1u));
+    CHECK(!cf::inspectContext(cf::classifyContext(cf::kCamBehavHashClass2), true, true, 0u, 1u));
+    CHECK(!cf::unpackJumpStory(0, 1u).fresh);
+    CHECK(!cf::unpackJumpStory(sample, 999u).fresh);
+
+    for (auto scope : {cf::Scope::FreeRoam, cf::Scope::Always}) {
+        auto config = cfg;
+        config.scope = scope;
+        auto flags = freeRoamVeh;
+        auto jump = good;
+        auto gate = [&](G mission = G::Inactive, G cutscene = G::Inactive, bool valid = true) {
+            return cf::evaluateContextGate(config, cf::kCamBehavHashJumpCandidate, valid, 0x0Cu, 0x0Du,
+                                           mission, cutscene, flags, jump);
+        };
+        CHECK(gate().clearBit0 && gate().action == A::SuppressedJump);
+        CHECK(!gate(G::Inactive, G::Inactive, false).clearBit0);
+        for (auto unsafe : {G::Active, G::Unknown}) {
+            CHECK(!gate(unsafe).clearBit0 && !gate(G::Inactive, unsafe).clearBit0);
+            jump.swap = unsafe;
+            CHECK(!gate().clearBit0);
+            jump = good;
+            jump.story.cutscene = unsafe;
+            CHECK(!gate().clearBit0);
+            jump = good;
+        }
+        jump.story = cf::unpackJumpStory(sample, 1101u);
+        CHECK(!gate().clearBit0);
+        jump.story = cf::unpackJumpStory(cf::packJumpStory(1000u, G::Inactive, true, true), 1010u);
+        CHECK(!gate().clearBit0);
+        jump = good;
+        ++jump.caller;
+        CHECK(!gate().clearBit0);
+        jump.verifiedBase = 0;
+        jump.caller = cf::kContextSelectorReturnRva;
+        CHECK(!gate().clearBit0);
+        jump = good;
+        flags = {};
+        CHECK(!gate().clearBit0);
+        // Missed jump: seated with all manager flags clear. Invert both to check on-foot refusal.
+        flags = {true, 0u, 0u, 0u};
+        CHECK(gate().clearBit0 && gate().action == A::SuppressedJump);
+        flags.byte3F7 = 0x08u;
+        jump.story = cf::unpackJumpStory(cf::packJumpStory(1000u, G::Inactive, false, false), 1010u);
+        CHECK(!gate().clearBit0 && gate().action == A::PassThroughJumpGuard);
+        jump = good;
+        for (auto forced : {cf::CamForceFlags{true, 0x40u, 0u, 0u}, cf::CamForceFlags{true, 0u, 1u, 0u},
+                            cf::CamForceFlags{true, 0u, 0x20u, 0u}, cf::CamForceFlags{true, 0u, 0u, 2u}}) {
+            flags = forced;
+            CHECK(!gate().clearBit0 && gate().action == A::PassThroughForce);
+        }
+        flags = freeRoamVeh;
+        config.suppressVehicleCam = false;
+        CHECK(!gate().clearBit0);
+        config.suppressVehicleCam = true;
+        config.enabled = false;
+        CHECK(!gate().clearBit0);
+        config.enabled = true;
+        config.scope = cf::Scope::Off;
+        CHECK(!gate().clearBit0);
+    }
 
     // Disabled / mission / cutscene / Unknown -> PassThroughDisabled
     {
@@ -1413,6 +1499,33 @@ void testContextGatePolicyAndLiveNearRelayDetour() {
             fn(&otherCtx, 0u, 1u);
             CHECK((otherCtx.flags & cf::kCamCtxFlagActiveBit0) == 1u);
             CHECK(g_ctxDetourTest.calls == 3 && g_ctxDetourTest.clears == 2);
+
+            FakeCamMeta jumpMeta{cf::kCamBehavHashJumpCandidate};
+            FakeCamContext shot{};
+            shot.meta = &jumpMeta;
+            shot.flags = 0x0Cu;
+            g_ctxDetourTest.jump = good;
+            fn(&shot, 0u, 0u);
+            fn(&shot, 0u, 1u);
+            CHECK(shot.flags == 0x0Cu && g_ctxDetourTest.clears == 4);
+            fn(&shot, 1u, 1u);
+            CHECK(shot.flags == 0x0Du);
+            fn(&shot, 0u, 1u); // Already active when force ends.
+            CHECK(shot.flags == 0x0Du && g_ctxDetourTest.clears == 4);
+            shot.flags = 0x0Cu;
+            g_ctxDetourTest.cfg.enabled = false;
+            fn(&shot, 0u, 1u);
+            g_ctxDetourTest.cfg.enabled = true;
+            fn(&shot, 0u, 1u);
+            CHECK(shot.flags == 0x0Du && g_ctxDetourTest.clears == 4);
+            shot.flags = 0x0Cu;
+            ++g_ctxDetourTest.jump.caller;
+            fn(&shot, 0u, 1u);
+            CHECK(shot.flags == 0x0Du);
+            jumpMeta.behavHash = cf::kCamBehavHashCombat;
+            shot.flags = 0x0Cu;
+            fn(&shot, 1u, 1u);
+            CHECK(shot.flags == 0x0Cu && g_ctxDetourTest.clears == 5);
 
             CHECK(det.restoreTargetBytes());
             CHECK(det.releaseTrampoline(&g_ctxDetourTest.orig, nullptr));

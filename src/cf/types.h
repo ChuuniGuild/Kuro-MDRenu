@@ -40,7 +40,7 @@ inline constexpr uint32_t kCamMgrOff3F7          = 0x3F7u;
 inline constexpr uint32_t kCamMgrOff3F9          = 0x3F9u;
 inline constexpr uint8_t  kCamFlag3F6GenBit6     = 0x40u;  // [mgr + 0x3F6] bit 6
 inline constexpr uint8_t  kCamFlag3F7GenBit0     = 0x01u;  // [mgr + 0x3F7] bit 0
-inline constexpr uint8_t  kCamFlag3F7InVehicleB3 = 0x08u;  // [mgr + 0x3F7] bit 3 (in-vehicle; gates SM2 exit consumer)
+inline constexpr uint8_t  kCamFlag3F7InVehicleB3 = 0x08u;  // [mgr + 0x3F7] bit 3 (provider flag gating SM2 exit, legacy name)
 inline constexpr uint8_t  kCamFlag3F7VehBit5     = 0x20u;  // [mgr + 0x3F7] bit 5 (vehicle cinematic)
 inline constexpr uint8_t  kCamFlag3F9GenBit1     = 0x02u;  // [mgr + 0x3F9] bit 1
 
@@ -52,6 +52,21 @@ inline constexpr uint8_t  kCamCtxFlagLatchedBit3 = 0x08u;  // debounce latch bit
 inline constexpr uint32_t kCamBehavHashCombat    = 0xBAEE1CD8u;  // SM1 class 0 (+0x3F0/+0x3F3): combat killcam
 inline constexpr uint32_t kCamBehavHashVehicle   = 0x8EDAEADBu;  // SM1 class 1 (+0x3F1/+0x3F4): vehicle slow-mo cinematic
 inline constexpr uint32_t kCamBehavHashClass2    = 0xCE4830CBu;  // SM1 class 2 (+0x3F2/+0x3F5): third cinematic class
+
+// Provisional identification from holder traces. Restrict to the verified SM3 selector.
+inline constexpr uint32_t kCamBehavHashJumpCandidate = 0xC413746Fu;
+inline constexpr uint32_t kContextSelectorReturnRva = 0x050697FFu;
+
+enum class ContextTarget { Other, Vehicle, Combat, JumpCandidate };
+
+constexpr ContextTarget classifyContext(uint32_t hash) noexcept {
+    switch (hash) {
+    case kCamBehavHashVehicle:       return ContextTarget::Vehicle;
+    case kCamBehavHashCombat:        return ContextTarget::Combat;
+    case kCamBehavHashJumpCandidate: return ContextTarget::JumpCandidate;
+    default:                         return ContextTarget::Other;
+    }
+}
 
 // VISE 1.0.2.1 verified native hashes
 inline constexpr uint64_t kNatForceCinematicVehicleCam    = 0x3D071693B6654C41ull;  // CAMERA::_FORCE_CINEMATIC_VEHICLE_CAM (b->)

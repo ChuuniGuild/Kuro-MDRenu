@@ -84,4 +84,12 @@ bool MenuInputPoller::pollPaynSprayObsKey(int paynSprayObsVk, bool menuOpen) noe
     return edgeDown(paynSprayObsVk, prevPaynSprayObs_);
 }
 
+bool MenuInputPoller::pollPhoneTraceKey(int phoneTraceVk, bool menuOpen) noexcept {
+    if (menuOpen || phoneTraceVk <= 0 || phoneTraceVk > 0xFE || !isProcessWindowForeground()) {
+        prevPhoneTrace_ = false;
+        return false;
+    }
+    return edgeDown(phoneTraceVk, prevPhoneTrace_);
+}
+
 }  // namespace mm

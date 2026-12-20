@@ -210,11 +210,27 @@ DecodedInsn decodeX64Insn(const uint8_t* p, std::size_t avail) noexcept {
         return d;
     }
 
-    // Two-byte 0F opcodes (common prologue/movzx/movsx/nop)
+    // Two-byte 0F opcodes (common prologue/movzx/movsx/nop/setcc)
     if (op == 0x0Fu) {
         if (i >= avail) return d;
         const uint8_t op2 = p[i++];
-        if (op2 == 0x1Fu || op2 == 0xB6u || op2 == 0xB7u || op2 == 0xBEu || op2 == 0xBFu) {
+        if (op2 == 0x1Fu || (op2 >= 0x90u && op2 <= 0x9Fu) ||
+            op2 == 0xB6u || op2 == 0xB7u || op2 == 0xBEu || op2 == 0xBFu) {
+            if (!decodeModRm(0u)) return d;
+            d.valid  = true;
+            d.length = i;
+            return d;
+        }
+        return d;
+    }
+
+    // Two-byte VEX prefix (0xC5 <byte1> <op> <ModRM>): support common AVX XMM save/load
+    // prologues (vmovups/vmovaps 0x10/0x11/0x28/0x29). Fails closed on RIP-relative ModRM.
+    if (op == 0xC5u && rex == 0u) {
+        if (i + 2u > avail) return d;
+        ++i;  // skip VEX byte 1 (R, vvvv, L, pp)
+        const uint8_t vexOp = p[i++];
+        if (vexOp == 0x10u || vexOp == 0x11u || vexOp == 0x28u || vexOp == 0x29u) {
             if (!decodeModRm(0u)) return d;
             d.valid  = true;
             d.length = i;
@@ -370,10 +386,13 @@ bool X64Detour::install(void* target,
         setErr(outError, "target or detour pointer is null");
         return false;
     }
-    if (nearPatchLen < 5u || nearPatchLen > 8u ||
-        expectedBytes.size() < nearPatchLen ||
-        (!nearRelayOnly && (absPatchLen < 14u || absPatchLen > kMaxPatchLen ||
-                            expectedBytes.size() < absPatchLen))) {
+    const bool nearInvalid = !forceAbsFallback &&
+                             (nearPatchLen < 5u || nearPatchLen > 8u ||
+                              expectedBytes.size() < nearPatchLen);
+    const bool absInvalid = !nearRelayOnly &&
+                            (absPatchLen < 14u || absPatchLen > kMaxPatchLen ||
+                             expectedBytes.size() < absPatchLen);
+    if (nearInvalid || absInvalid) {
         setErr(outError, "invalid patch lengths or expected byte span");
         return false;
     }

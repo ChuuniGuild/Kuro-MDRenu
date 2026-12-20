@@ -588,7 +588,7 @@ uint32_t countPersistentOwnedVehicles(const VehicleInfoSnapshot& snap) noexcept 
 
 std::string formatVehicleInfoReport(const VehicleInfoSnapshot& snap) {
     std::ostringstream ss;
-    ss << "Kuro MDRenu Vehicle Info Dump (v0.2.2 DevMode, read-only, Dump v5, VISE SDK 0.6.0)\n";
+    ss << "Kuro MDRenu Vehicle Info Dump (v0.2.3 DevMode, read-only, Dump v5, VISE SDK 0.6.0)\n";
     ss << "timestampMs=" << snap.timestampMs
        << " hostAbi=" << snap.hostAbiMajor << "." << snap.hostAbiMinor;
     if (snap.hasHostTargetInfo) {

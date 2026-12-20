@@ -1,7 +1,7 @@
 param([string]$Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$version = '0.2.2'
+$version = '0.2.3'
 $sdkHost = $env:VISE_SDK_HOST
 
 Push-Location $root
@@ -26,6 +26,14 @@ try {
     $svOut = & ".\build\$Configuration\saved_vehicles_tests.exe"
     if ($LASTEXITCODE -ne 0) { throw 'saved_vehicles_tests failed' }
     Write-Output "saved_vehicles_tests: $svOut"
+
+    $ptOut = & ".\build\$Configuration\pt_tests.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'pt_tests failed' }
+    Write-Output "pt_tests: $ptOut"
+
+    $dndOut = & ".\build\$Configuration\dnd_tests.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'dnd_tests failed' }
+    Write-Output "dnd_tests: $dndOut"
 
     # The shipped KuroMDRenu.ini must strict-parse (zero unknown keys/sections): menu toggles are saved
     # into that file, and Kuro refuses to save into an INI its parser rejects.
@@ -137,7 +145,9 @@ print(f'PE PASS exports={exports} imports={imports}')
   - pc2_tests: $pc2Out
   - cf_tests: $cfOut
   - saved_vehicles_tests: $svOut
-  - CTest: 4/4 PASS
+  - pt_tests: $ptOut
+  - dnd_tests: $dndOut
+  - CTest: 6/6 PASS
 - Verifier: $verifyOut
 - Preview renderer: exit 0; preview PNGs generated under assets\
 - VISE SDK host: $sdkHostStatus
@@ -147,17 +157,20 @@ print(f'PE PASS exports={exports} imports={imports}')
 
 ## WIP / DevMode items
 - DevMode **Saved Vehicles** paint-job persistence is still WIP (spawns appear ahead of the player without forced driver-seat warping).
+- All DevMode diagnostic trace scanners (Camera Trace observers, Pay 'n' Spray Observer, PhoneTrace V3, Unlock Polls, and registration `.txt` reports) stay strictly dormant with zero hooks/background threads when `DevMode = false`.
 - Seamless save-file changes without an observable player-entity or script-tick gap remain a known limitation of persisted Criminal Profile locks.
 "@
-    Set-Content -LiteralPath (Join-Path $stage 'BUILD-REPORT.md') -Value $report -Encoding utf8
+    $reportLf = $report.Replace("`r`n", "`n") + "`n"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $stage 'BUILD-REPORT.md'), $reportLf, $utf8NoBom)
     Copy-Item (Join-Path $stage 'BUILD-REPORT.md') (Join-Path $root 'BUILD-REPORT.md')
 
     $zip = Join-Path $root "dist\KuroMDRenu-v$version.zip"
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
     $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash
-    [System.IO.File]::AppendAllText((Join-Path $root 'BUILD-REPORT.md'), "`n- ZIP SHA-256: $zipHash`n")
-    [System.IO.File]::AppendAllText((Join-Path $stage 'BUILD-REPORT.md'), "`n- ZIP SHA-256: $zipHash`n")
+    [System.IO.File]::AppendAllText((Join-Path $root 'BUILD-REPORT.md'), "- ZIP SHA-256: $zipHash`n", $utf8NoBom)
+    [System.IO.File]::AppendAllText((Join-Path $stage 'BUILD-REPORT.md'), "- ZIP SHA-256: $zipHash`n", $utf8NoBom)
     Write-Output "PACKAGE PASS $zip"
     Write-Output "ASI SHA256 $asiHash"
     Write-Output "ZIP SHA256 $zipHash"

@@ -301,6 +301,8 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Dump Vehicle Info")           return "read-only car flags + storage dump.";
         if (label == "Register High-End Car") return "strip locked trackers and register natively. park first (empty slot 0).";
         if (label == "Pay 'n' Spray Observer")     return "surgical 5-hook tree-add tracer + F8 hotkey, zero lag.";
+        if (label == "Grab Phone Trace")           return "freeze -10s pre-roll + collect +10s phone trace.";
+        if (label == "Phone Auto-Grab")            return "auto-snaps -10s..+10s when a call rings or forces pickup.";
         if (label == "Unlock Engine")              return "18/18 anchors verified. i counted.";
         if (label == "Reload Config")              return "same ini, again. love that for us.";
     } else if (page == Page::CyberpunkWip) {

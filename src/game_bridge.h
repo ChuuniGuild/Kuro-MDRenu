@@ -97,6 +97,18 @@ public:
         feedbackOut = "Pay 'n' Spray observer unavailable";
         return false;
     }
+    virtual bool triggerPhoneTraceGrab(std::string& feedbackOut) {
+        feedbackOut = "Phone trace grabber unavailable";
+        return false;
+    }
+    virtual bool togglePhoneAutoGrab(std::string& feedbackOut) {
+        feedbackOut = "Phone auto-grab unavailable";
+        return false;
+    }
+    virtual bool togglePhoneDnd(std::string& feedbackOut) {
+        feedbackOut = "Do Not Disturb (v3) unavailable";
+        return false;
+    }
     virtual bool queryDevMode() const noexcept { return false; }
     virtual bool dumpCameraSnapshot(std::string& feedbackOut) {
         feedbackOut = "Camera diagnostics unavailable";

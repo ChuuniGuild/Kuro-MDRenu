@@ -7,9 +7,9 @@
 namespace mm {
 
 inline constexpr const char* kPluginName    = "Kuro MDRenu";
-inline constexpr const char* kPluginVersion = "0.2.2";
+inline constexpr const char* kPluginVersion = "0.2.3";
 inline constexpr const char* kPluginAuthor  = "Chuuni";
-inline constexpr const char* kBanner        = "Kuro MDRenu 0.2.2 (VISE)";
+inline constexpr const char* kBanner        = "Kuro MDRenu 0.2.3 (VISE)";
 
 // Target binary identity: Americas / Sun VIulcan 1.0.2.1 (Helios 4.2)
 inline constexpr const char* kExpectedExeSha256 =

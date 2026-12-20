@@ -40,9 +40,24 @@ if(MSVC)
     target_compile_options(cf_core PRIVATE /W4 /WX /utf-8)
 endif()
 
-# Core Kuro MDRenu library (menu model, unified config, Story Lock, coexistence, split target image, overlay policy)
+# Integrated static module: PhoneTrace V3 live-capture core (opt-in, host-managed VISE hooks)
+add_library(pt_core STATIC
+    src/pt/pt_config.cpp
+    src/pt/pt_rolling.cpp
+    src/pt/pt_sha256.cpp
+    src/pt/pt_trace.cpp
+)
+target_include_directories(pt_core PUBLIC src/pt sdk/vise)
+target_link_libraries(pt_core PUBLIC cf_core)
+if(MSVC)
+    target_compile_options(pt_core PRIVATE /W4 /WX /utf-8)
+endif()
+
+# Core Kuro MDRenu library (menu model, unified config, Story Lock, coexistence, split target image, overlay policy, Goal-Context DnD v3)
 add_library(kuro_core STATIC
     src/camera_diag.cpp
+    src/dnd/phone_dnd.cpp
+    src/dnd/vise_phone_dnd_ops.cpp
     src/menu_model.cpp
     src/game_bridge.cpp
     src/config.cpp
@@ -75,7 +90,7 @@ add_library(KuroMDRenu SHARED
     src/main.cpp
     src/overlay.cpp
 )
-target_link_libraries(KuroMDRenu PRIVATE kuro_core pc2_core cf_core user32 gdi32 gdiplus)
+target_link_libraries(KuroMDRenu PRIVATE kuro_core pc2_core cf_core pt_core user32 gdi32 gdiplus)
 set_target_properties(KuroMDRenu PROPERTIES OUTPUT_NAME "KuroMDRenu" SUFFIX ".asi" PREFIX "")
 if(MSVC)
     target_compile_options(KuroMDRenu PRIVATE /W4 /WX /utf-8)
@@ -104,12 +119,26 @@ if(MSVC)
 endif()
 add_test(NAME cf_tests COMMAND cf_tests)
 
+add_executable(pt_tests tests/test_pt.cpp)
+target_link_libraries(pt_tests PRIVATE pt_core cf_core user32)
+if(MSVC)
+    target_compile_options(pt_tests PRIVATE /W4 /WX /utf-8)
+endif()
+add_test(NAME pt_tests COMMAND pt_tests)
+
 add_executable(saved_vehicles_tests tests/test_saved_vehicles.cpp)
 target_link_libraries(saved_vehicles_tests PRIVATE kuro_core pc2_core cf_core user32)
 if(MSVC)
     target_compile_options(saved_vehicles_tests PRIVATE /W4 /WX /utf-8)
 endif()
 add_test(NAME saved_vehicles_tests COMMAND saved_vehicles_tests)
+
+add_executable(dnd_tests tests/test_dnd.cpp)
+target_link_libraries(dnd_tests PRIVATE kuro_core pc2_core cf_core user32)
+if(MSVC)
+    target_compile_options(dnd_tests PRIVATE /W4 /WX /utf-8)
+endif()
+add_test(NAME dnd_tests COMMAND dnd_tests)
 
 add_executable(kuro_preview tools/preview.cpp src/overlay.cpp)
 target_link_libraries(kuro_preview PRIVATE kuro_core pc2_core cf_core user32 gdi32 gdiplus)

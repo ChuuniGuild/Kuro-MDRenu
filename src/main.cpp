@@ -20,6 +20,8 @@
 #include "cf/vise_bridge.h"
 #include "coexistence.h"
 #include "config.h"
+#include "dnd/phone_dnd.h"
+#include "dnd/vise_phone_dnd_ops.h"
 #include "game_bridge.h"
 #include "input.h"
 #include "input_guard.h"
@@ -30,6 +32,7 @@
 #include "pc2/input.h"
 #include "pc2/vehicle_priority.h"
 #include "pc2/vise_game_api.h"
+#include "pt/pt_trace.h"
 #include "saved_vehicles/saved_vehicles.h"
 #include "target_image.h"
 #include "unlocks.h"
@@ -43,7 +46,7 @@
 namespace {
 
 constexpr char kPluginName[]    = "Kuro MDRenu";
-constexpr char kPluginVersion[] = "0.2.2";
+constexpr char kPluginVersion[] = "0.2.3";
 constexpr char kPluginAuthor[]  = "Chuuni";
 
 using HeadshotRegFn        = void(__fastcall*)(const cf::EntityRef16*, uint8_t, uint8_t);
@@ -491,6 +494,7 @@ struct CameraHookState {
     std::atomic<bool>    suppressCombatCam{true};
     std::atomic<bool>    diagnostics{true};
     std::atomic<bool>    observeHeadshot{true};
+    std::atomic<uint64_t> jumpStory{0};
     // Fail closed until the first successful script-tick cutscene query.
     std::atomic<uint8_t> cachedCutsceneState{static_cast<uint8_t>(cf::GuardState::Unknown)};
 };
@@ -499,6 +503,8 @@ CameraHookState             g_cfHookState{};
 cf::LockFreeEventRing<128u> g_cfEventRing{};
 
 void syncCameraHookPolicy(const cf::Config& cfg, bool storyLock) noexcept {
+    // Invalidate the prior sample before changing policy (including mid-frame toggles).
+    g_cfHookState.jumpStory.store(0, std::memory_order_release);
     g_cfHookState.enabled.store(cfg.enabled, std::memory_order_release);
     g_cfHookState.scope.store(static_cast<uint8_t>(kuro::effectiveCameraScope(storyLock)), std::memory_order_release);
     g_cfHookState.suppressVehicleCam.store(cfg.suppressVehicleCam, std::memory_order_release);
@@ -580,11 +586,21 @@ void __fastcall detourVehicleCamSetter(uint8_t incomingByte) noexcept {
     }
 }
 
+cf::GuardState readCameraSwapGuarded(uintptr_t base) noexcept {
+    if (!base) return cf::GuardState::Unknown;
+    __try {
+        return *reinterpret_cast<const volatile uint8_t*>(base + mm::kRvaCharSwapFlagByte)
+            ? cf::GuardState::Active : cf::GuardState::Inactive;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return cf::GuardState::Unknown;
+    }
+}
+
 // Primary CameraFix v0.2 detour on SM3 ContextUpdate (0x145069930):
 //   void __fastcall(void* ctx, uint32_t forceFlag, uint8_t allowStop)
 // Calls original first so child walk, timers, and falling-edge stop (provider->vtbl+8) run
 // naturally. When CameraFix is active, not Story-Lock-blocked, no script force bits are set,
-// and [[ctx]] matches an enabled target hash (0x8EDAEADB vehicle or 0xBAEE1CD8 combat) on a
+// and [[ctx]] matches an enabled target hash (vehicle, combat or guarded jump candidate) on a
 // rising/suppressed tick (preBit0 == 0 && postBit0 == 1), clears [ctx+0x34] bit 0 so SM3
 // never selects ctx into [camMgr+0x298] and SM4 never starts CamActivate or slot-0 slow-mo.
 void __fastcall detourCamContextUpdate(void* ctx, uint32_t forceFlag, uint8_t allowStop) noexcept {
@@ -602,26 +618,27 @@ void __fastcall detourCamContextUpdate(void* ctx, uint32_t forceFlag, uint8_t al
     const bool preOk = cf::readCamContextFlagsGuarded(ctx, preFlags);
     orig(ctx, forceFlag, allowStop);
 
-    if (g_cfHookState.shuttingDown.load(std::memory_order_acquire) ||
-        !g_cfHookState.enabled.load(std::memory_order_acquire)) {
-        return;
-    }
+    if (!preOk || g_cfHookState.shuttingDown.load(std::memory_order_acquire)) return;
+    const bool enabled = g_cfHookState.enabled.load(std::memory_order_acquire);
+    const bool dev = g_camTraceState.devModeActive.load(std::memory_order_acquire);
+    if (!enabled && !dev) return;
 
     uint8_t postFlags = 0u;
-    if (!preOk || !cf::readCamContextFlagsGuarded(ctx, postFlags) ||
-        (postFlags & cf::kCamCtxFlagActiveBit0) == 0u) {
-        return;
-    }
+    if (!cf::readCamContextFlagsGuarded(ctx, postFlags) ||
+        !((postFlags | (dev ? preFlags : 0u)) & cf::kCamCtxFlagActiveBit0)) return;
 
     uint32_t behavHash = 0u;
-    const bool hashOk  = cf::readCamContextHashGuarded(ctx, behavHash);
-    if (!hashOk || (behavHash != cf::kCamBehavHashVehicle && behavHash != cf::kCamBehavHashCombat)) {
-        return;
-    }
+    if (!cf::readCamContextHashGuarded(ctx, behavHash)) return;
+    const auto target = cf::classifyContext(behavHash);
+    if (!cf::inspectContext(target, enabled, dev, preFlags, postFlags)) return;
 
+    const bool isJump = target == cf::ContextTarget::JumpCandidate;
+    const uint64_t retAddr = reinterpret_cast<uint64_t>(_ReturnAddress());
+    // imageBase is published only after the core and camera anchors match.
     const uintptr_t base = g_cfHookState.imageBase.load(std::memory_order_acquire);
+    const auto storyWord = isJump ? g_cfHookState.jumpStory.load(std::memory_order_acquire) : 0u;
     cf::Config snap{};
-    snap.enabled            = true;
+    snap.enabled            = isJump ? g_cfHookState.enabled.load(std::memory_order_acquire) : enabled;
     snap.scope              = static_cast<cf::Scope>(g_cfHookState.scope.load(std::memory_order_acquire));
     snap.suppressVehicleCam = g_cfHookState.suppressVehicleCam.load(std::memory_order_acquire);
     snap.suppressCombatCam  = g_cfHookState.suppressCombatCam.load(std::memory_order_acquire);
@@ -632,21 +649,29 @@ void __fastcall detourCamContextUpdate(void* ctx, uint32_t forceFlag, uint8_t al
         g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
     const cf::CamForceFlags camFlags   = cf::readCamForceFlagsGuarded(base);
 
-    const cf::ContextGateResult res = cf::evaluateContextGate(
-        snap, behavHash, hashOk, preFlags, postFlags, mission, cutscene, camFlags);
+    cf::JumpGuards jump{};
+    if (isJump) {
+        jump = {base, retAddr, forceFlag, readCameraSwapGuarded(base),
+                cf::unpackJumpStory(storyWord, GetTickCount64())};
+        // A concurrent policy update invalidates this sample. Never retry in the hook.
+        if (storyWord != g_cfHookState.jumpStory.load(std::memory_order_acquire))
+            jump.story = {};
+    }
+    auto res = cf::evaluateContextGate(
+        snap, behavHash, true, preFlags, postFlags, mission, cutscene, camFlags, jump);
 
     bool cleared = false;
     if (res.clearBit0) {
         cleared = cf::clearCamContextActiveBitGuarded(ctx);
+        if (isJump && !cleared) res.action = cf::ContextGateAction::JumpClearFailed;
     }
 
-    const bool interesting = cleared ||
+    const bool interesting = cleared || (dev && isJump) ||
                              res.action == cf::ContextGateAction::PassThroughForce ||
                              res.action == cf::ContextGateAction::PassThroughInFlight ||
                              res.action == cf::ContextGateAction::PassThroughDisabled;
     if (!interesting) return;
 
-    const uint64_t retAddr = reinterpret_cast<uint64_t>(_ReturnAddress());
     const uint64_t nowMs   = GetTickCount64();
 
     if (snap.diagnostics) {
@@ -663,9 +688,13 @@ void __fastcall detourCamContextUpdate(void* ctx, uint32_t forceFlag, uint8_t al
         (void)g_cfEventRing.tryPush(ev);
     }
 
-    if (g_camTraceState.devModeActive.load(std::memory_order_acquire)) {
+    if (dev) {
         kuro::CameraCallRecord rec{};
         rec.kind          = kuro::CameraCallKind::CamContextUpdate;
+        rec.forceFlag     = forceFlag;
+        rec.allowStop     = allowStop;
+        rec.swap          = jump.swap;
+        rec.jumpStory     = jump.story;
         rec.arg0          = preFlags;
         rec.arg1          = postFlags;
         rec.forwarded     = cleared ? 1u : 0u;
@@ -1002,6 +1031,8 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             const kuro::KuroConfig& initialCfg)
         : rawHost(raw),
           host(raw),
+          ptHookBackend(vise::Host(raw)),
+          phoneDndOps(vise::Host(raw)),
           target(targetMatch),
           cfg(initialCfg),
           pcApi(raw),
@@ -1016,9 +1047,13 @@ struct Runtime final : kuro::IIntegratedSubmodules {
           savedVehCtrl(std::make_unique<kuro::saved_veh::SavedVehicleController>(savedVehStore, *savedVehOps)) {}
 
     const vise_host_api_v1* rawHost = nullptr;
-    vise::Host              host;
-    vise_handle_t           tick{};
+    vise::Host                   host;
+    pt::ViseHookBackend          ptHookBackend;
+    kuro::dnd::VisePhoneDndOps   phoneDndOps;
+    kuro::dnd::PhoneDndController phoneDndCtrl{};
+    vise_handle_t                tick{};
     bool                    standbyDuplicate = false;
+    bool                    ptBootstrapAttempted = false;
 
     kuro::CoexistenceGuard  coexistence{};
     mm::TargetImageMatch    target{};
@@ -1284,12 +1319,13 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     bool dumpCameraSnapshot(std::string& feedbackOut) override {
-        if (!cfg.devMode) {
+        if (!kuro::kEnableDevCameraGrab || !cfg.devMode) {
             feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use camera diagnostics";
             return false;
         }
         const uint64_t nowMs = GetTickCount64();
-        const kuro::CameraDiagSnapshot snap = captureCameraDiagSnapshot(nowMs);
+        auto snap = captureCameraDiagSnapshot(nowMs);
+        snap.contextCensus = kuro::captureCameraContextCensus(snap);
         uint32_t ignoredDropped = 0u;
         const std::vector<kuro::CameraCallRecord> recent = g_recentCamCalls.snapshot(ignoredDropped);
 
@@ -1329,7 +1365,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     void armDevCameraObservers() {
-        if constexpr (!kuro::kEnableLegacyDevDumps) {
+        if constexpr (!kuro::kEnableDevCameraGrab) {
             return;
         }
         if (!cfg.devMode || camDiagObserversArmed) return;
@@ -1428,7 +1464,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     void disarmDevCameraObservers() {
         g_camTraceState.recording.store(false, std::memory_order_release);
         g_camTraceState.shuttingDown.store(true, std::memory_order_release);
-        g_camTraceState.devModeActive.store(kuro::kEnableLegacyDevDumps && cfg.devMode, std::memory_order_release);
+        g_camTraceState.devModeActive.store(kuro::kEnableDevCameraGrab && cfg.devMode, std::memory_order_release);
         camDiagObserversArmed = false;
         camRolling.reset();
 
@@ -1520,7 +1556,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     bool toggleCameraAutoGrab(std::string& feedbackOut) override {
-        if (!cfg.devMode) {
+        if (!kuro::kEnableDevCameraGrab || !cfg.devMode) {
             feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use camera auto-grab";
             return false;
         }
@@ -1536,7 +1572,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     bool toggleCameraTraceRecord(std::string& feedbackOut) override {
-        if (!cfg.devMode) {
+        if (!kuro::kEnableDevCameraGrab || !cfg.devMode) {
             feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to record camera traces";
             return false;
         }
@@ -1746,7 +1782,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         syncCameraHookPolicy(nextCf, storyLock);
 
         // Sync DevMode observer lifecycle on reload: arm if turned ON while live; disarm & leave WIP pages if turned OFF.
-        g_camTraceState.devModeActive.store(kuro::kEnableLegacyDevDumps && cfg.devMode, std::memory_order_release);
+        g_camTraceState.devModeActive.store(kuro::kEnableDevCameraGrab && cfg.devMode, std::memory_order_release);
         if (!cfg.devMode) {
             std::string ignoredFb;
             if (pollRecordingActive) {
@@ -1774,10 +1810,58 @@ struct Runtime final : kuro::IIntegratedSubmodules {
                 model.selected = 0;
             }
         } else {
-            if constexpr (kuro::kEnableLegacyDevDumps) {
+            if constexpr (kuro::kEnableDevCameraGrab) {
                 if (probedLiveNatives && !camDiagObserversArmed) {
                     armDevCameraObservers();
                 }
+            }
+        }
+
+        // PhoneTrace V3 never installs hooks on INI reload (arming from dormant always requires a
+        // restart), and turning DevMode OFF tears down any active session completely (unregisters
+        // hooks, drains in-flight callbacks, stops/joins the writer thread, and closes passive
+        // logging) so DevMode = false always runs with zero PhoneTrace hooks or background threads.
+        // Live Do Not Disturb uses official goal-context natives (zero hooks) so phoneDnd applies live.
+        {
+            const pt::PhoneTraceStatus ptSt = pt::queryPhoneTraceStatus();
+            const pt::PhoneTraceReloadAction ptAction = pt::planPhoneTraceReload(
+                ptSt.active, ptSt.traceHooksArmed, ptSt.dndHookArmed,
+                ptSt.windowEnabled && !ptSt.windowPaused,
+                cfg.devMode, cfg.phoneTraceEnabled, /*wantDnd=*/false);
+            pt::setPhoneTraceAutoGrab(cfg.phoneAutoGrab);
+            pt::updatePhoneDndContext(false, true, false, 0u, 0u);
+            switch (ptAction) {
+            case pt::PhoneTraceReloadAction::ShutdownToDormant: {
+                const pt::ShutdownReport ptTd = pt::shutdownPhoneTrace();
+                if (ptTd.attempted && (!ptTd.allUnregistered || !ptTd.drained || !ptTd.writerJoined)) {
+                    host.log(VISE_LOG_WARN,
+                             "Kuro MDRenu [PhoneTrace]: DevMode OFF teardown incomplete - " + ptTd.error);
+                    if (!ptTd.allUnregistered || !ptTd.drained) {
+                        (void)pinSelfModule();
+                    }
+                } else if (ptTd.attempted) {
+                    host.log(VISE_LOG_INFO,
+                             "Kuro MDRenu [PhoneTrace]: DevMode OFF -> torn down cleanly (0 hooks, writer stopped, passive log closed; restart required to re-arm)");
+                }
+                break;
+            }
+            case pt::PhoneTraceReloadAction::RestartRequired:
+                host.log(VISE_LOG_WARN,
+                         "Kuro MDRenu [PhoneTrace]: phoneTraceEnabled changed on reload - restart required to arm hooks");
+                break;
+            case pt::PhoneTraceReloadAction::PauseWindowKeepHooks:
+                pt::setPhoneTraceWindowPaused(true);
+                host.log(VISE_LOG_INFO,
+                         "Kuro MDRenu [PhoneTrace]: paused rolling window capture (armed hooks stay fixed while DevMode stays ON)");
+                break;
+            case pt::PhoneTraceReloadAction::ResumeWindowOnActive:
+                pt::setPhoneTraceWindowPaused(false);
+                host.log(VISE_LOG_INFO,
+                         "Kuro MDRenu [PhoneTrace]: resumed rolling window capture on armed V3 session");
+                break;
+            case pt::PhoneTraceReloadAction::NoChange:
+            case pt::PhoneTraceReloadAction::StayDormant:
+                break;
             }
         }
 
@@ -1839,6 +1923,27 @@ struct Runtime final : kuro::IIntegratedSubmodules {
                 ? static_cast<uint32_t>((nowMs - pnsObsStartMs) / 1000u)
                 : 0u;
             v.paynSprayObsEvents = static_cast<uint32_t>(g_pnsEventRing.totalCount());
+        }
+        {
+            const pt::PhoneTraceStatus ptSt = pt::queryPhoneTraceStatus();
+            const kuro::dnd::PhoneDndStatus dndSt = phoneDndCtrl.status();
+            v.phoneTraceOptIn      = cfg.devMode && cfg.phoneTraceEnabled;
+            v.phoneTraceActive     = ptSt.active && ptSt.traceHooksArmed && ptSt.windowEnabled && !ptSt.windowPaused;
+            v.phoneDndArmed        = probedLiveNatives && phoneDndOps.isAvailable();
+            v.phoneDndActive       = (dndSt.state == kuro::dnd::PhoneDndState::Active);
+            v.phoneDndPending      = (dndSt.state == kuro::dnd::PhoneDndState::PendingDeactivate);
+            v.phoneDndFaulted      = dndSt.faulted;
+            v.phoneTraceCapturing  = ptSt.capturing;
+            v.phoneTraceAutoGrab   = cfg.phoneAutoGrab;
+            v.phoneDndEnabled      = cfg.phoneDnd && v.phoneDndArmed;
+            v.phoneTraceRemSec     = ptSt.remainingSec;
+            v.phoneTraceSitesOk    = ptSt.sitesOk;
+            v.phoneTraceSitesTotal = ptSt.sitesTotal;
+            v.phoneTraceSavedCount = ptSt.totalSaved;
+            v.phoneDndBlockedCount = dndSt.activations;
+            v.phoneTraceKeyLabel   = (cfg.phoneTraceKey > 0) ? hotkeyLabel(cfg.phoneTraceKey) : "";
+            v.phoneTraceError      = ptSt.lastError;
+            v.phoneDndError        = dndSt.lastError;
         }
         return v;
     }
@@ -2041,6 +2146,10 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     bool toggleUnlockPollRecord(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to record unlock polls";
+            return false;
+        }
         if (pollRecordingActive) {
             return stopUnlockPollCapture(/*writeReport=*/true, feedbackOut);
         }
@@ -2095,6 +2204,10 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     bool dumpUnlockSnapshot(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to dump unlock snapshots";
+            return false;
+        }
         std::vector<kuro::UnlockSnapshotEntry> entries;
         uint32_t bucketCap = 0u;
         uint32_t entryCnt  = 0u;
@@ -2237,6 +2350,10 @@ struct Runtime final : kuro::IIntegratedSubmodules {
     }
 
     bool dumpVehicleInfo(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to dump vehicle info";
+            return false;
+        }
         const kuro::VehicleInfoSnapshot snap = captureVehicleDiagSnapNow();
         std::string filename;
         if (!kuro::writeVehicleInfoFile(std::filesystem::path(pluginDir), snap, filename)) {
@@ -2601,6 +2718,81 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         showToast("Pay 'n' Spray obs ON (" + keyLbl + " stop)", pnsObsStartMs, 2400u);
         return true;
     }
+
+    bool triggerPhoneTraceGrab(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to use Phone Trace Grab";
+            return false;
+        }
+        const pt::PhoneTraceStatus st = pt::queryPhoneTraceStatus();
+        if (!st.active || !st.traceHooksArmed || !st.windowEnabled || st.windowPaused) {
+            if (!st.lastError.empty()) {
+                feedbackOut = "Phone Trace V3 failed closed: " + st.lastError;
+            } else {
+                feedbackOut = "Phone Trace V3 dormant (set phoneTraceEnabled = true under [General] and restart)";
+            }
+            return false;
+        }
+        const bool wasCapturing = st.capturing;
+        if (!pt::requestPhoneTraceManualGrab("hotkey")) {
+            feedbackOut = "Phone Trace request ignored (module paused or inactive)";
+            return false;
+        }
+        feedbackOut = wasCapturing
+            ? "Phone Trace already capturing: added manual timestamp marker"
+            : "Phone Trace grabbing (-10s pre-roll + 15s post-roll -> KuroPhoneTrace_*.txt)";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [PhoneTrace]: " + feedbackOut);
+        return true;
+    }
+
+    bool togglePhoneAutoGrab(std::string& feedbackOut) override {
+        if (!cfg.devMode) {
+            feedbackOut = "Enable DevMode = true in KuroMDRenu.ini to toggle Phone Auto-Grab";
+            return false;
+        }
+        cfg.phoneAutoGrab = !cfg.phoneAutoGrab;
+        pt::setPhoneTraceAutoGrab(cfg.phoneAutoGrab);
+        feedbackOut = cfg.phoneAutoGrab
+            ? "Phone Auto-Grab ON (-10s..+15s KuroPhoneAuto_*.txt on player ring or DnD block)"
+            : "Phone Auto-Grab OFF (manual hotkey / menu grabs still active)";
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [PhoneTrace]: " + feedbackOut);
+        return true;
+    }
+
+    bool togglePhoneDnd(std::string& feedbackOut) override {
+        if (!probedLiveNatives || !phoneDndOps.isAvailable()) {
+            feedbackOut = "Do Not Disturb unavailable: waiting for live VISE goal-context natives";
+            return false;
+        }
+        cfg.phoneDnd = !cfg.phoneDnd;
+        phoneDndCtrl.clearBackoff();
+        const pc2::EntityRef plPed = pcApi.playerPed();
+        const bool inWorld = plPed.valid() && pcApi.entityExists(plPed);
+        const bool storyBlk = service ? service->isStoryBlocked() : true;
+        std::string dndLog;
+        phoneDndCtrl.tick(phoneDndOps, {cfg.phoneDnd, storyBlk, inWorld}, &dndLog);
+        if (!dndLog.empty()) {
+            host.log(VISE_LOG_INFO, "Kuro MDRenu [DnD]: " + dndLog);
+        }
+        const kuro::dnd::PhoneDndStatus dndSt = phoneDndCtrl.status();
+        if (cfg.phoneDnd) {
+            if (storyBlk) {
+                feedbackOut = "Do Not Disturb ON (paused while Story Lock is active)";
+            } else if (dndSt.faulted) {
+                feedbackOut = "Do Not Disturb failed: " + dndSt.lastError;
+            } else if (dndSt.state == kuro::dnd::PhoneDndState::Active) {
+                feedbackOut = "Do Not Disturb ON (incoming calls suppressed via goal context 0x61C1B6BF)";
+            } else {
+                feedbackOut = "Do Not Disturb ON (pending live gameplay script tick)";
+            }
+        } else {
+            feedbackOut = (dndSt.state == kuro::dnd::PhoneDndState::PendingDeactivate)
+                ? "Do Not Disturb OFF (disengaging on owning script thread)"
+                : "Do Not Disturb OFF (incoming calls resumed)";
+        }
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [DnD]: " + feedbackOut);
+        return true;
+    }
 };
 
 std::unique_ptr<Runtime> g_runtime;
@@ -2837,6 +3029,19 @@ void VISE_CALL onScriptTick(void* user, double) {
                 rt.loggedOfflineStandby = false;
                 (void)rt.game->ensureProbed();
                 if (rt.savedVehCtrl) rt.savedVehCtrl->ensureProbed();
+                const bool dndNativesOk = rt.phoneDndOps.ensureProbed();
+                rt.host.log(VISE_LOG_INFO,
+                            std::string("Kuro MDRenu [DnD]: goal-context v3 natives ") +
+                                (dndNativesOk ? "ready (zero hooks)" : "unavailable (failing closed)"));
+                {
+                    kuro::dnd::PhoneDndReloadHandoff dndHandoff{};
+                    if (kuro::dnd::takePendingDndReloadHandoff(dndHandoff)) {
+                        std::string adoptLog;
+                        if (rt.phoneDndCtrl.adoptHandoff(dndHandoff, &adoptLog) && !adoptLog.empty()) {
+                            rt.host.log(VISE_LOG_INFO, "Kuro MDRenu [DnD]: " + adoptLog);
+                        }
+                    }
+                }
                 rt.inputGuard.probeActions(rt.host);
                 rt.pcApi.probeCapabilities();
                 logPlayerCapabilities(rt.pcApi);
@@ -2872,17 +3077,47 @@ void VISE_CALL onScriptTick(void* user, double) {
                 installCameraDetoursOnce(rt);
                 rt.applyCameraPolicyToControllerAndHooks(rt.service->storyLock());
 
-                // Arm DevMode rolling -10s..+10s observer only when legacy dev dumps are enabled.
-                if constexpr (kuro::kEnableLegacyDevDumps) {
+                // Keep pre-roll ready for manual grabs even when auto-grab is off.
+                if constexpr (kuro::kEnableDevCameraGrab) {
                     if (rt.cfg.devMode) {
                         rt.armDevCameraObservers();
                     }
                 }
 
-                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.2: live VISE natives probed and submodules initialized");
+                // One-shot PhoneTrace V3 host-managed hook registration (never in VISE_PLUGIN_ENTRY,
+                // never on INI reload, and completely skipped when DevMode = false so neither
+                // phoneTraceEnabled nor a leftover KuroMDRenu-PhoneTrace.ini can arm hooks or
+                // start a writer thread in normal play; Do Not Disturb uses official goal-context
+                // natives with zero binary hooks).
+                if (!rt.ptBootstrapAttempted) {
+                    rt.ptBootstrapAttempted = true;
+                    if (rt.cfg.devMode) {
+                        pt::PhoneTraceOptions ptOpts{};
+                        ptOpts.enableTraceHooks   = rt.cfg.phoneTraceEnabled;
+                        ptOpts.enableDndHookOnly  = false;
+                        ptOpts.enableWindowedGrab = rt.cfg.phoneTraceEnabled;
+                        ptOpts.allowPassiveIni    = true;
+                        ptOpts.autoGrab           = rt.cfg.phoneAutoGrab;
+                        ptOpts.windowOutDir       = rt.pluginDir;
+                        pt::updatePhoneDndContext(false, true, false, 0u, 0u);
+                        const pt::TraceBootstrapResult ptBoot =
+                            pt::bootstrapPhoneTrace(rt.pluginDir, rt.target, rt.ptHookBackend, ptOpts);
+                        if (ptBoot.attempted && !ptBoot.ok) {
+                            rt.host.log(VISE_LOG_WARN, "Kuro MDRenu [PhoneTrace]: failed closed - " + ptBoot.error);
+                        } else if (ptBoot.attempted) {
+                            rt.host.log(VISE_LOG_INFO,
+                                        "Kuro MDRenu [PhoneTrace]: V3 active (" +
+                                            std::to_string(ptBoot.sitesOk) + "/" +
+                                            std::to_string(ptBoot.sitesTotal) +
+                                            " sites, 3 host-managed VISE hooks: H01/H06/H13, observe-only)");
+                        }
+                    }
+                }
+
+                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.3: live VISE natives probed and submodules initialized");
             } else if (!rt.loggedOfflineStandby) {
                 rt.loggedOfflineStandby = true;
-                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.2: natives capability inactive (offline/standby mode; failing closed)");
+                rt.host.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.3: natives capability inactive (offline/standby mode; failing closed)");
             }
         }
 
@@ -2944,8 +3179,8 @@ void VISE_CALL onScriptTick(void* user, double) {
                 }
             }
 
-            // DevMode-only camera state dump + manual -10s..+10s trace hotkey (disabled when legacy dev dumps are off).
-            if constexpr (kuro::kEnableLegacyDevDumps) {
+            // DevMode-only camera state dump + manual -10s..+10s trace hotkey.
+            if constexpr (kuro::kEnableDevCameraGrab) {
                 if (rt.cfg.devMode && rt.cfg.cameraDumpKey > 0 &&
                     rt.input.pollCameraDumpKey(rt.cfg.cameraDumpKey, openNow)) {
                     if (!rt.camRolling.capturing()) {
@@ -2987,12 +3222,50 @@ void VISE_CALL onScriptTick(void* user, double) {
                 toastChanged = true;
             }
 
+            // DevMode-only Phone Trace -10s..+15s rolling window grab hotkey (default F9; menu closed).
+            if (rt.cfg.devMode && rt.cfg.phoneTraceKey > 0 &&
+                rt.input.pollPhoneTraceKey(rt.cfg.phoneTraceKey, openNow)) {
+                std::string ptFb;
+                (void)rt.triggerPhoneTraceGrab(ptFb);
+                if (!ptFb.empty()) {
+                    rt.model.setFeedback(std::move(ptFb));
+                    rt.feedbackUntil = nowMs + 5000u;
+                }
+                toastChanged = true;
+            }
+
+            // Drain any asynchronous PhoneTrace rolling-window status / file-saved notifications (DevMode only).
+            if (rt.cfg.devMode) {
+                std::string ptNote;
+                while (pt::takePhoneTraceNotification(ptNote)) {
+                    rt.host.log(VISE_LOG_INFO, "Kuro MDRenu [PhoneTrace]: " + ptNote);
+                    rt.model.setFeedback(ptNote);
+                    rt.feedbackUntil = nowMs + 5000u;
+                    rt.showToast(ptNote, nowMs, 2800u);
+                    toastChanged = true;
+                }
+            }
+
             // Core Kuro service: Focus (independent of Story Lock; keeps IS_SPECIAL_ABILITY_ENABLED)
             // + Criminal Profile locks (gated by Story Lock).
             // A load can leave temperament records readable after the player disappears.
             const bool locked = rt.service->characterLock(0) || rt.service->characterLock(1);
             rt.service->tick(static_cast<double>(nowMs) / 1000.0,
                              !locked || rt.pcApi.entityExists(rt.pcApi.playerPed()));
+
+            // Tick live Do Not Disturb: pure official MISC goal-context suppression on
+            // incoming-call child 0x61C1B6BF (zero hooks; auto-disengages on Story Lock / save reload).
+            {
+                const pc2::EntityRef plPed = rt.pcApi.playerPed();
+                const bool inWorld = plPed.valid() && rt.pcApi.entityExists(plPed);
+                std::string dndLog;
+                rt.phoneDndCtrl.tick(rt.phoneDndOps,
+                                     {rt.cfg.phoneDnd, rt.service->isStoryBlocked(), inWorld},
+                                     &dndLog);
+                if (!dndLog.empty()) {
+                    rt.host.log(VISE_LOG_INFO, "Kuro MDRenu [DnD]: " + dndLog);
+                }
+            }
 
             // Integrated PlayerControl (independent of Story Lock; menu-open feeds all-false input).
             pc2::InputState pcIn{};
@@ -3011,6 +3284,16 @@ void VISE_CALL onScriptTick(void* user, double) {
             if (rt.coexistence.cameraFixEligible() && rt.cameraDetoursReady()) {
                 syncCameraHookPolicy(rt.cfController.config(), rt.service->storyLock());
                 rt.cfController.tick(rt.cfBridge, g_cfEventRing, nowMs);
+                const auto& camera = rt.cfController.config();
+                if ((camera.enabled && camera.suppressVehicleCam) || rt.cfg.devMode) {
+                    const auto cutscene = cf::sanitizeGuardState(
+                        g_cfHookState.cachedCutsceneState.load(std::memory_order_acquire));
+                    const auto ped = rt.pcApi.playerPed();
+                    const bool inVehicle = ped.valid() && rt.pcApi.entityExists(ped) &&
+                                           rt.pcApi.isPedInAnyVehicle(ped);
+                    const auto story = cf::packJumpStory(nowMs, cutscene, rt.service->isStoryBlocked(), inVehicle);
+                    g_cfHookState.jumpStory.store(story, std::memory_order_release);
+                }
             }
 
             // Async 2-phase Bank Account seeding follow-up (per-item retry tracking; never duplicates accepted txs).
@@ -3109,8 +3392,8 @@ void VISE_CALL onScriptTick(void* user, double) {
                 toastChanged = true;
             }
 
-            // DevMode-only rolling -10s..+10s camera pre-roll & auto-grab sampler (disabled when legacy dev dumps are off).
-            if constexpr (kuro::kEnableLegacyDevDumps) {
+            // DevMode-only rolling -10s..+10s camera pre-roll & auto-grab sampler.
+            if constexpr (kuro::kEnableDevCameraGrab) {
                 if (rt.cfg.devMode) {
                     if (!rt.camDiagObserversArmed) {
                         rt.armDevCameraObservers();
@@ -3196,6 +3479,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             g_runtime = std::move(rt);
             return VISE_OK;
         }
+
+        // PhoneTrace V3 never installs detours inside VISE_PLUGIN_ENTRY (arms once on first
+        // eligible live script tick only when explicitly opted in via phoneTraceEnabled or
+        // KuroMDRenu-PhoneTrace.ini). Do Not Disturb v3 uses official goal-context natives (zero hooks).
         (void)rt->pcPriority.init();
 
         if (!rt->coexistence.playerControlEligible()) {
@@ -3226,7 +3513,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         // Reset opt-in DevMode camera trace observer state (zero hooks installed at boot).
         g_camCallRing.clear();
         g_recentCamCalls.clear();
-        g_camTraceState.devModeActive.store(kuro::kEnableLegacyDevDumps && cfg.devMode, std::memory_order_release);
+        g_camTraceState.devModeActive.store(kuro::kEnableDevCameraGrab && cfg.devMode, std::memory_order_release);
         g_camTraceState.shuttingDown.store(false, std::memory_order_release);
         g_camTraceState.recording.store(false, std::memory_order_release);
         g_camTraceState.origForceCinRender.store(nullptr, std::memory_order_release);
@@ -3272,7 +3559,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return status;
         }
 
-        api.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.2 loaded (VISE ABI " +
+        api.log(VISE_LOG_INFO, "Kuro MDRenu v0.2.3 loaded (VISE ABI " +
                                    std::to_string(info->abi_major) + "." + std::to_string(info->abi_minor) + "): " +
                                    hotkeyLabel(cfg.hotkey) +
                                    " opens menu | hotwire=" + (cfg.hotwireKey > 0 ? hotkeyLabel(cfg.hotwireKey) : std::string("OFF")) +
@@ -3284,8 +3571,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             api.log(VISE_LOG_WARN,
                     "Kuro MDRenu: DevMode is ON (paynSprayObsKey=" +
                         (cfg.paynSprayObsKey > 0 ? hotkeyLabel(cfg.paynSprayObsKey) : std::string("OFF")) +
-                        ", legacyDevDumps=" +
-                        (kuro::kEnableLegacyDevDumps ? std::string("ON") : std::string("OFF")) +
+                        ", devCameraGrab=" +
+                        (kuro::kEnableDevCameraGrab ? std::string("ON") : std::string("OFF")) +
                         ") -- Don't report issues with this on unless told to do so.");
         }
         if (target.coreMatched && !target.cameraDetourMatched) {
@@ -3304,6 +3591,19 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         if (!g_runtime) return;
         auto rt = std::move(g_runtime);
         const vise_host_api_v1* active = host ? host : rt->rawHost;
+
+        // PhoneTrace V3 teardown first while rt->ptHookBackend is still alive.
+        {
+            const pt::ShutdownReport ptTd = pt::shutdownPhoneTrace();
+            if (ptTd.attempted && (!ptTd.allUnregistered || !ptTd.drained || !ptTd.writerJoined)) {
+                if (active) {
+                    vise::Host(active).log(VISE_LOG_WARN, "Kuro MDRenu [PhoneTrace]: " + ptTd.error);
+                }
+                if (!ptTd.allUnregistered || !ptTd.drained) {
+                    (void)pinSelfModule();
+                }
+            }
+        }
 
         if (active && vise_handle_valid(rt->tick)) {
             (void)vise::Host(active).unregister_tick(rt->tick);
@@ -3346,21 +3646,42 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         // Clear and release vehicle priority slot before unloading so external input plugins resume immediately.
         rt->pcPriority.shutdown();
 
-        // Publish PlayerControl reload handoff if owned (VISE disallows invoke_native during shutdown).
+        // Publish PlayerControl and Goal-Context DnD reload handoffs if owned
+        // (VISE disallows invoke_native during shutdown; hot-reload adopts or disarms
+        // on the first live script tick, while full game exit runs 0x02A20F00 session cleanup).
         if (rt->coexistence.playerControlEligible()) {
             rt->coexistence.pcGuard().publishHandoff(rt->pcHost.controller().buildHandoff());
+        }
+        if (rt->coexistence.isKuroOwner()) {
+            const kuro::dnd::PhoneDndReloadHandoff dndHandoff = rt->phoneDndCtrl.buildHandoff();
+            const bool handoffPublished = kuro::dnd::publishDndReloadHandoff(dndHandoff);
+            if (!dndHandoff.empty() && active) {
+                char dndWarn[320];
+                if (handoffPublished) {
+                    std::snprintf(
+                        dndWarn, sizeof(dndWarn),
+                        "Kuro MDRenu [DnD]: unloading while ctx=0x%08X is active on tid=%u (VISE forbids invoke_native during shutdown; published reload handoff)",
+                        dndHandoff.engagedHash, dndHandoff.ownerThreadId);
+                } else {
+                    std::snprintf(
+                        dndWarn, sizeof(dndWarn),
+                        "Kuro MDRenu [DnD]: unloading while ctx=0x%08X is active on tid=%u (VISE forbids invoke_native during shutdown; FAILED to publish reload handoff - reloaded generation will not inherit ownership)",
+                        dndHandoff.engagedHash, dndHandoff.ownerThreadId);
+                }
+                vise::Host(active).log(VISE_LOG_WARN, dndWarn);
+            }
         }
 
         rt->coexistence.release();
 
         if (active) {
             if (sum.allTargetsRestored && sum.drained && sum.allTrampolinesFreed) {
-                vise::Host(active).log(VISE_LOG_INFO, "Kuro MDRenu v0.2.2 unloaded cleanly");
+                vise::Host(active).log(VISE_LOG_INFO, "Kuro MDRenu v0.2.3 unloaded cleanly");
             } else {
                 char warnBuf[256];
                 std::snprintf(
                     warnBuf, sizeof(warnBuf),
-                    "Kuro MDRenu v0.2.2: shutdown detour drain incomplete (targetsRestored=%d, drained=%d, remainingInFlight=%u, trampolinesFreed=%d, modulePinned=%d); retained trampolines to prevent UAF",
+                    "Kuro MDRenu v0.2.3: shutdown detour drain incomplete (targetsRestored=%d, drained=%d, remainingInFlight=%u, trampolinesFreed=%d, modulePinned=%d); retained trampolines to prevent UAF",
                     sum.allTargetsRestored ? 1 : 0,
                     sum.drained ? 1 : 0,
                     sum.remainingInFlight,

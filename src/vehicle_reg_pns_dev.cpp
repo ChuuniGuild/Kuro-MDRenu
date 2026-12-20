@@ -769,7 +769,7 @@ std::string formatDevRegReport(const GamePnsDevRegSession& s) {
     std::ostringstream ss;
     char buf[768]{};
 
-    ss << "Kuro MDRenu Vehicle Registration Report (v0.2.2, High-End)\n";
+    ss << "Kuro MDRenu Vehicle Registration Report (v0.2.3, High-End)\n";
     ss << "path=NativeDev_Method155 runId=" << s.runId
        << " phase=" << devPhaseName(s.phase)
        << " startedMs=" << s.startedAtMs

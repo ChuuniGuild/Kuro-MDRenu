@@ -21,6 +21,8 @@ public:
     bool pollCameraDumpKey(int cameraDumpVk, bool menuOpen) noexcept;
     // Polls the DevMode Pay 'n' Spray observer start/stop hotkey (default F8; menu closed).
     bool pollPaynSprayObsKey(int paynSprayObsVk, bool menuOpen) noexcept;
+    // Polls the DevMode phone trace -10s..+10s grab hotkey (default F9; menu closed).
+    bool pollPhoneTraceKey(int phoneTraceVk, bool menuOpen) noexcept;
 
 private:
     bool edgeDown(int vk, bool& prevState) noexcept;
@@ -28,6 +30,7 @@ private:
     bool prevAction_ = false;
     bool prevCameraDump_ = false;
     bool prevPaynSprayObs_ = false;
+    bool prevPhoneTrace_ = false;
     bool prevEsc_ = false;
     bool prevUp_ = false;
     bool prevDown_ = false;

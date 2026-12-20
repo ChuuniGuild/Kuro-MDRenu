@@ -512,6 +512,28 @@ bool parseUnifiedConfigText(std::string_view text,
                         setErr(errorOut, "invalid boolean for cameraAutoGrab on line " + std::to_string(lineNo));
                         return false;
                     }
+                } else if (key == "phonetraceenabled" || key == "phone_trace_enabled") {
+                    if (!parseBoolStrict(val, fresh.phoneTraceEnabled)) {
+                        setErr(errorOut, "invalid boolean for phoneTraceEnabled on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "phonetracekey" || key == "phone_trace_key") {
+                    int vk = 0;
+                    if (!parseOptionalHotkeyStrict(val, vk)) {
+                        setErr(errorOut, "invalid phoneTraceKey on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                    fresh.phoneTraceKey = vk;
+                } else if (key == "phoneautograb" || key == "phone_auto_grab") {
+                    if (!parseBoolStrict(val, fresh.phoneAutoGrab)) {
+                        setErr(errorOut, "invalid boolean for phoneAutoGrab on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "phonednd" || key == "phone_dnd") {
+                    if (!parseBoolStrict(val, fresh.phoneDnd)) {
+                        setErr(errorOut, "invalid boolean for phoneDnd on line " + std::to_string(lineNo));
+                        return false;
+                    }
                 } else if (key == "storylock" || key == "storyguard") {
                     // Story Lock ALWAYS boots ON and is never persisted OFF. Validate bool syntax only.
                     bool ignored = true;
@@ -809,6 +831,8 @@ KuroConfig mergeUnifiedConfigReload(const KuroConfig& lastDisk,
     if (reloaded.cameraFix.exitActiveCinematics == lastDisk.cameraFix.exitActiveCinematics) merged.cameraFix.exitActiveCinematics = live.cameraFix.exitActiveCinematics;
     if (reloaded.cameraFix.diagnostics == lastDisk.cameraFix.diagnostics) merged.cameraFix.diagnostics = live.cameraFix.diagnostics;
     if (reloaded.cameraAutoGrab == lastDisk.cameraAutoGrab) merged.cameraAutoGrab = live.cameraAutoGrab;
+    if (reloaded.phoneAutoGrab == lastDisk.phoneAutoGrab) merged.phoneAutoGrab = live.phoneAutoGrab;
+    if (reloaded.phoneDnd == lastDisk.phoneDnd) merged.phoneDnd = live.phoneDnd;
     return merged;
 }
 
@@ -882,21 +906,24 @@ constexpr KeySlot kCamVehicleSlots[] = {{kCamSections, "suppressvehiclecam"}};
 constexpr KeySlot kCamCombatSlots[]  = {{kCamSections, "suppresscombatcam"}};
 constexpr KeySlot kCamExitSlots[]    = {{kCamSections, "exitactivecinematics"}};
 constexpr KeySlot kCamDiagSlots[]    = {{kCamSections, "diagnostics"}};
+constexpr KeySlot kPhoneDndSlots[]   = {{"general", "phonednd|phone_dnd"},
+                                        {"", "phonednd|phone_dnd"}};
 
 // Indexed by PersistedSetting.
 constexpr SettingLayout kSettingLayouts[]{
-    {kFocusSlots,      std::size(kFocusSlots),      "Focus",         "unlimited"},
-    {kPcEnabledSlots,  std::size(kPcEnabledSlots),  "PlayerControl", "enabled"},
-    {kPcVehicleSlots,  std::size(kPcVehicleSlots),  "PlayerControl", "vehicleEnabled"},
-    {kPcActivateSlots, std::size(kPcActivateSlots), "PlayerControl", "activateMode"},
-    {kPcReleaseSlots,  std::size(kPcReleaseSlots),  "PlayerControl", "releaseMode"},
-    {kCamEnabledSlots, std::size(kCamEnabledSlots), "NoForcedCam",   "enabled"},
-    {kCamVehicleSlots, std::size(kCamVehicleSlots), "NoForcedCam",   "suppressVehicleCam"},
-    {kCamCombatSlots,  std::size(kCamCombatSlots),  "NoForcedCam",   "suppressCombatCam"},
-    {kCamExitSlots,    std::size(kCamExitSlots),    "NoForcedCam",   "exitActiveCinematics"},
-    {kCamDiagSlots,    std::size(kCamDiagSlots),    "NoForcedCam",   "diagnostics"},
+    {kFocusSlots,      std::size(kFocusSlots),      "Focus",           "unlimited"},
+    {kPcEnabledSlots,  std::size(kPcEnabledSlots),  "PlayerControl",   "enabled"},
+    {kPcVehicleSlots,  std::size(kPcVehicleSlots),  "PlayerControl",   "vehicleEnabled"},
+    {kPcActivateSlots, std::size(kPcActivateSlots), "PlayerControl",   "activateMode"},
+    {kPcReleaseSlots,  std::size(kPcReleaseSlots),  "PlayerControl",   "releaseMode"},
+    {kCamEnabledSlots, std::size(kCamEnabledSlots), "NoForcedCam",     "enabled"},
+    {kCamVehicleSlots, std::size(kCamVehicleSlots), "NoForcedCam",     "suppressVehicleCam"},
+    {kCamCombatSlots,  std::size(kCamCombatSlots),  "NoForcedCam",     "suppressCombatCam"},
+    {kCamExitSlots,    std::size(kCamExitSlots),    "NoForcedCam",     "exitActiveCinematics"},
+    {kCamDiagSlots,    std::size(kCamDiagSlots),    "NoForcedCam",     "diagnostics"},
     {kJasonSlots,      std::size(kJasonSlots),      "CriminalProfile", "jasonLock"},
     {kLuciaSlots,      std::size(kLuciaSlots),      "CriminalProfile", "luciaLock"},
+    {kPhoneDndSlots,   std::size(kPhoneDndSlots),   "General",         "phoneDnd"},
 };
 static_assert(std::size(kSettingLayouts) == kPersistedSettingCount, "one layout per PersistedSetting");
 
@@ -937,6 +964,9 @@ bool persistedSettingValue(PersistedSetting setting, const KuroConfig& live, std
         return true;
     case PersistedSetting::NoForcedCamDiagnostics:
         out = live.cameraFix.diagnostics ? "true" : "false";
+        return true;
+    case PersistedSetting::PhoneDnd:
+        out = live.phoneDnd ? "true" : "false";
         return true;
     }
     return false;
@@ -1213,13 +1243,15 @@ std::string serializeUnifiedConfigText(const KuroConfig& cfg) {
     line("; Story Lock ALWAYS boots ON and is never persisted OFF.");
     line("; It gates No Forced Cam, Criminal Profile, and Unlock writes during missions/cutscenes/unknown state.");
     line("; PlayerControl, Focus, and Vehicle Hotwire Bypass stay independent of Story Lock.");
-    line("; Toggling Criminal Profile locks, PlayerControl, No Forced Cam, or Unlimited Focus in the menu saves that one line here automatically.");
+    line("; Toggling Criminal Profile locks, PlayerControl, No Forced Cam, Unlimited Focus, or Do Not Disturb in the menu saves that one line here automatically.");
     line("; Comments, key order, and hand-tuned values are kept. DevMode is changed by hand only.");
     line("");
     line("[General]");
     kv("hotkey", formatMenuHotkey(cfg.hotkey));
     kv("hotwireKey", formatMenuHotkey(cfg.hotwireKey),
        "Press while in/entering a vehicle (menu closed) to unlock doors, clear hotwire, and start engine (NONE disables)");
+    kv("phoneDnd", cfg.phoneDnd ? "true" : "false",
+       "Do Not Disturb: suppresses incoming calls via native goal context 0x61C1B6BF in free roam; zero hooks; bypassed by Story Lock; saved automatically");
     line("; DevMode reveals diagnostic dump/trace tools and in-progress experimental features (like Cyberpunk QuickHack/Sandevistan).");
     line("; INI-only: the menu never writes this line.");
     line("; WARNING: Don't report issues with this on unless told to do so.");
@@ -1230,6 +1262,12 @@ std::string serializeUnifiedConfigText(const KuroConfig& cfg) {
        "DevMode only: press in-game (menu closed) to start/stop surgical Pay 'n' Spray observer (NONE disables)");
     kv("cameraAutoGrab", cfg.cameraAutoGrab ? "true" : "false",
        "DevMode only: auto-capture -10s..+10s KuroCameraAuto_*.txt whenever cinematic/slow-mo triggers");
+    kv("phoneTraceEnabled", cfg.phoneTraceEnabled ? "true" : "false",
+       "DevMode only: explicit opt-in for PhoneTrace V3 (3 host-managed VISE hooks: H01/H06/H13; restart required)");
+    kv("phoneTraceKey", formatMenuHotkey(cfg.phoneTraceKey),
+       "DevMode only: press in-game (menu closed) to grab -10s..+15s phone trace into KuroPhoneTrace_*.txt (NONE disables)");
+    kv("phoneAutoGrab", cfg.phoneAutoGrab ? "true" : "false",
+       "DevMode only: auto-capture -10s..+15s KuroPhoneAuto_*.txt on player call ring or DnD block");
     line("");
     line("[PlayerControl]");
     line("; Default ON so PlayerControl is ready immediately; disable here or in-menu if needed (saved automatically).");
@@ -1487,6 +1525,7 @@ KuroConfig configForSave(const KuroConfig& lastDisk, const KuroConfig& live) {
     out.cameraFix.suppressCombatCam        = live.cameraFix.suppressCombatCam;
     out.cameraFix.exitActiveCinematics     = live.cameraFix.exitActiveCinematics;
     out.cameraFix.diagnostics              = live.cameraFix.diagnostics;
+    out.phoneDnd                           = live.phoneDnd;
     return out;
 }
 

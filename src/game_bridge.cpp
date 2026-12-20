@@ -78,6 +78,8 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         action.type == ActionType::DumpUnlockSnapshot ||
         action.type == ActionType::DumpVehicleInfo ||
         action.type == ActionType::TogglePaynSprayObserver ||
+        action.type == ActionType::TriggerPhoneTraceGrab ||
+        action.type == ActionType::TogglePhoneAutoGrab ||
         action.type == ActionType::DumpCameraSnapshot ||
         action.type == ActionType::ToggleCameraTraceRecord ||
         action.type == ActionType::ToggleCameraAutoGrab ||
@@ -318,6 +320,27 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         if (submodules_) {
             std::string fb;
             (void)submodules_->togglePaynSprayObserver(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::TriggerPhoneTraceGrab:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->triggerPhoneTraceGrab(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::TogglePhoneAutoGrab:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->togglePhoneAutoGrab(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::TogglePhoneDnd:
+        if (submodules_) {
+            std::string fb;
+            settingChanged = submodules_->togglePhoneDnd(fb);
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;

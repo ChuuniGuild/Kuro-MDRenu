@@ -1,4 +1,4 @@
-Kuro MDRenu v0.2.2 third-party notices
+Kuro MDRenu v0.2.3 third-party notices
 
 Kerosene v0.10.1-alpha
 Copyright (c) 2026 ACDevkit and the Kerosene contributors
@@ -22,7 +22,7 @@ Kuro MDRenu additions:
   lock-free diagnostics, and two-phase teardown.
 - Saved Vehicles (saved_vehicles): separate Kuro vehicle garage store (plugins\KuroSavedVehicles\vehicles.json) and async appearance spawner via VISE::_CREATE_VEHICLE;
   schema, batched appearance-restore flow, and isolated license-plate compatibility adapted from letilav0/VISE v0.6.2 (MIT License, Copyright (c) 2026 letilav0).
-- Tools & Unlocks: vehicle Hotwire Bypass, cleanroom Bank Account Unlock, and opt-in DevMode diagnostics / experimental vehicle registration.
+- Tools & Unlocks: vehicle Hotwire Bypass, cleanroom Bank Account Unlock, native personal vehicle registration (Register Current Car and Register High-End Car), live goal-context Do Not Disturb (zero hooks), and opt-in DevMode diagnostics.
 - Unified VISE C ABI 1.1–1.7 integration (v0.3.2–v0.6.2), Story Lock, input guard, coexistence checks,
   split target-image identity, strict config parser, and Win98 double-buffered overlay.
 

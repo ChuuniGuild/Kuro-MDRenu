@@ -2,7 +2,7 @@
 
 ## Project
 
-Kuro MDRenu v0.2.2
+Kuro MDRenu v0.2.3
 
 Created by **Chuuni**.
 
@@ -37,7 +37,7 @@ Upstream research and contributions credited by Kerosene include:
 - **PlayerControl 2.1.1** — original `PlayerControl.asi` by **HelixSnake**; integrated ragdoll/settle behavior, Gen-5 controls, Hold/Toggle mode, and vehicle physics control.
 - **No Forced Cam v0.2** (formerly CameraFix) — forced vehicle slow-mo and combat headshot killcam suppression, atomic near-relay detours, diagnostics, and safe teardown.
 - **Saved Vehicles** — separate Kuro vehicle save/respawn garage (`plugins\KuroSavedVehicles\vehicles.json`, completely separate from VISE's garage file and game saves); data schema, batched appearance restore, and isolated license-plate text compatibility adapted from **letilav0/VISE v0.6.2** (`garage_store.*`, `garage_menu.cpp`, `scarlett_runtime.cpp`, `vehicle_create.*`), Copyright (c) 2026 letilav0, under the MIT license (`LICENSE-VISE.txt`).
-- **Tools & Unlocks** — direct vehicle Hotwire Bypass, cleanroom Bank Account Unlock, and opt-in DevMode diagnostics / experimental vehicle registration.
+- **Tools & Unlocks** — direct vehicle Hotwire Bypass, cleanroom Bank Account Unlock, native personal vehicle registration (**Register Current Car** and **Register High-End Car**), live goal-context **Do Not Disturb** (zero hooks), and opt-in `DevMode` diagnostics.
 - **VISE integration** — C ABI 1.1–1.7 bridge (v0.3.2 / v0.4.0 / v0.5.x / v0.6.x), `.vise-hot` path resolution, lazy probing, unified input guard, coexistence checks, and Story Lock.
 
 ## Assets

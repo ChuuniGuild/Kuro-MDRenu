@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.2.3
 
-- Promoted **Register High-End Car** (hybrid locked-tracker removal + native Pay 'n' Spray `Method_155` registration) into standard **Tools & Unlocks** alongside **Register Current Car**, keeping `.txt` registration report file writes strictly gated behind `DevMode = true`.
-- Shared stale personal slot 0 detection across both **Register Current Car** and **Register High-End Car**, distinguishing an orphaned slot 0 entry (`byte44 = 0`, missing stored state) from an active parkable personal vehicle without modifying or deleting inventory.
+- Promoted **Do Not Disturb** out of `DevMode` into standard **Tools & Unlocks** (auto-persisted `[General] phoneDnd`, default `false`): suppresses incoming phone calls in free roam via the game's official incoming-call goal context (`0x61C1B6BF`) with zero binary hooks, live ON/OFF toggling without restarting, strict owner-thread tracking, verified engine cleanup on script death/session shutdown, per-PID hot-reload handoff, and automatic disengage under Story Lock while keeping phone apps, camera, and outgoing calls working.
+- Promoted **Register High-End Car** (locked-tracker removal + native Pay 'n' Spray `Method_155` registration) into standard **Tools & Unlocks** alongside **Register Current Car**, with shared stale personal slot 0 protection across both paths.
+- Extended **No Forced Cam** vehicle suppression to guard suspected stunt-jump camera `0xC413746F` in free roam using tick-cached `PED::IS_PED_IN_ANY_VEHICLE` occupancy (100 ms freshness; mission, cutscene, and character-swap guards remain enforced even with Story Lock off).
+- Hardened `DevMode = false` isolation across all diagnostic trace scanners: **PhoneTrace V3** (`H01`/`H06`/`H13`, including any leftover `KuroMDRenu-PhoneTrace.ini` file), **DevMode Camera Trace** 5-hook rolling observers & per-tick sampler, **Pay 'n' Spray Observer** 5 hooks, **Unlock Poll Observer**, and vehicle registration `.txt` report dumps stay 100% dormant with zero hooks, zero background writer threads, and zero background scanning unless `DevMode = true`.
 
 ## v0.2.2
 

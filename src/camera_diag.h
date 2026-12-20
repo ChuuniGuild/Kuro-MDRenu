@@ -64,6 +64,10 @@ struct CameraCallRecord {
     uint8_t        byte3F7       = 0u;
     uint8_t        byte3F9       = 0u;
     uint8_t        flagsValid    = 0u;
+    uint8_t        allowStop     = 0u;
+    cf::GuardState swap          = cf::GuardState::Unknown;
+    cf::JumpStory  jumpStory{};
+    uint32_t       forceFlag     = 0u;
     uint32_t       argU32        = 0u;  // modeHash / behaviourId
     uint32_t       argU32_2      = 0u;  // mode (r9d)
     uint32_t       argU32_3      = 0u;  // arg5 ([rsp+0x28])
@@ -261,6 +265,7 @@ struct CameraDiagSnapshot {
     cf::ExtendedCameraQuery queries{};
     cf::GuardState          cutsceneState        = cf::GuardState::Unknown;
     CameraMemoryDiag        mem{};
+    std::string             contextCensus{}; // Frozen only at dump, trigger and end.
 };
 
 struct CameraMgrByteDiff {
@@ -373,6 +378,8 @@ private:
 };
 
 // Pure SEH-guarded read-only memory reader (zero mutations, zero native calls).
+inline constexpr uint32_t kMaxCameraContexts = 64u;
+std::string captureCameraContextCensus(const CameraDiagSnapshot& snap);
 CameraMemoryDiag captureCameraMemoryDiag(uintptr_t imageBase) noexcept;
 
 // Pure state-diff comparator used by the camera trace sampler and offline tests.
