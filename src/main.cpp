@@ -1752,10 +1752,6 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             if (pollRecordingActive) {
                 (void)stopUnlockPollCapture(/*writeReport=*/false, ignoredFb);
             }
-            if (vehRegPnsDev.isBusy()) {
-                vehRegPnsDev.cancel("DevMode disabled on config reload");
-                host.log(VISE_LOG_WARN, "Kuro MDRenu [RegisterCarDev]: DevMode disabled on config reload — cancelled without writing report file");
-            }
             if (pnsObsActive || pnsHooksArmed || hasAnyPnsTrampoline()) {
                 (void)stopPaynSprayObserver(/*writeReport=*/false, /*teardownHooks=*/true, ignoredFb);
             }
@@ -2208,7 +2204,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         if (kuro::shouldWriteGamePnsRegReport(cfg.devMode, vehRegPns.session().hasBeforeSnap)) {
             vehRegPns.attachAfterSnapshot(captureVehicleDiagSnapNow());
             std::string filename;
-            if (kuro::writeGamePnsRegFile(std::filesystem::path(pluginDir), vehRegPns.session(), filename)) {
+            if (kuro::writeGamePnsRegFile(std::filesystem::path(pluginDir), cfg.devMode, vehRegPns.session(), filename)) {
                 feedbackOut = rawFb + " (" + filename + ")";
             } else {
                 feedbackOut = rawFb + " (report write failed)";
@@ -2227,7 +2223,7 @@ struct Runtime final : kuro::IIntegratedSubmodules {
                 vehRegPnsDev.attachAfterSnapshot(captureVehicleDiagSnapNow());
             }
             std::string filename;
-            if (kuro::pns_dev::writeDevRegFile(std::filesystem::path(pluginDir), vehRegPnsDev.session(), filename)) {
+            if (kuro::pns_dev::writeDevRegFile(std::filesystem::path(pluginDir), cfg.devMode, vehRegPnsDev.session(), filename)) {
                 feedbackOut = rawFb + " (" + filename + ")";
             } else {
                 feedbackOut = rawFb + " (report write failed)";
@@ -2235,8 +2231,8 @@ struct Runtime final : kuro::IIntegratedSubmodules {
         } else {
             feedbackOut = rawFb;
         }
-        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [RegisterCarDev]: " + feedbackOut);
-        showToast(ok ? "Car registered (Dev)" : kuro::shortRegRefusalToast(rawFb, true),
+        host.log(ok ? VISE_LOG_INFO : VISE_LOG_WARN, "Kuro MDRenu [RegisterHighEndCar]: " + feedbackOut);
+        showToast(ok ? "High-end car registered" : kuro::shortRegRefusalToast(rawFb, true),
                   nowMs, ok ? 2400u : 5000u);
     }
 
@@ -2312,19 +2308,14 @@ struct Runtime final : kuro::IIntegratedSubmodules {
 
     bool registerCurrentVehiclePnsDev(std::string& feedbackOut) override {
         const uint64_t nowMs = GetTickCount64();
-        if (!cfg.devMode) {
-            feedbackOut = "Enable DevMode = true to use Register Car - Native (Dev)";
-            showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
-            return false;
-        }
         if (service && service->isStoryBlocked()) {
-            feedbackOut = "Story Lock blocked Register Car - Native (Dev): mission/cutscene active or state unknown";
+            feedbackOut = "Story Lock blocked Register High-End Car: mission/cutscene active or state unknown";
             showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
             return false;
         }
         if (vehRegPns.isVmFaultLatched() || vehRegPnsDev.isVmFaultLatched()) {
             feedbackOut = "Script VM path is latched OFF after a prior fault — do NOT save; restart game";
-            host.log(VISE_LOG_WARN, "Kuro MDRenu [RegisterCarDev]: " + feedbackOut);
+            host.log(VISE_LOG_WARN, "Kuro MDRenu [RegisterHighEndCar]: " + feedbackOut);
             showToast(kuro::shortRegRefusalToast(feedbackOut, true), nowMs, 5000u);
             return false;
         }
@@ -2348,8 +2339,8 @@ struct Runtime final : kuro::IIntegratedSubmodules {
             return accepted;
         }
         feedbackOut = rawFb;
-        host.log(VISE_LOG_INFO, "Kuro MDRenu [RegisterCarDev]: " + feedbackOut);
-        showToast("Registering car (Dev)...", nowMs, 2000u);
+        host.log(VISE_LOG_INFO, "Kuro MDRenu [RegisterHighEndCar]: " + feedbackOut);
+        showToast("Registering high-end car...", nowMs, 2000u);
         return true;
     }
 
@@ -3082,7 +3073,7 @@ void VISE_CALL onScriptTick(void* user, double) {
                 }
             }
 
-            // DevMode isolated experimental Native (Dev) registration follow-up poll.
+            // High-end registration follow-up poll.
             if (!rt.vehRegPns.isBusy() && rt.vehRegPnsDev.isBusy()) {
                 bool pnsDevOk = false;
                 std::string pnsDevFb;
@@ -3333,8 +3324,8 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
             rt->vehRegPnsDev.cancel("Plugin unloading");
             if (kuro::shouldWriteGamePnsRegReport(rt->cfg.devMode, rt->vehRegPnsDev.session().hasBeforeSnap)) {
                 std::string devFile;
-                if (!kuro::pns_dev::writeDevRegFile(std::filesystem::path(rt->pluginDir), rt->vehRegPnsDev.session(), devFile))
-                    rt->host.log(VISE_LOG_WARN, "Native (Dev) cancellation report write failed");
+                if (!kuro::pns_dev::writeDevRegFile(std::filesystem::path(rt->pluginDir), rt->cfg.devMode, rt->vehRegPnsDev.session(), devFile))
+                    rt->host.log(VISE_LOG_WARN, "High-End cancellation report write failed");
             }
         }
         if (rt->pollRecordingActive || rt->unlockPollDetour.installed() || rt->unlockPollDetour.hasAllocatedTrampoline()) {

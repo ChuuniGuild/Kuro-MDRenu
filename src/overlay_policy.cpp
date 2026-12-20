@@ -140,6 +140,7 @@ std::string shortRegRefusalToast(const std::string& summary, bool isGamePns) {
     if (has("WARNING:") || has("already mutated") || has("reload backup save")) {
         return "Partial change - reload save";
     }
+    if (has("possible stale personal slot 0")) return "Stale slot? Use clean save";
     if (has("DevMode")) return "DevMode required";
     if (has("Forced interrupted")) return "Unverified - do NOT save";
     if (has("Story Lock")) return "Story Lock active";
@@ -298,7 +299,7 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Record Unlock Polls")        return "15s read-only observer on unlock polls.";
         if (label == "Dump Unlock Snapshot")       return "read-only unlock + inventory tree dump.";
         if (label == "Dump Vehicle Info")           return "read-only car flags + storage dump.";
-        if (label == "Register Car - Native (Dev)") return "dev copy of native Method_155 path (live untouched; backup!).";
+        if (label == "Register High-End Car") return "strip locked trackers and register natively. park first (empty slot 0).";
         if (label == "Pay 'n' Spray Observer")     return "surgical 5-hook tree-add tracer + F8 hotkey, zero lag.";
         if (label == "Unlock Engine")              return "18/18 anchors verified. i counted.";
         if (label == "Reload Config")              return "same ini, again. love that for us.";

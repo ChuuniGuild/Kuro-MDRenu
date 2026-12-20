@@ -613,6 +613,29 @@ void MenuModel::rebuild(const FeatureView& view) {
                             : "Registers your current street car as Jason's personal vehicle using the game's own Pay 'n' Spray storage script (free; strips removable street trackers automatically; park your current personal car in a garage first).",
                         canVehRegPns, -1, ActionType::RegisterCurrentVehiclePns, 0});
 
+        std::string vehRegPnsDevVal;
+        if (tu.vehicleRegPnsDevFaulted) {
+            vehRegPnsDevVal = "Faulted";
+        } else if (tu.vehicleRegPnsDevBusy) {
+            vehRegPnsDevVal = "Running...";
+        } else if (tu.vehicleRegPnsBusy) {
+            vehRegPnsDevVal = "Locked";
+        } else if (!tu.vehicleRegPnsDevReady) {
+            vehRegPnsDevVal = "Unavailable";
+        } else if (view.storyBlocked) {
+            vehRegPnsDevVal = "Blocked";
+        } else {
+            vehRegPnsDevVal = "Ready";
+        }
+        const bool canVehRegPnsDev =
+            tu.vehicleRegPnsDevReady && !tu.vehicleRegPnsDevFaulted && !anyRegBusy && !view.storyBlocked;
+        rows.push_back({RowKind::Action, "Register High-End Car",
+                        vehRegPnsDevVal,
+                        view.storyBlocked
+                            ? "Blocked by Story Lock (mission/cutscene/unknown)."
+                            : "Strips locked trackers and registers high-end cars using the game's native storage script. Park Jason's personal car first (slot 0 must be empty).",
+                        canVehRegPnsDev, -1, ActionType::RegisterCurrentVehiclePnsDev, 0});
+
         if (view.devMode) {
             if (kEnableLegacyDevDumps) {
                 std::string pollVal;
@@ -640,31 +663,6 @@ void MenuModel::rebuild(const FeatureView& view) {
                             std::string("DevMode: read-only Dump v5 (property garages 0x7802A00F, vehicle_storage, entity item binding, owner, transport flag 77, item+0x44, StoredVehicleState refs & twin candidates) into KuroVehicleInfo_*.txt. ") +
                                 kDevModeWarning,
                             true, -1, ActionType::DumpVehicleInfo, 0});
-
-            std::string vehRegPnsDevVal;
-            if (tu.vehicleRegPnsDevFaulted) {
-                vehRegPnsDevVal = "Faulted";
-            } else if (tu.vehicleRegPnsDevBusy) {
-                vehRegPnsDevVal = "Running...";
-            } else if (tu.vehicleRegPnsBusy) {
-                vehRegPnsDevVal = "Locked";
-            } else if (!tu.vehicleRegPnsDevReady) {
-                vehRegPnsDevVal = "Unavailable";
-            } else if (view.storyBlocked) {
-                vehRegPnsDevVal = "Blocked";
-            } else {
-                vehRegPnsDevVal = "Ready";
-            }
-            const bool canVehRegPnsDev =
-                tu.vehicleRegPnsDevReady && !tu.vehicleRegPnsDevFaulted && !anyRegBusy && !view.storyBlocked;
-            rows.push_back({RowKind::Action, "Register Car - Native (Dev)",
-                            vehRegPnsDevVal,
-                            view.storyBlocked
-                                ? std::string("Blocked by Story Lock (mission/cutscene/unknown). DevMode experimental copy of the native Game PnS storage script path (live Register Current Car stays untouched); writes KuroVehicleReg_NativeDev_*.txt. ") +
-                                      kDevModeWarning
-                                : std::string("DevMode experimental copy (BACKUP SAVE ONLY): isolated clone of the native Game PnS Method_155 registration path for future changes while keeping live Register Current Car untouched; writes KuroVehicleReg_NativeDev_*.txt. ") +
-                                      kDevModeWarning,
-                            canVehRegPnsDev, -1, ActionType::RegisterCurrentVehiclePnsDev, 0});
 
             std::string pnsVal;
             const std::string pnsKeyTag = tu.paynSprayObsKeyLabel.empty() ? "" : (" [" + tu.paynSprayObsKeyLabel + "]");

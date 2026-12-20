@@ -339,7 +339,7 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
     }
     bool registerCurrentVehiclePnsDev(std::string& feedbackOut) override {
         ++registerVehPnsDevCalls;
-        feedbackOut = "Car registered (Native Dev): item=0x207709B7";
+        feedbackOut = "Car registered (High-End): item=0x207709B7";
         return true;
     }
 
@@ -2385,20 +2385,20 @@ markPersist = true
     CHECK(model.rows[3].value == "Ready");
     CHECK(model.rows[3].enabled);
     CHECK(model.rows[3].detail.find(kuro::kDevModeWarning) == std::string::npos);
-    const std::size_t dumpVehIdx    = kuro::kEnableLegacyDevDumps ? 6u : 4u;
-    const std::size_t regPnsDevIdx  = kuro::kEnableLegacyDevDumps ? 7u : 5u;
+    const std::size_t dumpVehIdx    = kuro::kEnableLegacyDevDumps ? 7u : 5u;
+    const std::size_t regPnsDevIdx = 4u;
     if (kuro::kEnableLegacyDevDumps) {
-        CHECK(model.rows[4].label == "Record Unlock Polls");
-        CHECK(model.rows[4].value == "Recording (12s)");
-        CHECK(model.rows[5].label == "Dump Unlock Snapshot");
+        CHECK(model.rows[5].label == "Record Unlock Polls");
+        CHECK(model.rows[5].value == "Recording (12s)");
+        CHECK(model.rows[6].label == "Dump Unlock Snapshot");
     }
     CHECK(model.rows[dumpVehIdx].label == "Dump Vehicle Info");
     CHECK(model.rows[dumpVehIdx].value == "Write .txt");
     CHECK(model.rows[dumpVehIdx].detail.find(kuro::kDevModeWarning) != std::string::npos);
-    CHECK(model.rows[regPnsDevIdx].label == "Register Car - Native (Dev)");
+    CHECK(model.rows[regPnsDevIdx].label == "Register High-End Car");
     CHECK(model.rows[regPnsDevIdx].value == "Ready");
     CHECK(model.rows[regPnsDevIdx].enabled);
-    CHECK(model.rows[regPnsDevIdx].detail.find(kuro::kDevModeWarning) != std::string::npos);
+    CHECK(model.rows[regPnsDevIdx].detail.find(kuro::kDevModeWarning) == std::string::npos);
     for (const auto& row : model.rows) {
         CHECK(row.label != "Register Car - Forced (Exp)");
     }
@@ -2409,10 +2409,11 @@ markPersist = true
 
     subs.devMode = false;
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 6u);
+    CHECK(model.rows.size() == 7u);
     CHECK(model.rows[3].label == "Register Current Car");
-    CHECK(model.rows[4].label == "Unlock Engine");
-    CHECK(model.rows[5].label == "Reload Config");
+    CHECK(model.rows[4].label == "Register High-End Car");
+    CHECK(model.rows[5].label == "Unlock Engine");
+    CHECK(model.rows[6].label == "Reload Config");
     service.apply({kuro::ActionType::DumpVehicleInfo, 0, -1, 0, 0.0f}, model);
     CHECK(subs.dumpVehicleCalls == 1);
     CHECK(model.feedback.find("DevMode") != std::string::npos);
@@ -3537,7 +3538,7 @@ void testExperimentalVehicleRegistration() {
     CHECK(fullReg.vehicleRegVa(mm::kRvaVehIdToBindComp) == 0x1450DA490ull);
     CHECK(fullReg.vehicleRegVa(mm::kRvaVehBindSetter) == 0x145DE4A50ull);
 
-    // 2. DevMode + Story Lock gating for live Register Current Car & DevMode Register Car - Native (Dev)
+    // 2. Both registration actions respect Story Lock regardless of DevMode.
     FakeBridge bridge;
     FakeSubmodules subs;
     kuro::FeatureService service(bridge, &subs);
@@ -3545,15 +3546,19 @@ void testExperimentalVehicleRegistration() {
     model.open = true;
     model.page = kuro::Page::ToolsUnlocks;
 
-    // DevMode OFF: Native (Dev) hidden & refused; promoted Register Current Car visible & runs in free roam (Story Lock still gates it!)
+    // Standard menu: both actions visible and callable in free roam.
     subs.devMode = false;
     bridge.story = {true, false, false};
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 6u);
+    CHECK(model.rows.size() == 7u);
     CHECK(model.rows[3].label == "Register Current Car" && model.rows[3].value == "Ready" && model.rows[3].enabled);
-    service.apply({kuro::ActionType::RegisterCurrentVehiclePnsDev, 0, -1, 0, 0.0f}, model);
-    CHECK(subs.registerVehPnsDevCalls == 0);
-    CHECK(model.feedback.find("DevMode") != std::string::npos);
+    CHECK(model.rows[4].label == "Register High-End Car" && model.rows[4].value == "Ready" && model.rows[4].enabled);
+    CHECK(model.rows[4].action == kuro::ActionType::RegisterCurrentVehiclePnsDev);
+    CHECK(model.rows[4].detail.find("locked trackers") != std::string::npos);
+    CHECK(model.rows[4].detail.find("slot 0") != std::string::npos);
+    service.apply({model.rows[4].action, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.registerVehPnsDevCalls == 1);
+    CHECK(model.feedback.find("High-End") != std::string::npos);
     service.apply({kuro::ActionType::RegisterCurrentVehiclePns, 0, -1, 0, 0.0f}, model);
     CHECK(subs.registerVehPnsCalls == 1);
     CHECK(model.feedback.find("Car registered (Game PnS)") != std::string::npos);
@@ -3566,14 +3571,19 @@ void testExperimentalVehicleRegistration() {
     CHECK(subs.registerVehPnsCalls == 1);
     CHECK(model.feedback.find("Story Lock blocked") != std::string::npos);
 
+    CHECK(model.rows[4].value == "Blocked" && !model.rows[4].enabled);
+    service.apply({kuro::ActionType::RegisterCurrentVehiclePnsDev, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.registerVehPnsDevCalls == 1);
+    CHECK(model.feedback.find("Story Lock blocked Register High-End Car") != std::string::npos);
+
     // DevMode ON + Story Lock active (mission): both registration rows show Blocked & disabled; Forced row is retired
     subs.devMode = true;
     bridge.story = {true, true, false};
     model.rebuild(service.snapshot());
     const std::size_t regPnsIdx    = 3u;
-    const std::size_t regPnsDevIdx = kuro::kEnableLegacyDevDumps ? 7u : 5u;
+    const std::size_t regPnsDevIdx = 4u;
     CHECK(model.rows.size() == (kuro::kEnableLegacyDevDumps ? 11u : 9u));
-    CHECK(model.rows[regPnsDevIdx].label == "Register Car - Native (Dev)");
+    CHECK(model.rows[regPnsDevIdx].label == "Register High-End Car");
     CHECK(model.rows[regPnsDevIdx].value == "Blocked");
     CHECK(!model.rows[regPnsDevIdx].enabled);
     CHECK(model.rows[regPnsIdx].label == "Register Current Car");
@@ -3583,7 +3593,7 @@ void testExperimentalVehicleRegistration() {
     CHECK(subs.registerVehPnsCalls == 1);
     CHECK(model.feedback.find("Story Lock blocked") != std::string::npos);
     service.apply({kuro::ActionType::RegisterCurrentVehiclePnsDev, 0, -1, 0, 0.0f}, model);
-    CHECK(subs.registerVehPnsDevCalls == 0);
+    CHECK(subs.registerVehPnsDevCalls == 1);
     CHECK(model.feedback.find("Story Lock blocked") != std::string::npos);
 
     // DevMode ON + Busy / Mutual Exclusion / Faulted / Unavailable states disable rows cleanly
@@ -3621,8 +3631,8 @@ void testExperimentalVehicleRegistration() {
     CHECK(subs.registerVehPnsCalls == 2);
     CHECK(model.feedback.find("Car registered (Game PnS)") != std::string::npos);
     service.apply({kuro::ActionType::RegisterCurrentVehiclePnsDev, 0, -1, 0, 0.0f}, model);
-    CHECK(subs.registerVehPnsDevCalls == 1);
-    CHECK(model.feedback.find("Car registered (Native Dev)") != std::string::npos);
+    CHECK(subs.registerVehPnsDevCalls == 2);
+    CHECK(model.feedback.find("Car registered (High-End)") != std::string::npos);
 
     // 3. Road vehicle class filter (civilian road only; rejects boats/aircraft/trains/emergency/military)
     CHECK(kuro::isSupportedRoadVehicleClass(0));    // Compacts
@@ -4024,7 +4034,7 @@ void testWin98UiOverhaulHelpers() {
     CHECK(kuro::formatHitCounterDigits(1000480u) == "000480");
     CHECK(kuro::lookupKuroRowBlurb(kuro::Page::Home, "No Forced Cam", "fallback") == "the camera is drunk. i fix it.");
     CHECK(kuro::lookupKuroRowBlurb(kuro::Page::ToolsUnlocks, "Register Current Car", "fallback").find("personal") != std::string::npos);
-    CHECK(kuro::lookupKuroRowBlurb(kuro::Page::ToolsUnlocks, "Register Car - Native (Dev)", "fallback").find("Method_155") != std::string::npos);
+    CHECK(kuro::lookupKuroRowBlurb(kuro::Page::ToolsUnlocks, "Register High-End Car", "fallback").find("locked trackers") != std::string::npos);
     CHECK(kuro::lookupKuroRowBlurb(kuro::Page::Home, "Unknown Row", "my fallback") == "my fallback");
 
     // 3. 4x4 ordered Bayer 256/16-bit dithered gradient produces valid 6-level quantized RGB colors
@@ -6448,12 +6458,44 @@ void testVehicleRegGamePnsAlt() {
 
         std::string fb;
         CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, true, 1000u, fb));
-        CHECK(fb.find("Native v5.1") != std::string::npos && fakeVm.invokeCalls == 0 && ctrl.session().hasBeforeSnap);
+        CHECK(fb.find("Register High-End Car") != std::string::npos && fakeVm.invokeCalls == 0 && ctrl.session().hasBeforeSnap);
 
         g_pm.saveInProgress = true;
         CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 1000u, fb));
         CHECK(fb.find("save is currently in progress") != std::string::npos && fakeVm.invokeCalls == 0);
         g_pm.saveInProgress = false;
+
+        // Street registration must refuse a stale slot before any tracker or VM work.
+        auto staleSnap = makeSnap();
+        staleSnap.hasStoredRegistry = true;
+        staleSnap.storedRegistryCount = 1u;
+        staleSnap.storedEntries.resize(1u);
+        staleSnap.storedEntries.front().hasRawBytes = true;
+        staleSnap.storedEntries.front().stateId = 0x88888888u;
+        auto staleInv = inv;
+        auto& staleSlot = staleInv.slots.emplace_back();
+        staleSlot.slotHash = kuro::kSlotIdVehicle0;
+        staleSlot.found = staleSlot.hasVehMeta = true;
+        staleSlot.itemHash = 0x11223344u;
+        staleSlot.guidLo = 12u;
+        staleSlot.guidHi = 34u;
+        staleSlot.vehMetaWords[2] = kuro::kCharHashJason;
+        staleSlot.vehMetaWords[3] = 0x44445555u;
+        staleSlot.vehMetaWords[6] = 0x12345678u;
+        CHECK(!ctrl.beginRegistration(tgt, staleSnap, &staleInv, false, false, 1000u, fb));
+        CHECK(kuro::shortRegRefusalToast(fb, true) == "Stale slot? Use clean save");
+        CHECK(g_pm.trackerRemoveCalls == 0 && fakeVm.probeCalls == 0 && fakeVm.invokeCalls == 0);
+        CHECK(!kuro::shouldWriteGamePnsRegReport(false, ctrl.session().hasBeforeSnap));
+        CHECK(kuro::shouldWriteGamePnsRegReport(true, ctrl.session().hasBeforeSnap));
+        {
+            const auto dir = std::filesystem::temp_directory_path();
+            std::string name;
+            CHECK(!kuro::writeGamePnsRegFile(dir, false, ctrl.session(), name));
+            CHECK(name.empty());
+            CHECK(kuro::writeGamePnsRegFile(dir, true, ctrl.session(), name));
+            CHECK(name.rfind("KuroVehicleReg_GamePns_", 0u) == 0u);
+            CHECK(std::filesystem::remove(dir / name));
+        }
 
         fakeVm.nextProbe.inFlightCount = 1;
         CHECK(!ctrl.beginRegistration(tgt, makeSnap(), &inv, false, false, 1000u, fb));
@@ -7112,7 +7154,7 @@ void testNativeDevRegSandbox() {
     bool hadActive = false, hasGarage = false;
     uint32_t oldInst = 0u;
     std::string destErr;
-    CHECK(checkDevDestinationPreflight(snap, inv, kCharHashJason, 0u, hadActive, oldInst, hasGarage, destErr));
+    CHECK(checkGamePnsDestinationPreflight(snap, inv, kCharHashJason, 0u, hadActive, oldInst, hasGarage, destErr));
     CHECK(!hadActive && oldInst == 0u && destErr.empty());
 
     // Active Jason personal car triggers park-first refusal
@@ -7120,10 +7162,61 @@ void testNativeDevRegSandbox() {
     inv.slots[0].hasVehMeta = true;
     inv.slots[0].vehMetaWords[2] = kCharHashJason;
     inv.slots[0].vehMetaWords[3] = 0x44445555u;
-    CHECK(!checkDevDestinationPreflight(snap, inv, kCharHashJason, 0u, hadActive, oldInst, hasGarage, destErr));
+    CHECK(!checkGamePnsDestinationPreflight(snap, inv, kCharHashJason, 0u, hadActive, oldInst, hasGarage, destErr));
     CHECK(hadActive && oldInst == 0x44445555u && destErr.find("Park your current personal car") != std::string::npos);
     inv.slots[0].found = false;
     inv.slots[0].hasVehMeta = false;
+
+    // A retired direct-add can leave a real child with no stored state.
+    auto staleTree = inv;
+    auto& orphan = staleTree.slots[0];
+    orphan.found = orphan.hasVehMeta = true;
+    orphan.itemHash = 0x11223344u;
+    orphan.guidLo = 12u;
+    orphan.guidHi = 34u;
+    orphan.vehMetaWords[6] = 0x12345678u;
+    orphan.vehMetaWords[7] = 0x830u;
+    auto missingState = snap;
+    missingState.hasStoredRegistry = true;
+    missingState.storedRegistryCount = 1u;
+    missingState.storedEntries.resize(1u);
+    missingState.storedEntries[0].hasRawBytes = true;
+    missingState.storedEntries[0].stateId = 0x88888888u;
+    auto checkBlocked = [&](const VehicleInfoSnapshot& v, bool stale, uint32_t targetId = 0u) {
+        CHECK(!checkGamePnsDestinationPreflight(v, staleTree, kCharHashJason, targetId,
+                                            hadActive, oldInst, hasGarage, destErr));
+        CHECK(hadActive == !stale);
+        CHECK(shortRegRefusalToast(destErr, true) ==
+              (stale ? "Stale slot? Use clean save" : "Park personal car first"));
+    };
+    checkBlocked(missingState, true);
+    orphan.vehMetaWords[7] = 0x30u;
+    checkBlocked(missingState, true, orphan.vehInstId());
+    orphan.committedByte44 = 1u;
+    checkBlocked(missingState, false);
+    orphan.committedByte44 = 0u;
+    auto incomplete = missingState;
+    incomplete.storedEntries[0].stateId = orphan.vehStateId();
+    checkBlocked(incomplete, false);
+    incomplete.storedEntries[0].stateId = 0u;
+    checkBlocked(incomplete, false);
+    incomplete = missingState;
+    incomplete.storedEntries[0].hasRawBytes = false;
+    checkBlocked(incomplete, false);
+    incomplete = missingState;
+    ++incomplete.storedRegistryCount;
+    checkBlocked(incomplete, false);
+    checkBlocked(snap, false);
+    auto suv = orphan;
+    suv.slotHash = kSlotIdVehicle2;
+    suv.committedByte44 = 1u;
+    suv.vehMetaWords[3] = 0xD7D1FB9Eu;
+    suv.vehMetaWords[6] = missingState.storedEntries[0].stateId;
+    staleTree.slots.push_back(suv);
+    checkBlocked(missingState, false);
+    CHECK(oldInst == suv.vehInstId());
+    staleTree.slots.pop_back();
+    checkBlocked(missingState, true);
 
     // 3. Independent completion evaluator
     inv.slots[0].found = true;
@@ -7149,6 +7242,10 @@ void testNativeDevRegSandbox() {
     // 4. Fake host + fake VM invoker exercising async StrippingTracker -> Method_155 -> Fault latch + report file
     struct DevMockState {
         uint32_t trackerMod = 0xA8C8D702u;
+        bool     noSlotReturn = false;
+        bool     saving = false;
+        bool     removeError = false;
+        uint64_t removedHash = 0u;
         int      removeCalls = 0;
         int      probeCalls = 0;
         int      invokeCalls = 0;
@@ -7197,7 +7294,7 @@ void testNativeDevRegSandbox() {
             res.faulted     = g_devMock.faultOnInvoke;
             res.stateAfter  = g_devMock.faultOnInvoke ? 1u : 2u;
             res.detail      = g_devMock.faultOnInvoke
-                ? "SEH fault inside script_call(0x03DE1F10) — Native (Dev) path latched OFF; do NOT save"
+                ? "SEH fault inside script_call(0x03DE1F10) — High-End path latched OFF; do NOT save"
                 : "ok";
             return res;
         }
@@ -7219,15 +7316,18 @@ void testNativeDevRegSandbox() {
         ctx->return_count = 1u;
         ctx->returns[0] = 0ull;
         if (nativeId == kNatMiscIsSaveInProgress) {
-            ctx->returns[0] = 0ull;
+            ctx->returns[0] = g_devMock.saving;
         } else if (nativeId == kNatScriptGetIdOfThisThread) {
             ctx->returns[0] = 0x6ull;
         } else if (nativeId == kNatScriptGetHashOfThisScript) {
             ctx->returns[0] = 0x5B5EEFFEull;
         } else if (nativeId == kNatVehGetCurrentModInSlot) {
+            if (g_devMock.noSlotReturn) ctx->return_count = 0u;
             ctx->returns[0] = g_devMock.trackerMod;
         } else if (nativeId == kNatVehRemoveModItem) {
             ++g_devMock.removeCalls;
+            g_devMock.removedHash = ctx->arg_count == 3u ? ctx->args[2] : 0u;
+            if (g_devMock.removeError) return VISE_ERR_NOT_FOUND;
             // Remain non-zero on synchronous read so StrippingTracker async phase is exercised
         } else if (nativeId == kNatPlayerGetCharHash) {
             ctx->returns[0] = kCharHashJason;
@@ -7249,14 +7349,137 @@ void testNativeDevRegSandbox() {
     CHECK(!devCtrl.beginRegistration(fakeTarget, snap, &inv, false, /*touchedByOtherPath=*/true, 1000u, fb));
     CHECK(fb.find("already touched") != std::string::npos && g_devMock.removeCalls == 0);
 
-    // Locked high-end tracker refused cleanly
-    {
-        auto lockedSnap = snap;
-        g_devMock.trackerMod = 0xBCD8A25Fu;
-        CHECK(!devCtrl.beginRegistration(fakeTarget, lockedSnap, &inv, false, false, 1000u, fb));
-        CHECK(fb.find("locked high-end tracker") != std::string::npos && g_devMock.removeCalls == 0);
-        g_devMock.trackerMod = 0xA8C8D702u;
+    // The hybrid path must remove exactly one fitted runtime key. Storage
+    // hashes are sparse and never used as the removal argument.
+    static VehicleInfoSnapshot mid;
+    static PersonalVehicleSlotState midTree;
+    auto reader = [](VehicleInfoSnapshot& fresh, PersonalVehicleSlotState& tree) {
+        fresh = mid;
+        tree = midTree;
+    };
+    for (uint32_t key : {kTrackerModLockedA, kTrackerModLockedB}) {
+        auto locked = snap;
+        locked.storyKnown = locked.hasCharSwapFlag = true;
+        locked.targetVeh = veh;
+        locked.hasCurrentVehItem = true;
+        locked.currentVehItem = 0xC26DB349u;
+        locked.trackerModItem = key;
+        locked.hasScriptModItems = true;
+        locked.structs.anchorsMatched = locked.structs.hasInvComp = true;
+        locked.structs.invCompBoundKey = locked.currentVehItem;
+        locked.scriptModItemCount = locked.structs.invCompModCount = 3u;
+        locked.scriptModItems = locked.structs.invCompModItems = {1u, key, 2u};
+        const uint32_t storageKey = key == kTrackerModLockedA ? 0x2650B00Fu : 0xAC17B5F3u;
+        locked.structs.invCompStorageItems = {storageKey, 0x51520363u};
+        GamePnsDevRegController hybrid(&fakeHost, &invoker, reader);
+        g_devMock = {};
+        g_devMock.trackerMod = key;
+        auto reject = [&](const VehicleInfoSnapshot& v) {
+            CHECK(!hybrid.beginRegistration(fakeTarget, v, &inv, false, false, 1000u, fb));
+            CHECK(g_devMock.removeCalls == 0 && g_devMock.invokeCalls == 0);
+        };
+        reject(snap);
+        auto bad = locked;
+        bad.structs.invCompStorageItems.erase(bad.structs.invCompStorageItems.begin());
+        reject(bad);
+        bad = locked;
+        bad.structs.invCompModItems.pop_back();
+        reject(bad);
+        bad = locked;
+        bad.scriptModItems[0] = bad.structs.invCompModItems[0] = key;
+        reject(bad);
+        bad = locked;
+        bad.decorIneligible = {true, true, true, true, true};
+        reject(bad);
+        bad = locked;
+        bad.missionFlag = true;
+        reject(bad);
+        inv.slots[0].found = true;
+        reject(locked);
+        inv.slots[0].found = false;
+        auto staleLocked = locked;
+        staleLocked.hasStoredRegistry = true;
+        staleLocked.storedRegistryCount = missingState.storedRegistryCount;
+        staleLocked.storedEntries = missingState.storedEntries;
+        CHECK(!hybrid.beginRegistration(fakeTarget, staleLocked, &staleTree, false, false, 1000u, fb));
+        CHECK(fb.find("possible stale personal slot 0") != std::string::npos);
+        CHECK(shortRegRefusalToast(fb, true) == "Stale slot? Use clean save");
+        CHECK(!shouldWriteGamePnsRegReport(false, hybrid.session().hasBeforeSnap));
+        CHECK(shouldWriteGamePnsRegReport(true, hybrid.session().hasBeforeSnap));
+        CHECK(g_devMock.removeCalls == 0 && g_devMock.invokeCalls == 0 && g_devMock.probeCalls == 0);
+        g_devMock.removeError = true;
+        CHECK(!hybrid.beginRegistration(fakeTarget, locked, &inv, false, false, 1000u, fb));
+        CHECK(g_devMock.removeCalls == 1 && g_devMock.invokeCalls == 0);
+
+        auto start = [&]() {
+            g_devMock = {};
+            g_devMock.trackerMod = key;
+            midTree = inv;
+            mid = locked;
+            mid.trackerModItem = 0u;
+            mid.structs.invCompStorageItems = {0x51520363u};
+            mid.scriptModItemCount = mid.structs.invCompModCount = 2u;
+            mid.scriptModItems = mid.structs.invCompModItems = {2u, 1u};
+            CHECK(hybrid.beginRegistration(fakeTarget, locked, &inv, false, false, 1000u, fb));
+            CHECK(g_devMock.removeCalls == 1 && g_devMock.removedHash == key);
+            CHECK(hybrid.session().phase == GamePnsDevRegPhase::StrippingTracker);
+            CHECK(g_devMock.invokeCalls == 0);
+            g_devMock.trackerMod = 0u;
+        };
+        bool ok = false;
+        auto stopped = [&](uint64_t when, bool blocked = false) {
+            CHECK(hybrid.tickFollowUp(fakeTarget, when, blocked, ok, fb));
+            CHECK(!ok && !hybrid.isBusy() && !hybrid.session().vmCallAttempted);
+            CHECK(g_devMock.removeCalls == 1 && g_devMock.invokeCalls == 0);
+        };
+        start();
+        stopped(1200u, true);
+        start();
+        g_devMock.noSlotReturn = true;
+        stopped(1200u);
+        start();
+        g_devMock.trackerMod = 123u;
+        stopped(1200u);
+        start();
+        g_devMock.trackerMod = key;
+        stopped(3500u);
+        start();
+        mid.structs.invCompStorageItems.push_back(storageKey);
+        stopped(1200u);
+        start();
+        mid.structs.invCompStorageItems.clear();
+        stopped(1200u);
+        start();
+        mid.currentVeh.hi ^= 1u;
+        stopped(1200u);
+        start();
+        mid.scriptModItems[0] = mid.structs.invCompModItems[0] = 3u;
+        stopped(1200u);
+        start();
+        midTree.slots[0].found = true;
+        stopped(1200u);
+        start();
+        g_devMock.saving = true;
+        stopped(1200u);
+        start();
+        g_devMock.trackerMod = key;
+        CHECK(!hybrid.tickFollowUp(fakeTarget, 1200u, false, ok, fb));
+        CHECK(g_devMock.invokeCalls == 0);
+        g_devMock.trackerMod = 0u;
+        CHECK(!hybrid.tickFollowUp(fakeTarget, 1400u, false, ok, fb));
+        CHECK(hybrid.session().midVerified && hybrid.session().phase == GamePnsDevRegPhase::Polling);
+        CHECK(g_devMock.invokeCalls == 1 && g_devMock.removeCalls == 1);
+        CHECK(formatDevRegReport(hybrid.session()).find("MID SNAPSHOT") != std::string::npos);
+        hybrid.cancel("offline fixture");
     }
+    g_devMock = {};
+
+    // The high-end row requires empty slot 0 even without a locked tracker.
+    inv.slots[0].found = true;
+    CHECK(!devCtrl.beginRegistration(fakeTarget, snap, &inv, false, false, 1950u, fb));
+    CHECK(shortRegRefusalToast(fb, true) == "Park personal car first");
+    CHECK(g_devMock.removeCalls == 0 && g_devMock.invokeCalls == 0);
+    inv.slots[0].found = false;
 
     // Async tracker strip -> clears on poll -> invokes Method_155 -> enters Polling -> cancel works cleanly
     CHECK(devCtrl.beginRegistration(fakeTarget, snap, &inv, false, false, 2000u, fb));
@@ -7267,21 +7490,23 @@ void testNativeDevRegSandbox() {
     std::string tickFb;
     CHECK(!devCtrl.tickFollowUp(fakeTarget, 2150u, false, doneOk, tickFb));
     CHECK(g_devMock.invokeCalls == 1 && devCtrl.session().phase == GamePnsDevRegPhase::Polling);
-    devCtrl.cancel("DevMode disabled on config reload");
+    devCtrl.cancel("Plugin unloading");
     CHECK(!devCtrl.isBusy() && devCtrl.session().phase == GamePnsDevRegPhase::Failed);
 
     // Report formatter + NativeDev file prefix
     const std::string devRep = formatDevRegReport(devCtrl.session());
-    CHECK(devRep.find("Native Dev Sandbox") != std::string::npos);
+    CHECK(devRep.find("High-End") != std::string::npos);
     CHECK(devRep.find("path=NativeDev_Method155") != std::string::npos);
     const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
     std::string writtenName;
-    CHECK(writeDevRegFile(tmpDir, devCtrl.session(), writtenName));
+    CHECK(!writeDevRegFile(tmpDir, false, devCtrl.session(), writtenName));
+    CHECK(writtenName.empty());
+    CHECK(writeDevRegFile(tmpDir, true, devCtrl.session(), writtenName));
     CHECK(writtenName.rfind("KuroVehicleReg_NativeDev_", 0u) == 0u);
     std::error_code ec;
     (void)std::filesystem::remove(tmpDir / writtenName, ec);
 
-    // VM fault permanently latches Native (Dev) controller OFF for the session
+    // VM fault permanently latches High-End controller OFF for the session
     g_devMock.trackerMod = 0u;
     g_devMock.faultOnInvoke = true;
     auto cleanSnap = snap;

@@ -283,8 +283,7 @@ struct GamePnsRegSession {
 std::array<uint64_t, 14u> buildGamePnsMethod155Args(uintptr_t managerObjPtr,
                                                     const EntityHandle16& vehHandle) noexcept;
 
-// Checks whether an active personal car already exists and, if so, requires a verified property
-// garage container for activeCharHash AND persistentVehCount < 15 before letting func_3A8125 relocate it.
+// Both paths reject suspected stale slot 0, other active cars and full storage.
 bool checkGamePnsDestinationPreflight(const VehicleInfoSnapshot& snap,
                                       const PersonalVehicleSlotState& tree,
                                       uint32_t activeCharHash,
@@ -313,17 +312,18 @@ bool evaluateGamePnsCompletion(const PersonalVehicleSlotState& tree,
 
 std::string formatGamePnsRegReport(const GamePnsRegSession& session);
 
-// Registration report dumps (KuroVehicleReg_GamePns_*.txt) are strictly DevMode-only so regular users
+// Both registration report families are strictly DevMode-only so regular users
 // never get diagnostic .txt files written into their plugins folder on success or refusal/failure.
 inline constexpr bool shouldWriteGamePnsRegReport(bool devMode, bool hasBeforeSnap) noexcept {
     return devMode && hasBeforeSnap;
 }
 
 bool writeGamePnsRegFile(const std::filesystem::path& pluginDir,
+                         bool devMode,
                          const GamePnsRegSession& session,
                          std::string& filenameOut);
 
-// Alternate DevMode experimental registration controller invoking the game's own gamemodes.story000
+// Street-car registration controller invoking the game's own gamemodes.story000
 // Method_155 (func_3B079C) storage path via script_call (0x03DE1F10).
 class GamePnsRegController {
 public:
@@ -342,7 +342,7 @@ public:
                            const VehicleInfoSnapshot& beforeSnap,
                            const PersonalVehicleSlotState* preInspectedInv,
                            bool otherRegBusy,
-                           bool touchedByNativeV51,
+                           bool touchedByOtherPath,
                            uint64_t nowMs,
                            std::string& feedbackOut);
 

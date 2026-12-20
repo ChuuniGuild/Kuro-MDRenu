@@ -147,7 +147,6 @@ print(f'PE PASS exports={exports} imports={imports}')
 
 ## WIP / DevMode items
 - DevMode **Saved Vehicles** paint-job persistence is still WIP (spawns appear ahead of the player without forced driver-seat warping).
-- DevMode **Register Car - Native (Dev)** is an isolated experimental sandbox copy of the promoted **Register Current Car** (`Method_155`) path.
 - Seamless save-file changes without an observable player-entity or script-tick gap remain a known limitation of persisted Criminal Profile locks.
 "@
     Set-Content -LiteralPath (Join-Path $stage 'BUILD-REPORT.md') -Value $report -Encoding utf8
@@ -157,8 +156,8 @@ print(f'PE PASS exports={exports} imports={imports}')
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
     $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash
-    Add-Content -LiteralPath (Join-Path $root 'BUILD-REPORT.md') -Value "`n- ZIP SHA-256: $zipHash"
-    Add-Content -LiteralPath (Join-Path $stage 'BUILD-REPORT.md') -Value "`n- ZIP SHA-256: $zipHash"
+    [System.IO.File]::AppendAllText((Join-Path $root 'BUILD-REPORT.md'), "`n- ZIP SHA-256: $zipHash`n")
+    [System.IO.File]::AppendAllText((Join-Path $stage 'BUILD-REPORT.md'), "`n- ZIP SHA-256: $zipHash`n")
     Write-Output "PACKAGE PASS $zip"
     Write-Output "ASI SHA256 $asiHash"
     Write-Output "ZIP SHA256 $zipHash"

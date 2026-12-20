@@ -13,9 +13,7 @@
 
 namespace kuro::pns_dev {
 
-// Independent DevMode experimental copy of the live Game PnS (Method_155) vehicle registration path.
-// All future experimental modifications live here so the promoted live Register Current Car path
-// (src/vehicle_reg_pns.h/.cpp) stays completely isolated and untouched.
+// High-end registration. Keep the legacy diagnostic prefix for existing report readers.
 
 inline constexpr uint64_t kDevTimeoutMs             = 12000u;
 inline constexpr uint64_t kDevPollIntervalMs        = 250u;
@@ -48,6 +46,14 @@ struct GamePnsDevRegSession {
     bool                       hasGarageDest       = false;
     uint32_t                   trackerModBefore    = 0u;
     uint32_t                   trackerModAfter     = 0u;
+    bool                       hybrid = false;
+    uint32_t                   stripPolls = 0u;
+    bool                       immediateRead = false;
+    uint32_t                   immediateSlot = 0u;
+    bool                       midVerified = false;
+    VehicleInfoSnapshot        midSnap{};
+    bool                       finalRead = false;
+    uint32_t                   finalSlot = 0u;
     bool                       trackerRemoveCalled = false;
     bool                       trackerStillPresent = false;
     bool                       trackerDecorCleared = false;
@@ -79,18 +85,9 @@ struct GamePnsDevRegSession {
     void reset() noexcept { *this = {}; }
 };
 
-// Pure helpers (independent copies for DevMode experimentation; host-independent and unit-tested offline).
+// Pure helpers (host-independent and unit-tested offline).
 std::array<uint64_t, 14u> buildDevMethod155Args(uintptr_t managerObjPtr,
                                                 const EntityHandle16& vehHandle) noexcept;
-
-bool checkDevDestinationPreflight(const VehicleInfoSnapshot& snap,
-                                  const PersonalVehicleSlotState& tree,
-                                  uint32_t activeCharHash,
-                                  uint32_t targetVehInstId,
-                                  bool& hadActivePersonalOut,
-                                  uint32_t& oldPersonalInstIdOut,
-                                  bool& hasGarageDestOut,
-                                  std::string& reasonOut);
 
 bool evaluateDevCompletion(const PersonalVehicleSlotState& tree,
                            uint32_t activeCharHash,
@@ -109,14 +106,17 @@ bool evaluateDevCompletion(const PersonalVehicleSlotState& tree,
 std::string formatDevRegReport(const GamePnsDevRegSession& session);
 
 bool writeDevRegFile(const std::filesystem::path& pluginDir,
+                     bool devMode,
                      const GamePnsDevRegSession& session,
                      std::string& filenameOut);
 
-// Copied DevMode experimental registration controller invoking gamemodes.story000 Method_155 (func_3B079C).
+// High-end registration controller invoking gamemodes.story000 Method_155 (func_3B079C).
 class GamePnsDevRegController {
 public:
+    // Optional offline fixture for the fresh post-removal snapshot and destination.
+    using MidReader = void (*)(VehicleInfoSnapshot&, PersonalVehicleSlotState&);
     explicit GamePnsDevRegController(const vise_host_api_v1* rawHost,
-                                     IScriptVmInvoker* customInvoker = nullptr) noexcept;
+                                     IScriptVmInvoker* customInvoker = nullptr, MidReader reader = nullptr) noexcept;
 
     void ensureProbed() noexcept;
     bool isProbed() const noexcept { return probed_; }
@@ -151,6 +151,11 @@ public:
     bool callGetDecorIntIfExists(const EntityHandle16& veh, uint32_t decorHash, uint32_t& valueOut);
 
 private:
+    MidReader midReader_;
+    bool validateAndStart(const mm::TargetImageMatch& target, const VehicleInfoSnapshot& snap,
+                          const PersonalVehicleSlotState* tree, bool touchedByOtherPath,
+                          uint64_t nowMs, std::string& feedback, bool resume);
+    bool verifyStrip(const mm::TargetImageMatch& target, uint64_t nowMs, std::string& feedback);
     bool invokeMethod155Now(const mm::TargetImageMatch& target,
                             uint64_t nowMs,
                             std::string& feedbackOut);

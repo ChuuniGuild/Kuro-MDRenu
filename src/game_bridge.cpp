@@ -77,7 +77,6 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         action.type == ActionType::ToggleUnlockPollRecord ||
         action.type == ActionType::DumpUnlockSnapshot ||
         action.type == ActionType::DumpVehicleInfo ||
-        action.type == ActionType::RegisterCurrentVehiclePnsDev ||
         action.type == ActionType::TogglePaynSprayObserver ||
         action.type == ActionType::DumpCameraSnapshot ||
         action.type == ActionType::ToggleCameraTraceRecord ||
@@ -93,7 +92,9 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
     }
     if ((action.type == ActionType::RegisterCurrentVehiclePns ||
          action.type == ActionType::RegisterCurrentVehiclePnsDev) && storyBlocked()) {
-        model.setFeedback("Story Lock blocked Register Current Car: mission/cutscene active or state unknown");
+        model.setFeedback(action.type == ActionType::RegisterCurrentVehiclePnsDev
+            ? "Story Lock blocked Register High-End Car: mission/cutscene active or state unknown"
+            : "Story Lock blocked Register Current Car: mission/cutscene active or state unknown");
         return;
     }
     if (action.type == ActionType::SpawnSavedVehicle && storyBlocked()) {

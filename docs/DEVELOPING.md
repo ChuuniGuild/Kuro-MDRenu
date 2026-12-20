@@ -23,7 +23,7 @@ KuroMDRenu.asi (single VISE v0.6.0/v0.5.2/v0.5.0/v0.4.0/v0.3.2 DLL, zero ViceHoo
 │   ├── vehicle_diag.*    Read-only DevMode vehicle/storage/mods/KeysObj snapshot dumper
 │   ├── vehicle_reg.*     Shared vehicle-registration helpers (ItemDB, eligibility, slot/stored-state helpers) for active Method_155 paths (Forced button/runtime retired)
 │   ├── vehicle_reg_pns.* Live Register Current Car path (script VM 0x03DE1F10 -> gamemodes.story000::func_3B079C)
-│   ├── vehicle_reg_pns_dev.* Isolated DevMode Register Car - Native (Dev) clone of Method_155 path
+│   ├── vehicle_reg_pns_dev.* Register High-End Car (locked tracker removal and Method_155)
 │   ├── paynspray_diag.*  Read-only DevMode Pay 'n' Spray 65k surgical ring + 96B def sample formatter
 │   ├── camera_diag.*     DevMode camera state dumper + -10s..+10s auto-grabbing rolling call/window diff tracer
 │   ├── integration.*     PlayerControlHost + CameraFix status/scope adapters
@@ -210,12 +210,21 @@ and actual live dictionary membership were not measured.
 
 Historical note (retired): the DevMode `Register Car - Forced (Exp)` menu button
 and `Runtime::vehReg` wiring were retired in favor of the promoted live
-`Register Current Car` (`src/vehicle_reg_pns.h/.cpp`) and isolated DevMode
-`Register Car - Native (Dev)` (`src/vehicle_reg_pns_dev.h/.cpp`) paths, plus the
+`Register Current Car` (`src/vehicle_reg_pns.h/.cpp`) and
+`Register High-End Car` (`src/vehicle_reg_pns_dev.h/.cpp`) paths, plus the
 separate non-save-mutating `Saved Vehicles` garage (`src/saved_vehicles/`). The
 shared pure helper definitions in `src/vehicle_reg.h/.cpp` remain for the two
 active Method_155 registration paths.
 
-Live acceptance for `Register Current Car` and `Register Car - Native (Dev)`
+Both actions are standard Tools & Unlocks rows. They share
+`checkGamePnsDestinationPreflight` (including [stale slot detection](DEV-PERSONAL-SLOT.md)),
+Story Lock, mutual exclusion, cross-path handle checks and the VM fault latch.
+The locked-tracker path also requires empty slot 0 before removal and after
+[strip verification](DEV-TRACKER-REG.md). Both paths check the resulting
+inventory item and entity binding. Keep the legacy `NativeDev` diagnostic
+prefix. `shouldWriteGamePnsRegReport` requires DevMode and a before snapshot
+even for refused attempts. Changing DevMode must not cancel registration.
+
+Live acceptance for `Register Current Car` and `Register High-End Car`
 requires a green personal-vehicle icon, personal garage treatment, and respawn
 after save/reload; offline tests do not establish live runtime outcomes.

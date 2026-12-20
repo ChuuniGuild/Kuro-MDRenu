@@ -734,6 +734,22 @@ std::array<uint64_t, 14u> buildGamePnsMethod155Args(uintptr_t managerObjPtr,
     };
 }
 
+// A missing registry reference is diagnostic only. The script's free-slot
+// picker counts children independently of the active-personal lookup.
+static bool suspectStaleSlotZero(const VehicleInfoSnapshot& snap,
+                                 const PersonalVehicleSlotEntry& slot) {
+    if (slot.slotHash != kSlotIdVehicle0 || slot.vehOwnerChar() != kCharHashJason ||
+        slot.committedByte44 != 0u || !slot.guidValid() || !slot.itemHash ||
+        !slot.vehInstId() || isExclusiveStoryInstId(slot.vehInstId()) || !slot.vehStateId() ||
+        !snap.hasStoredRegistry || !snap.storedRegistryCount ||
+        snap.storedRegistryCount != snap.storedEntries.size()) {
+        return false;
+    }
+    return std::all_of(snap.storedEntries.begin(), snap.storedEntries.end(), [&](const auto& e) {
+        return e.hasRawBytes && e.stateId != 0u && e.stateId != slot.vehStateId();
+    });
+}
+
 bool checkGamePnsDestinationPreflight(const VehicleInfoSnapshot& snap,
                                       const PersonalVehicleSlotState& tree,
                                       uint32_t activeCharHash,
@@ -777,16 +793,30 @@ bool checkGamePnsDestinationPreflight(const VehicleInfoSnapshot& snap,
         }
     }
 
+    const PersonalVehicleSlotEntry* stale = nullptr;
     for (const auto& s : tree.slots) {
         if (!s.found || !s.hasVehMeta) continue;
         if (s.vehOwnerChar() != activeCharHash) continue;
+        if (suspectStaleSlotZero(snap, s)) {
+            stale = &s;
+            continue; // Look for a separate parkable car before reporting this blocker.
+        }
         const uint32_t existingInst = s.vehInstId();
         if (targetVehInstId != 0u && existingInst == targetVehInstId) {
-            continue;  // Idempotent re-register of same active personal car
+            continue;
         }
         hadActivePersonalOut = true;
         oldPersonalInstIdOut = existingInst;
         break;
+    }
+
+    if (!hadActivePersonalOut && stale) {
+        char buf[192]{};
+        std::snprintf(buf, sizeof(buf),
+                      "Refused: possible stale personal slot 0 (inst=0x%08X byte44=0 state=0x%08X missing). Use a clean pre-test save",
+                      stale->vehInstId(), stale->vehStateId());
+        reasonOut = buf;
+        return false;
     }
 
     if (!hadActivePersonalOut) {
@@ -802,11 +832,9 @@ bool checkGamePnsDestinationPreflight(const VehicleInfoSnapshot& snap,
         return true;
     }
 
-    // Park-first rule for initial live A/B verification (matches Native v5.1): refuse while active character
-    // still has a personal car in slotid_vehicle_* rather than exercising unverified auto-eviction on first run.
     char buf[240]{};
     std::snprintf(buf, sizeof(buf),
-                  "Refused: active character already has a personal car (inst=0x%08X). Park your current personal car in a garage first (park-first active for initial verification), then register",
+                  "Refused: active character already has a personal car (inst=0x%08X). Park your current personal car in a garage first (park-first active), then register",
                   oldPersonalInstIdOut);
     reasonOut = buf;
     return false;
@@ -1091,9 +1119,11 @@ std::string formatGamePnsRegReport(const GamePnsRegSession& s) {
 }
 
 bool writeGamePnsRegFile(const std::filesystem::path& pluginDir,
+                         bool devMode,
                          const GamePnsRegSession& session,
                          std::string& filenameOut) {
     filenameOut.clear();
+    if (!shouldWriteGamePnsRegReport(devMode, session.hasBeforeSnap)) return false;
     SYSTEMTIME st{};
     GetLocalTime(&st);
     const uint32_t seq = (session.runId != 0u) ? session.runId : (g_pnsReportFileSeq.fetch_add(1u) + 1u);
@@ -1331,7 +1361,7 @@ bool GamePnsRegController::beginRegistration(const mm::TargetImageMatch& target,
                                              const VehicleInfoSnapshot& beforeSnap,
                                              const PersonalVehicleSlotState* preInspectedInv,
                                              bool otherRegBusy,
-                                             bool touchedByNativeV51,
+                                             bool touchedByOtherPath,
                                              uint64_t nowMs,
                                              std::string& feedbackOut) {
     ensureProbed();
@@ -1375,8 +1405,8 @@ bool GamePnsRegController::beginRegistration(const mm::TargetImageMatch& target,
     if (vmFaultLatched_) {
         return failPreflight("Game PnS path is latched OFF after a prior script VM fault this session — do not save; restart game");
     }
-    if (touchedByNativeV51) {
-        return failPreflight("Refused: this vehicle was already touched by Native v5.1 in this session — test Game PnS on a fresh car/save");
+    if (touchedByOtherPath) {
+        return failPreflight("Refused: this vehicle was already touched by Register High-End Car in this session — test Game PnS on a fresh car/save");
     }
     if (!target.coreMatched || !target.vehicleDiagMatched || !target.vehicleRegMatched || !target.scriptVmMatched) {
         return failPreflight("Register Car (Game PnS) unavailable: required 1.0.2.1 script VM anchors did not match");
@@ -1574,7 +1604,7 @@ bool GamePnsRegController::beginRegistration(const mm::TargetImageMatch& target,
         }
     }
 
-    // Destination preflight: if an active personal car already exists, require a verified garage container & <15 cap.
+    // Destination preflight: reject stale slots, other personal vehicles and full storage.
     {
         std::string destErr;
         if (!checkGamePnsDestinationPreflight(beforeSnap, invBefore, activeCharHash, existingInstId,

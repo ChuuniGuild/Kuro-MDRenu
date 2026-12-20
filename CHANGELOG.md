@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Promoted **Register High-End Car** (hybrid locked-tracker removal + native Pay 'n' Spray `Method_155` registration) into standard **Tools & Unlocks** alongside **Register Current Car**, keeping `.txt` registration report file writes strictly gated behind `DevMode = true`.
+- Shared stale personal slot 0 detection across both **Register Current Car** and **Register High-End Car**, distinguishing an orphaned slot 0 entry (`byte44 = 0`, missing stored state) from an active parkable personal vehicle without modifying or deleting inventory.
+
 ## v0.2.2
 
 - Disabled `KuroVehicleReg_GamePns_*.txt` diagnostic report file dumps unless `DevMode = true`, preventing regular users' `plugins\` folder from filling with `.txt` files on registration refusals or failures (while keeping normal `vise.log` diagnostics intact).

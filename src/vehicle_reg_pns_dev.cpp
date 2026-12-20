@@ -1,5 +1,6 @@
 #include "vehicle_reg_pns_dev.h"
 #include "paynspray_diag.h"
+#include "game_bridge.h"
 
 #include <windows.h>
 #include <intrin.h>
@@ -661,11 +662,11 @@ public:
         invokeDevMethod155Seh(scriptCallVa, probe.ctxAddr, probe.storyModesProgram,
                               args.data(), static_cast<uint32_t>(args.size()), res);
         if (res.faulted) {
-            res.detail = "SEH fault inside script_call(0x03DE1F10) — Native (Dev) path latched OFF for session; do NOT save";
+            res.detail = "SEH fault inside script_call(0x03DE1F10) — High-End path latched OFF for session; do NOT save";
         } else if (res.stateAfter != 2u) {
             char buf[168]{};
             std::snprintf(buf, sizeof(buf),
-                          "script_call(0x03DE1F10) left ctx+0x10=%u (expected 2) — Native (Dev) path latched OFF; do NOT save",
+                          "script_call(0x03DE1F10) left ctx+0x10=%u (expected 2) — High-End path latched OFF; do NOT save",
                           static_cast<unsigned>(res.stateAfter));
             res.detail = buf;
         } else {
@@ -715,82 +716,6 @@ std::array<uint64_t, 14u> buildDevMethod155Args(uintptr_t managerObjPtr,
     };
 }
 
-bool checkDevDestinationPreflight(const VehicleInfoSnapshot& snap,
-                                  const PersonalVehicleSlotState& tree,
-                                  uint32_t activeCharHash,
-                                  uint32_t targetVehInstId,
-                                  bool& hadActivePersonalOut,
-                                  uint32_t& oldPersonalInstIdOut,
-                                  bool& hasGarageDestOut,
-                                  std::string& reasonOut) {
-    hadActivePersonalOut = false;
-    oldPersonalInstIdOut = 0u;
-    hasGarageDestOut     = false;
-    reasonOut.clear();
-
-    if (activeCharHash == 0u) {
-        reasonOut = "Refused: active character hash is zero";
-        return false;
-    }
-
-    const uint32_t expectedPropRoot =
-        (activeCharHash == kCharHashJason) ? kItemPropertyStorageJason :
-        (activeCharHash == kCharHashLucia) ? kItemPropertyStorageLucia : 0u;
-
-    bool inExpectedPropRoot = false;
-    uint32_t expectedPropDepth = 0u;
-    for (const auto& pn : snap.propertyGarageNodes) {
-        if (inExpectedPropRoot && pn.depth <= expectedPropDepth) {
-            inExpectedPropRoot = false;
-        }
-        if (expectedPropRoot != 0u && pn.itemHash == expectedPropRoot) {
-            inExpectedPropRoot = true;
-            expectedPropDepth  = pn.depth;
-            continue;
-        }
-        if (inExpectedPropRoot &&
-            (pn.itemHash == kItemPropertyGarageContainer ||
-             pn.slotHash == kSlotGaragePrimary ||
-             pn.slotHash == kSlotGarageSecondary ||
-             pn.slotHash == kSlotGarageVehicleList)) {
-            hasGarageDestOut = true;
-            break;
-        }
-    }
-
-    for (const auto& s : tree.slots) {
-        if (!s.found || !s.hasVehMeta) continue;
-        if (s.vehOwnerChar() != activeCharHash) continue;
-        const uint32_t existingInst = s.vehInstId();
-        if (targetVehInstId != 0u && existingInst == targetVehInstId) {
-            continue;
-        }
-        hadActivePersonalOut = true;
-        oldPersonalInstIdOut = existingInst;
-        break;
-    }
-
-    if (!hadActivePersonalOut) {
-        const uint32_t persistentCount = countPersistentOwnedVehicles(snap);
-        if (persistentCount >= 15u) {
-            char buf[192]{};
-            std::snprintf(buf, sizeof(buf),
-                          "Refused: persistent vehicle storage is at cap (%u/15) — free a garage slot before registering",
-                          persistentCount);
-            reasonOut = buf;
-            return false;
-        }
-        return true;
-    }
-
-    char buf[240]{};
-    std::snprintf(buf, sizeof(buf),
-                  "Refused: active character already has a personal car (inst=0x%08X). Park your current personal car in a garage first (park-first active), then register",
-                  oldPersonalInstIdOut);
-    reasonOut = buf;
-    return false;
-}
-
 bool evaluateDevCompletion(const PersonalVehicleSlotState& tree,
                            uint32_t activeCharHash,
                            uint32_t playerInvId,
@@ -832,11 +757,19 @@ bool evaluateDevCompletion(const PersonalVehicleSlotState& tree,
            bindRawHi == slot->guidHi;
 }
 
+// ItemDB records (stride 0x68): runtime key +0x50 -> storage key +0x20.
+// These are readback checks only. Never pass a storage key to REMOVE_MOD_ITEM.
+static uint32_t trackerStorageKey(uint32_t runtime) {
+    if (runtime == kTrackerModLockedA) return 0x2650B00Fu;
+    if (runtime == kTrackerModLockedB) return 0xAC17B5F3u;
+    return 0u;
+}
+
 std::string formatDevRegReport(const GamePnsDevRegSession& s) {
     std::ostringstream ss;
     char buf[768]{};
 
-    ss << "Kuro MDRenu Vehicle Registration Report (v0.2.2, Native Dev Sandbox)\n";
+    ss << "Kuro MDRenu Vehicle Registration Report (v0.2.2, High-End)\n";
     ss << "path=NativeDev_Method155 runId=" << s.runId
        << " phase=" << devPhaseName(s.phase)
        << " startedMs=" << s.startedAtMs
@@ -963,9 +896,19 @@ std::string formatDevRegReport(const GamePnsDevRegSession& s) {
                   s.observedBindMatch ? 1 : 0);
     ss << buf;
 
+    ss << "hybrid=" << s.hybrid
+       << " expectedTrackerStorage=0x" << std::hex << trackerStorageKey(s.trackerModBefore) << std::dec
+       << " immediateRead=" << s.immediateRead << " immediateSlot=0x" << std::hex << s.immediateSlot
+       << std::dec << " stripPolls=" << s.stripPolls << " midVerified=" << s.midVerified
+       << " finalRead=" << s.finalRead << " finalSlot=0x" << std::hex << s.finalSlot << std::dec << "\n";
     if (s.hasBeforeSnap) {
         ss << "\n================ BEFORE SNAPSHOT ================\n";
         ss << formatVehicleInfoReport(s.beforeSnap);
+    }
+    if (s.hybrid && s.trackerRemoveCalled) {
+        ss << "\n================ MID SNAPSHOT (pre-VM) ================\n";
+        if (s.midSnap.timestampMs || s.midSnap.currentVeh.valid()) ss << formatVehicleInfoReport(s.midSnap);
+        else ss << "No fresh snapshot available. See strip status and refusal above.\n";
     }
     if (s.hasAfterSnap) {
         ss << "\n================ AFTER SNAPSHOT ================\n";
@@ -975,9 +918,11 @@ std::string formatDevRegReport(const GamePnsDevRegSession& s) {
 }
 
 bool writeDevRegFile(const std::filesystem::path& pluginDir,
+                     bool devMode,
                      const GamePnsDevRegSession& session,
                      std::string& filenameOut) {
     filenameOut.clear();
+    if (!shouldWriteGamePnsRegReport(devMode, session.hasBeforeSnap)) return false;
     SYSTEMTIME st{};
     GetLocalTime(&st);
     const uint32_t seq = (session.runId != 0u) ? session.runId : (g_devReportFileSeq.fetch_add(1u) + 1u);
@@ -1002,8 +947,8 @@ bool writeDevRegFile(const std::filesystem::path& pluginDir,
 }
 
 GamePnsDevRegController::GamePnsDevRegController(const vise_host_api_v1* rawHost,
-                                                 IScriptVmInvoker* customInvoker) noexcept
-    : host_(rawHost),
+                                                 IScriptVmInvoker* customInvoker, MidReader reader) noexcept
+    : midReader_(reader), host_(rawHost),
       invoker_(customInvoker ? customInvoker : &defaultDevLiveVmInvoker()) {}
 
 bool GamePnsDevRegController::resolveExact(const char* name, uint64_t expectedHash) const noexcept {
@@ -1038,7 +983,7 @@ bool GamePnsDevRegController::callIsSaveInProgress(bool& savingOut) {
     savingOut = true;
     if (!caps_.isSaveInProgress || !host_.has_natives()) return false;
     vise::NativeCall c;
-    if (host_.invoke_native(kNatMiscIsSaveInProgress, c) != VISE_OK) return false;
+    if (host_.invoke_native(kNatMiscIsSaveInProgress, c) != VISE_OK || c.ctx.return_count == 0u) return false;
     savingOut = (c.return_u64(0u) & 0xFFull) != 0u;
     return true;
 }
@@ -1098,7 +1043,7 @@ bool GamePnsDevRegController::callGetCurrentModItemInSlot(const EntityHandle16& 
     vise::NativeCall c;
     c.push_handle({veh.lo, veh.hi});
     c.push_u64(static_cast<uint64_t>(slotHash));
-    if (host_.invoke_native(kNatVehGetCurrentModInSlot, c) != VISE_OK) return false;
+    if (host_.invoke_native(kNatVehGetCurrentModInSlot, c) != VISE_OK || c.ctx.return_count == 0u) return false;
     modItemOut = static_cast<uint32_t>(c.return_u64(0u) & 0xFFFFFFFFull);
     return true;
 }
@@ -1211,6 +1156,67 @@ void GamePnsDevRegController::cancel(const std::string& reason) {
     session_.summary = reason;
 }
 
+// The script list and fitted component contain runtime hashes. The compact
+// storage list omits null descriptors and cannot be indexed by runtime ordinal.
+static bool completeMods(const VehicleInfoSnapshot& v) {
+    const auto& st = v.structs;
+    return v.targetVeh == v.currentVeh && v.currentVeh.valid() &&
+           v.hasCurrentVehItem && v.currentVehItem != 0u &&
+           st.anchorsMatched && st.hasInvComp && st.invCompBoundKey == v.currentVehItem &&
+           st.invCompModCount != 0u && st.invCompModCount <= kVehDiagMaxCompMods &&
+           st.invCompModCount == st.invCompModItems.size() &&
+           v.hasScriptModItems && v.scriptModItemCount == v.scriptModItems.size() &&
+           v.scriptModItems == st.invCompModItems;
+}
+
+static bool hybridSafe(const VehicleInfoSnapshot& v) {
+    return v.storyKnown && !v.missionFlag && !v.cutsceneActive &&
+           v.hasCharSwapFlag && v.charSwapFlagByte == 0u &&
+           v.entityItemBinding.state() == EntityItemBindState::Unbound &&
+           v.hasActiveCharHash && v.activeCharHash == kCharHashJason &&
+           v.hasTrackerModItem && completeMods(v);
+}
+
+static bool onlyTrackerRemoved(const VehicleInfoSnapshot& before, const VehicleInfoSnapshot& mid) {
+    if (!hybridSafe(mid) || mid.trackerModItem != 0u ||
+        mid.currentVeh != before.currentVeh || mid.playerPed != before.playerPed ||
+        mid.playerInvId != before.playerInvId || mid.modelHash != before.modelHash ||
+        mid.currentVehItem != before.currentVehItem ||
+        mid.decorInstanceId.exists != before.decorInstanceId.exists ||
+        (mid.decorInstanceId.exists && mid.decorInstanceId.value != before.decorInstanceId.value)) {
+        return false;
+    }
+    auto storage = before.structs.invCompStorageItems;
+    std::erase(storage, trackerStorageKey(before.trackerModItem));
+    const auto& remaining = mid.structs.invCompStorageItems;
+    if (!std::is_permutation(storage.begin(), storage.end(), remaining.begin(), remaining.end())) return false;
+    auto expected = before.scriptModItems;
+    std::erase(expected, before.trackerModItem);
+    return std::is_permutation(expected.begin(), expected.end(),
+                               mid.scriptModItems.begin(), mid.scriptModItems.end());
+}
+
+bool GamePnsDevRegController::verifyStrip(const mm::TargetImageMatch& target, uint64_t nowMs,
+                                          std::string& feedback) {
+    auto& mid = session_.midSnap;
+    PersonalVehicleSlotState fixture{};
+    if (midReader_) {
+        midReader_(mid, fixture);
+    } else {
+        StoryState story{};
+        auto game = makeViseGameBridge(host_.get(), target);
+        if (game->ensureProbed()) (void)game->readStory(story);
+        std::vector<InventorySnapshotNode> nodes;
+        bool truncated = false;
+        std::string detail;
+        const bool loaded = GameUnlockBackend(target).captureInventorySnapshotEx(nodes, truncated, detail);
+        mid = VehicleDiagCapture(host_.get()).capture(target, session_.beforeSnap.storyLock,
+                                                       story, nodes, loaded, truncated);
+    }
+    // Re-run all guards against fresh data, including park-first and the VM probe.
+    return validateAndStart(target, mid, midReader_ ? &fixture : nullptr, false, nowMs, feedback, true);
+}
+
 bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& target,
                                                 const VehicleInfoSnapshot& beforeSnap,
                                                 const PersonalVehicleSlotState* preInspectedInv,
@@ -1224,6 +1230,14 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
         return false;
     }
 
+    return validateAndStart(target, beforeSnap, preInspectedInv, touchedByOtherPath, nowMs, feedbackOut, false);
+}
+
+bool GamePnsDevRegController::validateAndStart(const mm::TargetImageMatch& target,
+                                               const VehicleInfoSnapshot& beforeSnap,
+                                               const PersonalVehicleSlotState* preInspectedInv,
+                                               bool touchedByOtherPath, uint64_t nowMs,
+                                               std::string& feedbackOut, bool resume) {
     uint32_t resolvedActiveChar       = beforeSnap.hasActiveCharHash ? beforeSnap.activeCharHash : 0u;
     uint32_t resolvedTrackerModBefore = beforeSnap.hasTrackerModItem ? beforeSnap.trackerModItem : 0u;
     bool     hadActivePersonal        = false;
@@ -1232,6 +1246,12 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
     ScriptVmProbeResult vmProbe{};
 
     auto failPreflight = [&](std::string msg) -> bool {
+        if (resume) {
+            session_.phase = GamePnsDevRegPhase::Failed;
+            session_.summary = "Post-strip check: " + msg + " [reload backup save]";
+            feedbackOut = session_.summary;
+            return false;
+        }
         session_.reset();
         session_.runId              = nextRunId_++;
         session_.phase              = GamePnsDevRegPhase::Failed;
@@ -1248,6 +1268,7 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
         session_.oldPersonalInstId  = oldPersonalInstId;
         session_.hasGarageDest      = hasGarageDest;
         session_.trackerModBefore   = resolvedTrackerModBefore;
+        session_.hybrid             = isLockedTrackerMod(resolvedTrackerModBefore);
         session_.vmProbe            = vmProbe;
         session_.hasBeforeSnap      = true;
         session_.beforeSnap         = beforeSnap;
@@ -1257,19 +1278,19 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
     };
 
     if (vmFaultLatched_) {
-        return failPreflight("Native (Dev) path is latched OFF after a prior script VM fault this session — do not save; restart game");
+        return failPreflight("High-End path is latched OFF after a prior script VM fault this session — do not save; restart game");
     }
     if (touchedByOtherPath) {
         return failPreflight("Refused: this vehicle was already touched by another registration path in this session — test on a fresh car/save");
     }
     if (!target.coreMatched || !target.vehicleDiagMatched || !target.vehicleRegMatched || !target.scriptVmMatched) {
-        return failPreflight("Register Car - Native (Dev) unavailable: required 1.0.2.1 script VM anchors did not match");
+        return failPreflight("Register High-End Car unavailable: required 1.0.2.1 script VM anchors did not match");
     }
     if (!host_.has_natives()) {
-        return failPreflight("Register Car - Native (Dev) unavailable: live VISE natives not active");
+        return failPreflight("Register High-End Car unavailable: live VISE natives not active");
     }
     if (!caps_.isSaveInProgress || !caps_.getInfoForItemEnt || !caps_.decorGetInt || !caps_.playerGetCharHash) {
-        return failPreflight("Refused: required Native (Dev) verification natives unavailable — failing closed");
+        return failPreflight("Refused: required High-End verification natives unavailable — failing closed");
     }
     {
         bool saving = true;
@@ -1298,7 +1319,7 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
         return failPreflight("Could not read current vehicle model hash");
     }
     if (!beforeSnap.hasVehClass || !isSupportedRoadVehicleClass(beforeSnap.vehClass)) {
-        return failPreflight("Register Car - Native (Dev) supports civilian road vehicles only (boats/aircraft/trains/emergency excluded)");
+        return failPreflight("Register High-End Car supports civilian road vehicles only (boats/aircraft/trains/emergency excluded)");
     }
     if (!beforeSnap.hasDriveable || !beforeSnap.driveable) {
         return failPreflight(beforeSnap.hasDriveable
@@ -1393,16 +1414,33 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
 
     uint32_t preTrackerMod = 0u;
     const bool hasPreTracker = callGetCurrentModItemInSlot(beforeSnap.currentVeh, kVehSlotTracker, preTrackerMod);
-    if (!hasPreTracker && !beforeSnap.hasTrackerModItem) {
-        return failPreflight("Refused: could not probe vehicle tracker slot (0x8C570222) — failing closed");
-    }
     const uint32_t effectivePreTracker = hasPreTracker ? preTrackerMod : beforeSnap.trackerModItem;
     resolvedTrackerModBefore           = effectivePreTracker;
-    if (isLockedTrackerMod(effectivePreTracker)) {
-        char buf[128]{};
-        std::snprintf(buf, sizeof(buf),
-                      "Refused: vehicle has a locked high-end tracker (0x%08X)", effectivePreTracker);
-        return failPreflight(buf);
+    if (!hasPreTracker || effectivePreTracker == 0xFFFFFFFFu || !beforeSnap.hasTrackerModItem ||
+        beforeSnap.trackerModItem != effectivePreTracker) {
+        return failPreflight("Refused: tracker slot unavailable or changed during preflight");
+    }
+    const bool hybrid = isLockedTrackerMod(effectivePreTracker);
+    const auto& stored = beforeSnap.structs.invCompStorageItems;
+    const auto lockedStorage = std::count(stored.begin(), stored.end(), trackerStorageKey(kTrackerModLockedA)) +
+                               std::count(stored.begin(), stored.end(), trackerStorageKey(kTrackerModLockedB));
+    if (!hybrid && (lockedStorage || std::any_of(beforeSnap.scriptModItems.begin(), beforeSnap.scriptModItems.end(), isLockedTrackerMod) ||
+                    std::any_of(beforeSnap.structs.invCompModItems.begin(), beforeSnap.structs.invCompModItems.end(), isLockedTrackerMod))) {
+        return failPreflight("Refused: fitted locked tracker conflicts with slot");
+    }
+    if (resume && !onlyTrackerRemoved(session_.beforeSnap, beforeSnap)) {
+        return failPreflight("Refused: vehicle, story, binding or fitted mods changed beyond tracker removal");
+    }
+    if (hybrid && (lockedStorage != 1 || std::count(stored.begin(), stored.end(),
+                                                    trackerStorageKey(effectivePreTracker)) != 1)) {
+        return failPreflight("Refused: missing or conflicting storage counterpart for locked tracker");
+    }
+    if (hybrid && (!target.unlockMatched || !hybridSafe(beforeSnap) ||
+                   std::count_if(beforeSnap.scriptModItems.begin(), beforeSnap.scriptModItems.end(),
+                                 isLockedTrackerMod) != 1 ||
+                   std::count(beforeSnap.scriptModItems.begin(), beforeSnap.scriptModItems.end(),
+                              effectivePreTracker) != 1)) {
+        return failPreflight("Refused: locked tracker requires a safe unbound vehicle and matching complete mod lists");
     }
 
     uint32_t activeCharHash = resolvedActiveChar;
@@ -1412,7 +1450,7 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
     }
     if (activeCharHash != kCharHashJason) {
         if (activeCharHash == kCharHashLucia) {
-            return failPreflight("Refused: Register Car - Native (Dev) currently supports Jason only (Lucia slotid_vehicle_1 is protected)");
+            return failPreflight("Refused: Register High-End Car currently supports Jason only (Lucia slotid_vehicle_1 is protected)");
         }
         char buf[128]{};
         std::snprintf(buf, sizeof(buf),
@@ -1459,10 +1497,15 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
 
     {
         std::string destErr;
-        if (!checkDevDestinationPreflight(beforeSnap, invBefore, activeCharHash, existingInstId,
-                                          hadActivePersonal, oldPersonalInstId, hasGarageDest, destErr)) {
+        if (!checkGamePnsDestinationPreflight(beforeSnap, invBefore, activeCharHash, existingInstId,
+                                              hadActivePersonal, oldPersonalInstId, hasGarageDest, destErr)) {
             return failPreflight(destErr);
         }
+    }
+
+    if (std::any_of(invBefore.slots.begin(), invBefore.slots.end(),
+            [](const auto& slot) { return slot.found && slot.slotHash == kSlotIdVehicle0; })) {
+        return failPreflight("Park your current personal car first (Register High-End Car requires empty slot 0)");
     }
 
     uint32_t expectedThreadId   = 0u;
@@ -1475,6 +1518,12 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
     if (!vmProbe.readyForCall(activeCharHash)) {
         return failPreflight(std::string("Refused (script VM preflight): ") +
                              (vmProbe.detail.empty() ? "VM or manager singleton not ready" : vmProbe.detail));
+    }
+
+    if (resume) {
+        session_.midVerified = true;
+        session_.hotwireCleared = callSetVehicleNeedsToBeHotwired(session_.vehHandle, false);
+        return invokeMethod155Now(target, nowMs, feedbackOut);
     }
 
     session_.reset();
@@ -1491,6 +1540,7 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
     session_.hadActivePersonal  = hadActivePersonal;
     session_.oldPersonalInstId  = oldPersonalInstId;
     session_.hasGarageDest      = hasGarageDest;
+    session_.hybrid             = hybrid;
     session_.trackerModBefore   = effectivePreTracker;
     session_.vmProbe            = vmProbe;
     session_.hasBeforeSnap      = true;
@@ -1508,10 +1558,23 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
             feedbackOut      = session_.summary;
             return false;
         }
-        if (!callGetCurrentModItemInSlot(session_.vehHandle, kVehSlotTracker, session_.trackerModAfter)) {
-            session_.trackerModAfter = session_.trackerModBefore;
+        session_.immediateRead = callGetCurrentModItemInSlot(session_.vehHandle, kVehSlotTracker,
+                                                              session_.immediateSlot);
+        session_.trackerModAfter = session_.immediateRead ? session_.immediateSlot : session_.trackerModBefore;
+        session_.trackerStillPresent = session_.trackerModAfter != 0u;
+    }
+    if (hybrid) {
+        if (!session_.immediateRead || (session_.immediateSlot != 0u && session_.immediateSlot != effectivePreTracker)) {
+            session_.phase = GamePnsDevRegPhase::Failed;
+            session_.summary = "Tracker unreadable or replaced immediately after removal [reload backup save]";
+            feedbackOut = session_.summary;
+            return false;
         }
-        session_.trackerStillPresent = (session_.trackerModAfter != 0u);
+        // Never infer success from a void native or a same-frame slot read.
+        session_.phase = GamePnsDevRegPhase::StrippingTracker;
+        session_.summary = "Verifying locked tracker removal before registration";
+        feedbackOut = session_.summary;
+        return true;
     }
     session_.trackerDecorCleared = callSetDecorBoolIfExists(session_.vehHandle, kDecorVehForceTracker, false);
     session_.hotwireCleared      = callSetVehicleNeedsToBeHotwired(session_.vehHandle, false);
@@ -1521,7 +1584,7 @@ bool GamePnsDevRegController::beginRegistration(const mm::TargetImageMatch& targ
         session_.lastPollAtMs = nowMs;
         char buf[160]{};
         std::snprintf(buf, sizeof(buf),
-                      "Removing street tracker 0x%08X before registering (Native Dev)...",
+                      "Removing street tracker 0x%08X before registering (High-End)...",
                       session_.trackerModBefore);
         session_.summary = buf;
         feedbackOut      = session_.summary;
@@ -1560,11 +1623,11 @@ bool GamePnsDevRegController::invokeMethod155Now(const mm::TargetImageMatch& tar
         vmFaultLatched_ = true;
         session_.phase  = GamePnsDevRegPhase::Failed;
         if (session_.vmInvoke.detail.empty()) {
-            session_.summary = "script_call(0x03DE1F10) failed — Native (Dev) path latched OFF; do NOT save";
+            session_.summary = "script_call(0x03DE1F10) failed — High-End path latched OFF; do NOT save";
         } else if (session_.vmInvoke.detail.find("do NOT save") != std::string::npos) {
             session_.summary = session_.vmInvoke.detail;
         } else {
-            session_.summary = session_.vmInvoke.detail + " — Native (Dev) path latched OFF; do NOT save";
+            session_.summary = session_.vmInvoke.detail + " — High-End path latched OFF; do NOT save";
         }
         feedbackOut = session_.summary;
         return false;
@@ -1575,7 +1638,7 @@ bool GamePnsDevRegController::invokeMethod155Now(const mm::TargetImageMatch& tar
     session_.lastPollAtMs = nowMs;
     char buf[224]{};
     std::snprintf(buf, sizeof(buf),
-                  "Native (Dev) Method_155 invoked (mgr=0x%llX, state=2); polling for inventory commit + bind...",
+                  "High-End Method_155 invoked (mgr=0x%llX, state=2); polling for inventory commit + bind...",
                   static_cast<unsigned long long>(session_.vmProbe.managerObjPtr));
     session_.summary = buf;
     feedbackOut      = session_.summary;
@@ -1591,10 +1654,17 @@ bool GamePnsDevRegController::tickFollowUp(const mm::TargetImageMatch& target,
     feedbackOut.clear();
     if (!session_.active()) return false;
 
+    if (session_.hybrid && (!target.coreMatched || !target.vehicleDiagMatched ||
+                            !target.vehicleRegMatched || !target.scriptVmMatched || !target.unlockMatched)) {
+        session_.phase = GamePnsDevRegPhase::Failed;
+        session_.summary = "Hybrid anchors unavailable; do NOT save, reload backup";
+        feedbackOut = session_.summary;
+        return true;
+    }
     if (session_.phase == GamePnsDevRegPhase::StrippingTracker) {
         if (storyBlocked) {
             session_.phase   = GamePnsDevRegPhase::Failed;
-            session_.summary = "Story Lock interrupted Native (Dev) tracker removal before VM call [WARNING: tracker/decor/hotwire already mutated; reload backup save]";
+            session_.summary = "Story Lock interrupted High-End tracker removal before VM call [WARNING: tracker/decor/hotwire already mutated; reload backup save]";
             feedbackOut      = session_.summary;
             return true;
         }
@@ -1614,13 +1684,24 @@ bool GamePnsDevRegController::tickFollowUp(const mm::TargetImageMatch& target,
             return true;
         }
 
+        ++session_.stripPolls;
         uint32_t curTracker = session_.trackerModBefore;
-        if (!callGetCurrentModItemInSlot(session_.vehHandle, kVehSlotTracker, curTracker)) {
-            curTracker = session_.trackerModBefore;
+        const bool read = callGetCurrentModItemInSlot(session_.vehHandle, kVehSlotTracker, curTracker);
+        if (!read) curTracker = session_.trackerModBefore;
+        if (session_.hybrid && (!read || (curTracker && curTracker != session_.trackerModBefore) ||
+            nowMs < session_.startedAtMs || nowMs - session_.startedAtMs >= kDevTrackerStripTimeoutMs)) {
+            session_.phase = GamePnsDevRegPhase::Failed;
+            session_.trackerModAfter = curTracker;
+            session_.summary = !read ? "Tracker unreadable" :
+                curTracker && curTracker != session_.trackerModBefore ? "Tracker replaced" : "Tracker removal timeout";
+            session_.summary += " before Method_155 [reload backup save]";
+            feedbackOut = session_.summary;
+            return true;
         }
         session_.trackerModAfter     = curTracker;
         session_.trackerStillPresent = (curTracker != 0u);
         if (!session_.trackerStillPresent) {
+            if (session_.hybrid) return !verifyStrip(target, nowMs, feedbackOut);
             const bool invoked = invokeMethod155Now(target, nowMs, feedbackOut);
             if (!invoked) {
                 completedOkOut = false;
@@ -1646,7 +1727,7 @@ bool GamePnsDevRegController::tickFollowUp(const mm::TargetImageMatch& target,
 
     if (storyBlocked) {
         session_.phase   = GamePnsDevRegPhase::Failed;
-        session_.summary = "Story Lock interrupted Native (Dev) registration poll [WARNING: Method_155 already invoked; async commit may still land — reload backup save]";
+        session_.summary = "Story Lock interrupted High-End registration poll [WARNING: Method_155 already invoked; async commit may still land — reload backup save]";
         feedbackOut      = session_.summary;
         return true;
     }
@@ -1696,11 +1777,21 @@ bool GamePnsDevRegController::tickFollowUp(const mm::TargetImageMatch& target,
                                        session_.observedGuidLo,
                                        session_.observedGuidHi)) {
         session_.observedBindMatch = true;
+        if (session_.hybrid) {
+            session_.finalRead = callGetCurrentModItemInSlot(session_.vehHandle, kVehSlotTracker, session_.finalSlot);
+            const auto* bound = tree.findModifiableByInstId(liveInstId);
+            if (!bound || bound->hasChildSlot(kVehSlotTracker) || !session_.finalRead || session_.finalSlot != 0u) {
+                session_.phase = GamePnsDevRegPhase::Failed;
+                session_.summary = "Bound but tracker returned or unreadable; do NOT save, reload backup";
+                feedbackOut = session_.summary;
+                return true;
+            }
+        }
         session_.phase             = GamePnsDevRegPhase::Completed;
         completedOkOut             = true;
         char buf[256]{};
         std::snprintf(buf, sizeof(buf),
-                      "Car registered (Native Dev): %s item=0x%08X inst=0x%08X state=0x%08X bind=1 polls=%u",
+                      "Car registered (High-End): %s item=0x%08X inst=0x%08X state=0x%08X bind=1 polls=%u",
                       personalVehicleSlotName(session_.observedSlotHash),
                       session_.observedItemHash,
                       session_.observedInstId,
@@ -1716,7 +1807,7 @@ bool GamePnsDevRegController::tickFollowUp(const mm::TargetImageMatch& target,
         completedOkOut = false;
         char buf[320]{};
         std::snprintf(buf, sizeof(buf),
-                      "Native (Dev) poll timed out after %ums (inst=0x%08X slot=%s bindInv=0x%08X) — registration unconfirmed (reload backup save)",
+                      "High-End poll timed out after %ums (inst=0x%08X slot=%s bindInv=0x%08X) — registration unconfirmed (reload backup save)",
                       static_cast<unsigned>(kDevTimeoutMs),
                       session_.observedInstId,
                       personalVehicleSlotName(session_.observedSlotHash),

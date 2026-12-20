@@ -86,11 +86,11 @@ public:
         return false;
     }
     virtual bool registerCurrentVehiclePns(std::string& feedbackOut) {
-        feedbackOut = "Alternate Game PnS vehicle registration unavailable";
+        feedbackOut = "Register Current Car unavailable";
         return false;
     }
     virtual bool registerCurrentVehiclePnsDev(std::string& feedbackOut) {
-        feedbackOut = "DevMode Native vehicle registration unavailable";
+        feedbackOut = "Register High-End Car unavailable";
         return false;
     }
     virtual bool togglePaynSprayObserver(std::string& feedbackOut) {
