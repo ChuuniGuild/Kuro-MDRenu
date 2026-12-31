@@ -25,9 +25,11 @@ constexpr uint32_t actionHash(std::string_view name) noexcept {
     return hash + (hash << 15);
 }
 
-// VISE 0.6.2 trainer menu actions. Leave look, steering and pause alone.
+// VISE trainer/console menu actions (including Pause so Esc never opens the Pause Menu
+// while Kuro MDRenu is open). Leave look and steering alone.
 constexpr uint32_t kMenuActions[] = {
     actionHash("INPUT_PHONE"), actionHash("INPUT_CELLPHONE_CANCEL"),
+    actionHash("INPUT_FRONTEND_PAUSE"), actionHash("INPUT_FRONTEND_PAUSE_ALTERNATE"),
     actionHash("INPUT_GAME_MENU_UP"), actionHash("INPUT_GAME_MENU_DOWN"),
     actionHash("INPUT_GAME_MENU_LEFT"), actionHash("INPUT_GAME_MENU_RIGHT"),
     actionHash("INPUT_GAME_MENU_ACCEPT"), actionHash("INPUT_GAME_MENU_CANCEL"),
@@ -47,11 +49,25 @@ constexpr uint32_t kMenuActions[] = {
     actionHash("INPUT_VEH_EXIT"), actionHash("INPUT_VEH_HORN"), actionHash("INPUT_VEH_HANDBRAKE"),
 };
 
+// Narrow action subset kept disabled during the bounded post-close Esc/Backspace latch so
+// closing the menu never leaks into the Pause Menu while movement/steering resume immediately.
+constexpr uint32_t kPostCloseBackActions[] = {
+    actionHash("INPUT_FRONTEND_PAUSE"),
+    actionHash("INPUT_FRONTEND_PAUSE_ALTERNATE"),
+    actionHash("INPUT_FRONTEND_CANCEL"),
+    actionHash("INPUT_GAME_MENU_CANCEL"),
+};
+
+bool isBackKeyPhysicallyDown() noexcept {
+    return ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) ||
+           ((GetAsyncKeyState(VK_BACK) & 0x8000) != 0);
+}
+
 using GetAsyncKeyStateFn = SHORT(WINAPI*)(int);
 
 std::atomic<bool>               g_iatMenuOpen{false};
 std::atomic<bool>               g_iatEscLatchActive{false};
-std::atomic<int>                g_iatHotkeyVk{0x75};
+std::atomic<int>                g_iatHotkeyVk{0x7A};
 std::atomic<GetAsyncKeyStateFn> g_origGetAsyncKeyState{nullptr};
 std::atomic<uint32_t>           g_iatInFlight{0u};
 
@@ -76,14 +92,18 @@ SHORT WINAPI hookedHostGetAsyncKeyState(int vkey) noexcept {
 
     const auto orig = g_origGetAsyncKeyState.load(std::memory_order_acquire);
 
-    // Post-close Escape latch: after closing via Esc, swallow VK_ESCAPE until the host
-    // observes key-up (or the bounded timeout expires and uninstalls the hook).
-    if (vkey == VK_ESCAPE &&
-        hotkey != VK_ESCAPE &&
+    // Post-close Escape/Backspace latch: after closing via Esc or Backspace, swallow both
+    // until the host observes key-up (or the bounded timeout expires and uninstalls the hook).
+    if ((vkey == VK_ESCAPE || vkey == VK_BACK) &&
+        hotkey != vkey &&
         g_iatEscLatchActive.load(std::memory_order_acquire)) {
         const SHORT raw = orig ? orig(vkey) : 0;
         if ((raw & static_cast<SHORT>(0x8000)) == 0) {
-            g_iatEscLatchActive.store(false, std::memory_order_release);
+            const int otherVk = (vkey == VK_ESCAPE) ? VK_BACK : VK_ESCAPE;
+            const SHORT otherRaw = (orig && hotkey != otherVk) ? orig(otherVk) : 0;
+            if ((otherRaw & static_cast<SHORT>(0x8000)) == 0) {
+                g_iatEscLatchActive.store(false, std::memory_order_release);
+            }
         }
         return 0;
     }
@@ -267,8 +287,8 @@ void HostKeyIatGuard::updateInstalledState(bool menuOpen,
     g_iatHotkeyVk.store(hotkeyVk, std::memory_order_release);
     g_iatMenuOpen.store(false, std::memory_order_release);
 
-    if (closedViaEsc && iatSlot_ != nullptr && hotkeyVk != VK_ESCAPE) {
-        // Arm bounded post-close Escape latch so the closing Esc press cannot leak into the pause menu.
+    if (closedViaEsc && iatSlot_ != nullptr && hotkeyVk != VK_ESCAPE && hotkeyVk != VK_BACK) {
+        // Arm bounded post-close Esc/Backspace latch so the closing press cannot leak into the pause menu.
         escLatchStartMs_ = nowMs;
         g_iatEscLatchActive.store(true, std::memory_order_release);
         return;
@@ -350,22 +370,57 @@ void MenuActionGuard::probe(const vise::Host& host) noexcept {
     }
 }
 
-void MenuActionGuard::update(bool menuOpen) noexcept {
+void MenuActionGuard::update(bool menuOpen, uint64_t nowMs, bool closedViaBack) noexcept {
     // These disables expire each frame. Never force-enable another plugin's controls.
-    if (!menuOpen || !api_) return;
+    if (!api_) {
+        backLatchActive_ = false;
+        return;
+    }
     const vise::Host host(api_);
-    if (!host.has_natives()) return;
-    for (int32_t group : {0, 2}) {
-        for (uint32_t action : kMenuActions) {
-            vise::NativeCall call{};
-            call.push_i32(group);
-            call.push_u32(action);
-            call.push_bool(true);
-            if (host.invoke_native(kDisableControlAction, call) != VISE_OK) {
-                return; // Stop this batch. A transient error can recover next tick.
+    if (!host.has_natives()) {
+        if (!menuOpen) backLatchActive_ = false;
+        return;
+    }
+
+    auto disableBatch = [&](const uint32_t* actions, std::size_t count) noexcept {
+        for (int32_t group : {0, 2}) {
+            for (std::size_t i = 0u; i < count; ++i) {
+                vise::NativeCall call{};
+                call.push_i32(group);
+                call.push_u32(actions[i]);
+                call.push_bool(true);
+                if (host.invoke_native(kDisableControlAction, call) != VISE_OK) {
+                    return; // Stop this batch. A transient error can recover next tick.
+                }
             }
         }
+    };
+
+    if (menuOpen) {
+        backLatchActive_  = false;
+        backLatchStartMs_ = 0u;
+        disableBatch(kMenuActions, std::size(kMenuActions));
+        return;
     }
+
+    if (closedViaBack) {
+        backLatchActive_  = true;
+        backLatchStartMs_ = nowMs;
+    }
+    if (!backLatchActive_) {
+        return;
+    }
+
+    const uint64_t elapsed = (nowMs >= backLatchStartMs_) ? (nowMs - backLatchStartMs_) : kBackLatchMaxMs;
+    const bool stillDown = backKeyDownFn_ ? backKeyDownFn_() : isBackKeyPhysicallyDown();
+    const bool keepLatched = closedViaBack || (elapsed < kBackLatchMinMs) || (stillDown && elapsed < kBackLatchMaxMs);
+    if (!keepLatched) {
+        backLatchActive_  = false;
+        backLatchStartMs_ = 0u;
+        return;
+    }
+
+    disableBatch(kPostCloseBackActions, std::size(kPostCloseBackActions));
 }
 
 void XInputSuppressor::setCustomCallback(SetSuppressMaskFn fn) noexcept {

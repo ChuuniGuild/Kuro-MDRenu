@@ -27,7 +27,8 @@ struct TargetImageMatch {
 
 // Pure PE32+ header parser and identity gate (unit-tested offline).
 PeIdentity parsePe32PlusHeader(std::span<const uint8_t> headerBytes) noexcept;
-bool       matchesExpectedPeIdentity(const PeIdentity& id) noexcept;
+bool       matchesExpectedPeIdentity(const PeIdentity& id,
+                                     bool allowExpandedMappedImage = false) noexcept;
 
 // Checks an anchor byte sequence at [base + rva] using SEH-guarded memory read.
 bool verifyMappedAnchor(uintptr_t imageBase,

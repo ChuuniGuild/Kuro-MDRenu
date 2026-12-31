@@ -320,16 +320,17 @@ private:
                                                   const PhoneWindowDiagCounters& diag = {});
 
 // PhoneTrace V3 never installs hooks on INI reload (hooks arm once on first eligible live tick;
-// re-arming from dormant always requires a restart). Turning DevMode OFF while a PhoneTrace V3
-// session is active triggers full host-managed teardown (unregister hooks, drain, join writer,
-// close passive log) so DevMode = false always guarantees zero hooks and zero background threads.
+// re-arming from dormant always requires a restart). Turning DevMode OFF or disabling
+// phoneTraceEnabled (when no DnD hook is requested) while a PhoneTrace V3 session is active
+// triggers full host-managed teardown (unregister hooks, drain, join writer, close passive log)
+// so disabled traces always guarantee zero hooks and zero background threads.
 enum class PhoneTraceReloadAction : uint8_t {
     StayDormant           = 0,
     NoChange              = 1,
     RestartRequired       = 2,  // phoneTraceEnabled/phoneDnd needs a restart to arm hooks
-    PauseWindowKeepHooks  = 3,  // DevMode still ON, rolling window paused (e.g. phoneTraceEnabled toggled off)
+    PauseWindowKeepHooks  = 3,  // DevMode still ON & DnD hook still wanted, rolling window paused
     ResumeWindowOnActive  = 4,  // DevMode still ON, rolling window resumed on armed trace session
-    ShutdownToDormant     = 5,  // DevMode turned OFF while active: full teardown (0 hooks, 0 writer, 0 passive log)
+    ShutdownToDormant     = 5,  // DevMode OFF or trace disabled while active: full teardown (0 hooks, 0 writer, 0 passive log)
 };
 
 [[nodiscard]] PhoneTraceReloadAction planPhoneTraceReload(bool active,

@@ -11,20 +11,28 @@
 #include "cf/config.h"
 #include "menu_model.h"
 #include "pc2/config.h"
+#include "ra/ra_engine.h"
 #include "unlocks.h"
 
 namespace kuro {
 
 struct KuroConfig {
-    int hotkey = 0x75;                 // VK_F6
+    int hotkey = 0x7A;                 // VK_F11
     int hotwireKey = 'L';              // VK 'L' (0 = disabled); vehicle hotwire bypass hotkey
-    bool devMode = false;              // Default OFF; gates diagnostic dumps/observers and WIP features (INI-only; the menu never writes it)
-    int cameraDumpKey = 'O';           // VK 'O' (0 = disabled); DevMode-only camera dump + -10s..+10s trace hotkey
-    int paynSprayObsKey = 0x77;        // VK_F8 (0 = disabled); DevMode-only Pay 'n' Spray observer start/stop hotkey
-    bool cameraAutoGrab = false;        // DevMode only: auto-capture -10s..+10s rolling trace when cinematic/slow-mo triggers
-    bool phoneTraceEnabled = false;     // DevMode only: explicit opt-in for PhoneTrace V3 (3 host-managed VISE hooks: H01/H06/H13; restart required)
-    int phoneTraceKey = 0x78;          // VK_F9 (0 = disabled); DevMode-only -10s..+15s phone trace grab hotkey (non-colliding with cameraDumpKey O)
-    bool phoneAutoGrab = true;         // DevMode only: auto-capture -10s..+15s KuroPhoneAuto_*.txt on player call ring or DnD block
+    bool devMode = false;              // Default OFF; master gate for diagnostic traces/dumps and WIP features (INI-only; the menu never writes it)
+    bool cameraTraceEnabled = false;   // DevMode + INI-only: opt-in for camera state dump, rolling -10s..+10s trace & auto-grab (0 hooks/overhead when false)
+    int cameraDumpKey = 0;             // Default NONE (0 = disabled); DevMode + cameraTraceEnabled manual camera dump/trace hotkey
+    bool cameraAutoGrab = false;       // DevMode + cameraTraceEnabled: auto-capture -10s..+10s rolling trace when cinematic/slow-mo triggers
+    bool paynSprayTraceEnabled = false;// DevMode + INI-only: opt-in for surgical Pay 'n' Spray observer (0 hooks/overhead when false)
+    int paynSprayObsKey = 0;           // Default NONE (0 = disabled); DevMode + paynSprayTraceEnabled start/stop hotkey
+    bool phoneTraceEnabled = false;    // DevMode + INI-only: opt-in for PhoneTrace V3 (3 host-managed VISE hooks: H01/H06/H13; restart required)
+    int phoneTraceKey = 0;             // Default NONE (0 = disabled); DevMode + phoneTraceEnabled -10s..+15s phone trace grab hotkey
+    bool phoneAutoGrab = true;         // DevMode + phoneTraceEnabled: auto-capture -10s..+15s KuroPhoneAuto_*.txt on player call ring or DnD block
+    bool combatTraceEnabled = false;   // DevMode + INI-only: opt-in for Combat Trace Finder V2 (10 host-managed VISE hooks; restart required)
+    int combatTraceKey = 'O';          // VK 'O' (0 = disabled); main active trace manual -10s..+15s combat trace grab (or early-flush) hotkey
+    bool combatAutoGrab = true;        // DevMode + combatTraceEnabled: auto-capture -5s..+5s KuroCombatAuto_*_<wpn>_<tgt>.txt on local-player melee triggers
+    bool unlockTraceEnabled = false;   // DevMode + INI-only: opt-in for Record Unlock Polls & Dump Unlock Snapshot (0 hooks/overhead when false)
+    bool vehicleDiagEnabled = false;   // DevMode + INI-only: opt-in for Dump Vehicle Info menu action (hidden when false)
     bool phoneDnd = false;             // Do Not Disturb (native goal context 0x61C1B6BF incoming-call suppression; zero hooks; default OFF; saved automatically)
     bool playerControlEnabled = true;  // Default ON
     bool unlimitedFocus = false;       // Default OFF; [Focus] unlimited
@@ -32,6 +40,7 @@ struct KuroConfig {
     bool luciaLock = false;
     pc2::Config playerControl{};
     cf::Config cameraFix{};
+    ra::RaConfig restrictedAreas{};
     UnlockConfig unlocks{};
 
     KuroConfig() noexcept {
@@ -48,11 +57,11 @@ struct KuroConfig {
 };
 
 // Backward-compatible v0.1.0 hotkey helpers.
-int parseHotkey(const std::string& value, int fallback = 0x75); // VK_F6
+int parseHotkey(const std::string& value, int fallback = 0x7A); // VK_F11
 int loadHotkey(const std::filesystem::path& iniPath);
 
 // Strict unified v0.2.0 INI parser:
-// - Supports backward-compatible root hotkey=F6 and sections [General], [PlayerControl], [NoForcedCam], [Focus], [CriminalProfile], [Unlocks]
+// - Supports backward-compatible root hotkey=F11 and sections [General], [PlayerControl], [NoForcedCam], [Focus], [CriminalProfile], [Unlocks]
 //   (plus optional legacy pasted PlayerControl sections [Keys]/[Ragdoll]/[OnFootForce]/[Vehicle]/[Hud]).
 // - Story Lock always boots ON and is never loaded/persisted OFF.
 // - Malformed syntax or invalid typed values fail closed (returns false and leaves `out` untouched).
@@ -88,8 +97,13 @@ enum class PersistedSetting : std::uint8_t {
     CriminalJasonLock,
     CriminalLuciaLock,
     PhoneDnd,
+    RestrictedAreasEnabled,
+    RestrictedAreasUseWeapons,
+    RestrictedAreasAttackAnyone,
+    RestrictedAreasSpareStory,
+    RestrictedAreasStealCars,
 };
-inline constexpr std::size_t kPersistedSettingCount = 13u;
+inline constexpr std::size_t kPersistedSettingCount = 18u;
 inline constexpr std::array<PersistedSetting, kPersistedSettingCount> kPersistedSettings{{
     PersistedSetting::UnlimitedFocus,
     PersistedSetting::PlayerControlEnabled,
@@ -104,6 +118,11 @@ inline constexpr std::array<PersistedSetting, kPersistedSettingCount> kPersisted
     PersistedSetting::CriminalJasonLock,
     PersistedSetting::CriminalLuciaLock,
     PersistedSetting::PhoneDnd,
+    PersistedSetting::RestrictedAreasEnabled,
+    PersistedSetting::RestrictedAreasUseWeapons,
+    PersistedSetting::RestrictedAreasAttackAnyone,
+    PersistedSetting::RestrictedAreasSpareStory,
+    PersistedSetting::RestrictedAreasStealCars,
 }};
 
 struct PersistedSettingAction {
@@ -127,6 +146,11 @@ inline constexpr std::array<PersistedSettingAction, kPersistedSettingCount> kPer
     {PersistedSetting::CriminalJasonLock,          ActionType::ToggleLock, 0},
     {PersistedSetting::CriminalLuciaLock,          ActionType::ToggleLock, 1},
     {PersistedSetting::PhoneDnd,                   ActionType::TogglePhoneDnd},
+    {PersistedSetting::RestrictedAreasEnabled,     ActionType::ToggleRestrictedAreas},
+    {PersistedSetting::RestrictedAreasUseWeapons,  ActionType::ToggleRestrictedUseWeapons},
+    {PersistedSetting::RestrictedAreasAttackAnyone,ActionType::ToggleRestrictedAttackAnyone},
+    {PersistedSetting::RestrictedAreasSpareStory,  ActionType::ToggleRestrictedSpareStory},
+    {PersistedSetting::RestrictedAreasStealCars,   ActionType::ToggleRestrictedStealCars},
 }};
 
 // The persisted setting a menu action flips, or nullopt for actions that are never saved
@@ -154,6 +178,11 @@ inline constexpr std::array<PersistedSettingAction, kPersistedSettingCount> kPer
     case PersistedSetting::NoForcedCamExitCinematics:  return "[NoForcedCam] exitActiveCinematics";
     case PersistedSetting::NoForcedCamDiagnostics:     return "[NoForcedCam] diagnostics";
     case PersistedSetting::PhoneDnd:                   return "[General] phoneDnd";
+    case PersistedSetting::RestrictedAreasEnabled:     return "[RestrictedAreas] enabled";
+    case PersistedSetting::RestrictedAreasUseWeapons:  return "[RestrictedAreas] useWeapons";
+    case PersistedSetting::RestrictedAreasAttackAnyone:return "[RestrictedAreas] attackAnyone";
+    case PersistedSetting::RestrictedAreasSpareStory:  return "[RestrictedAreas] spareStoryCharacters";
+    case PersistedSetting::RestrictedAreasStealCars:   return "[RestrictedAreas] stealCars";
     }
     return "setting";
 }

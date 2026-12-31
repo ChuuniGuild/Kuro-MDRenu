@@ -131,6 +131,7 @@ struct PersonalVehicleSlotEntry {
     bool                       hasVehMeta      = false;
     std::array<uint32_t, 13u>  vehMetaWords{};
     std::vector<uint32_t>      childSlots{};
+    std::vector<uint32_t>      childItems{};
 
     bool guidValid() const noexcept { return guidLo != 0u || guidHi != 0u; }
     uint32_t vehOwnerChar() const noexcept { return hasVehMeta ? vehMetaWords[2u] : 0u; }
@@ -144,6 +145,12 @@ struct PersonalVehicleSlotEntry {
     bool hasChildSlot(uint32_t childSlotHash) const noexcept {
         for (uint32_t s : childSlots) {
             if (s == childSlotHash) return true;
+        }
+        return false;
+    }
+    bool hasChildItem(uint32_t childItemHash) const noexcept {
+        for (uint32_t h : childItems) {
+            if (h == childItemHash) return true;
         }
         return false;
     }

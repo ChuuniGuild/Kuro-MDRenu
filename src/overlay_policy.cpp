@@ -135,6 +135,7 @@ std::string shortRegRefusalToast(const std::string& summary, bool isGamePns) {
         return summary.find(needle) != std::string::npos;
     };
     // Preserve critical do-not-save / reload-backup-save warnings above all normal refusal labels.
+    if (has("persistence unverified")) return "Do NOT save - reload backup";
     if (has("do NOT save") || has("latched OFF") || has("faulted")) return "VM fault - do NOT save";
     if (has("timed out")) return "Poll timeout - reload save";
     if (has("WARNING:") || has("already mutated") || has("reload backup save")) {
@@ -228,6 +229,7 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Focus")            return "keep the bar full. pretend it's skill.";
         if (label == "PlayerControl")    return "ragdoll goes brrr. hold mouse3.";
         if (label == "No Forced Cam")    return "the camera is drunk. i fix it.";
+        if (label == "Restricted Areas") return "draw weapons anywhere. zero hooks while off.";
         if (label == "Saved Vehicles")   return "pocket garage. zero game-save drama.";
         if (label == "Tools & Unlocks")  return "things the game charges you for. now free.";
         if (label == "Cyberpunk (WIP)")  return "dev sandbox. touch nothing (jk).";
@@ -265,23 +267,32 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Camera Auto-Grab")       return "rolling -10s..+10s black box armed.";
         if (label == "Record Camera Trace")    return "freeze -10s pre-roll + collect +10s.";
         if (label == "Detour & Guard")         return "atomic near-relay. clean teardown.";
+    } else if (page == Page::RestrictedAreas) {
+        if (label == "No Restricted Areas")    return "default off. 47 upstream kerosene checks, story-locked.";
+        if (label == "Use Weapons")            return "draw, aim, and fire inside interiors & safezones.";
+        if (label == "Attack Anyone")          return "lift combat blocks near friendly npcs.";
+        if (label == "Spare Story Characters") return "keep jason, lucia, and story cast safe.";
+        if (label == "Steal Cars")             return "lift vehicle-theft area locks.";
+        if (label == "Status")                 return "hook status and total lifted checks this session.";
     } else if (page == Page::SavedVehicles) {
-        if (label == "Save Current Vehicle") return "snapshot this ride into kuro's own json.";
+        if (label == "Save Current Vehicle") return "snapshot this ride 1:1 into kuro's own ini.";
+        if (label == "Add More Slots")       return "expand garage by 10 more slots (up to 200).";
         if (label == "Garage File Error")    return "file broken. i didn't overwrite it.";
         if (label == "No Saved Vehicles")    return "empty garage. go steal something cute.";
         if (label == "< Previous Page")      return "flip back a page.";
         if (label == "Next Page >")          return "more rides on the next page.";
-        return "saved ride. enter to spawn, overwrite, or delete.";
+        return "saved ride. enter to spawn, apply, rename, or delete.";
     } else if (page == Page::SavedVehicleDetail) {
         if (label == "Spawn Vehicle")          return "drops it ahead of you. no forced teleport.";
+        if (label == "Put On This Vehicle")    return "apply saved kit, paint & mods to your current car.";
         if (label == "Overwrite With Current") return "replace this slot with your current ride.";
         if (label == "Rename")                 return "pick a fresh name without leaking keys.";
         if (label == "Delete")                 return "scrap this entry (confirms first).";
         if (label == "Back to Saved Vehicles") return "back to the garage list.";
-        return "saved mods, paint, plate, dirt, health & lights.";
+        return "saved kit, preset, slots, paint, loose parts, dirt & plate.";
     } else if (page == Page::SavedVehicleNamePrompt) {
         if (label == "Vehicle Name")           return "live draft name (max 64 chars, unique).";
-        if (label == "Confirm Save")           return "write the already-captured car to json.";
+        if (label == "Confirm Save")           return "write the already-captured car to vehicles_saved.ini.";
         if (label == "Confirm Rename")         return "apply the new name atomically.";
         if (label == "Preset Label")           return "left/right picks a preset; enter applies it.";
         if (label == "Add Character")          return "left/right picks a char; enter appends it.";
@@ -289,7 +300,7 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Clear Name")             return "wipe the draft and start fresh.";
         if (label == "Cancel")                 return "back out without saving changes.";
     } else if (page == Page::SavedVehicleDeleteConfirm) {
-        if (label == "Confirm Delete") return "gone from kuro's json. game saves untouched.";
+        if (label == "Confirm Delete") return "gone from kuro's ini. game saves untouched.";
         if (label == "Cancel")         return "changed your mind? smart.";
     } else if (page == Page::ToolsUnlocks) {
         if (label == "Bypass Vehicle Hotwire")     return "steal cars without the minigame. skill issue.";
@@ -300,9 +311,11 @@ std::string lookupKuroRowBlurb(Page page, const std::string& label, const std::s
         if (label == "Dump Unlock Snapshot")       return "read-only unlock + inventory tree dump.";
         if (label == "Dump Vehicle Info")           return "read-only car flags + storage dump.";
         if (label == "Register High-End Car") return "strip locked trackers and register natively. park first (empty slot 0).";
-        if (label == "Pay 'n' Spray Observer")     return "surgical 5-hook tree-add tracer + F8 hotkey, zero lag.";
+        if (label == "Pay 'n' Spray Observer")     return "surgical 5-hook tree-add tracer, zero lag.";
         if (label == "Grab Phone Trace")           return "freeze -10s pre-roll + collect +10s phone trace.";
         if (label == "Phone Auto-Grab")            return "auto-snaps -10s..+10s when a call rings or forces pickup.";
+        if (label == "Grab Combat Trace V2")       return "10 forced-melee hooks (c01..c10), -10s..+15s manual grab.";
+        if (label == "Combat Auto-Grab")           return "auto-snaps -5s..+5s tagged gun/melee/unarmed + ped/veh.";
         if (label == "Unlock Engine")              return "18/18 anchors verified. i counted.";
         if (label == "Reload Config")              return "same ini, again. love that for us.";
     } else if (page == Page::CyberpunkWip) {

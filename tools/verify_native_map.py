@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify all 132 unique native IDs (+ VISE::_SHOW_HINT, VISE::_CREATE_VEHICLE), 61 unique anchors, PE identity, and forbidden patterns."""
+"""Verify all 147 unique native IDs (+ VISE::_SHOW_HINT, VISE::_CREATE_VEHICLE), 61 unique anchors, 10 CT prologues, 62 RA sites, Kerosene vmods sig, PE identity, and forbidden patterns."""
 import hashlib
 import json
 import os
@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_EXE_SHA256 = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"
 
-# 132 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+38), VehicleReg (+17), GamePns (+3), menu input (+1), SavedVehicles (+22), and Goal-Context DnD v3 (+5)
+# 147 unique Americas 1.0.2.1 native IDs across Kuro (11), PlayerControl (+22), CameraFix/Diag (+9), Hotwire (+4), VehicleDiag (+38), VehicleReg (+17), GamePns (+4), menu input (+1), SavedVehicles (+22), Goal-Context DnD v3 (+5), No Restricted Areas (+6), and DevMode Combat Trace V2 snapshots (+8)
 EXPECTED_NATIVES = {
     "PAD::DISABLE_CONTROL_ACTION": 0xF863094301664992,
     # Kuro core (11)
@@ -121,11 +121,12 @@ EXPECTED_NATIVES = {
     "VEHICLE::_SET_DETAILED_STORED_VEHICLE_STATE": 0xBEDBDBFD91A69E2E,
     "VEHICLE::_DOES_VEHICLE_HAVE_ANY_TAG": 0x1A15286F2D390FFA,
     "INVENTORY::_SET_ITEM_FOR_ENTITY": 0x9B10D2F10DC7C11E,
-    # DevMode alternate Game PnS ScriptVM guards (+3 unique; verified 1.0.2.1 hashes)
+    # DevMode alternate Game PnS ScriptVM guards & stored-state persistence (+4 unique; verified 1.0.2.1 hashes)
     "MISC::_IS_SAVE_IN_PROGRESS": 0xF5B05E48C919637E,
     "SCRIPT::GET_ID_OF_THIS_THREAD": 0x9410969FAAADA3CB,
     "SCRIPT::GET_HASH_OF_THIS_SCRIPT_NAME": 0xA3D9B69F43D36D80,
-    # Saved Vehicles separate garage & async appearance restore (+22 unique; verified 1.0.2.1 hashes)
+    "VEHICLE::_UPDATE_KEPT_VEHICLE_STATE": 0x2D38D84FA78DE555,
+    # Saved Vehicles Kerosene 1:1 garage & async spawner (+15 unique; verified 1.0.2.1 hashes)
     "ENTITY::GET_ENTITY_HEADING": 0x91D0AAF83DCF226A,
     "ENTITY::SET_ENTITY_AS_MISSION_ENTITY": 0xF7D1A79123E63D77,
     "ENTITY::_DELETE_ENTITY_DEFERRED": 0x18DF83E9A16B15F6,
@@ -137,23 +138,39 @@ EXPECTED_NATIVES = {
     "STREAMING::REQUEST_COLLISION_AT_COORD": 0x9D5FCC36F5C8DF0E,
     "VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE": 0xF8D9720AB9633C40,
     "VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE": 0x2A3EF9B7C56C783A,
+    "VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH": 0x6641A3E95C5A9BCF,
+    "VEHICLE::_GET_POSSIBLE_PRESETS_FOR_VEHICLE": 0xC16C62D9131B10A7,
     "VEHICLE::GET_VEHICLE_DIRT_LEVEL": 0x08DEC77710F86AAA,
     "VEHICLE::SET_VEHICLE_DIRT_LEVEL": 0x116EA2F58A73CB9F,
-    "VEHICLE::_GET_INTERIOR_DIRT_LEVEL": 0x5F025CB9FDEB6D7D,
-    "VEHICLE::_SET_INTERIOR_DIRT_LEVEL": 0x5575CDEB38C8B5A0,
-    "VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH": 0x92AF6741E1A564CA,
-    "VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH": 0x1C4136B3954D6E71,
-    "VEHICLE::SET_VEHICLE_ENGINE_HEALTH": 0x74B9AB107423A466,
-    "VEHICLE::SET_VEHICLE_BODY_HEALTH": 0x0D73985FAA33551B,
-    "VEHICLE::_GET_LIGHTS_STATE": 0x67AB7A0838693A63,
-    "VEHICLE::_GET_LIGHTS_FLAG": 0x4D649D5A69C1BD17,
-    "VEHICLE::_SET_LIGHTS_STATE": 0x322DBCF7D628E999,
+    # Upstream Kerosene v0.14.0 No Restricted Areas (+13 unique; verified 1.0.2.1 hashes)
+    "ENTITY::IS_ENTITY_A_PED": 0xD225B15A307E896E,
+    "ENTITY::GET_ENTITY_HEALTH": 0x158C3F087DC97878,
+    "ENTITY::GET_ENTITY_MAX_HEALTH": 0x92E8F3C3EA28A89F,
+    "PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT": 0xF47CF152597E83EE,
+    "PLAYER::GET_PLAYER_TARGET_ENTITY": 0x6637598F5199C222,
+    "PED::GET_MELEE_TARGET_FOR_PED": 0xED6802C6E75C1611,
+    "PED::IS_PED_DEAD_OR_DYING": 0x7736AFC7CCE82124,
+    "PED::IS_PED_A_PLAYER": 0x73934974EDACB3CB,
+    "PED::GET_PED_NEARBY_PEDS": 0x8173B594DC070A03,
+    "AUDIO::STOP_PED_SPEAKING": 0xAADF1C2C629B28BF,
+    "AUDIO::STOP_CURRENT_PLAYING_SPEECH": 0x907E26F2862D0F19,
+    "AUDIO::IS_ANY_SPEECH_PLAYING": 0xA05C61368D6F8DCA,
+    "AUDIO::_GET_PLAYING_SPEECH_CONTEXT": 0x56C92433B5671DD7,
     # Live Goal-Context Do Not Disturb (+5 unique; verified 1.0.2.1 hashes)
     "MISC::ACTIVATE_GOAL_CONTEXT": 0xA2BD4F18E965537B,
     "MISC::DEACTIVATE_GOAL_CONTEXT": 0xEB6E2CA502645108,
     "MISC::_ADD_CHILD_GOAL_CONTEXT": 0xB08642659114809D,
     "MISC::_REMOVE_CHILD_GOAL_CONTEXT": 0x98681D8AAD9781C2,
     "SCRIPT::IS_THREAD_ACTIVE": 0x27059BE8B91651C9,
+    # DevMode Combat + Weapon-Restriction Trace read-only snapshots (+6 unique; verified 1.0.2.1 hashes)
+    "WEAPON::GET_CURRENT_PED_WEAPON": 0x465FE2ABC5781BB4,
+    "WEAPON::IS_WEAPON_A_GUN": 0x114246A28FA41D68,
+    "WEAPON::IS_WEAPON_MELEE_WEAPON": 0x2BDFBF256A6C7C23,
+    "WEAPON::GET_WEAPONTYPE_GROUP": 0xAE6600DA1235EB35,
+    "WEAPON::_IS_WEAPON_SELECTION_DISABLED_FOR_PED": 0x1DCC2C16FEAFF6BF,
+    "PLAYER::IS_PLAYER_FREE_AIMING": 0xB41E31626C906982,
+    "PED::IS_PED_IN_MELEE_COMBAT": 0xE152AEA6B1DF64D3,
+    "INTERIOR::GET_INTERIOR_FROM_ENTITY": 0xA89B909E4BE89767,
 }
 
 # 61 unique anchors: 8 core + 6 CameraFix + 18 Unlock/BankTx/Poll + 5 CameraDiag + 5 VehicleDiag + 8 VehicleReg + 4 PaynSprayObs + 2 ScriptVM + 5 PlateCompat tier
@@ -275,7 +292,7 @@ def locate_target_exe_by_sha256(target_path: Path, expected_sha256: str) -> byte
 
 
 def main() -> int:
-    assert len(EXPECTED_NATIVES) == 132, f"expected 132 unique natives, got {len(EXPECTED_NATIVES)}"
+    assert len(EXPECTED_NATIVES) == 147, f"expected 147 unique natives, got {len(EXPECTED_NATIVES)}"
     assert len(EXPECTED_ANCHORS) == 61, f"expected 61 unique anchors, got {len(EXPECTED_ANCHORS)}"
 
     failures = []
@@ -318,6 +335,8 @@ def main() -> int:
 
     # Verify all constants + VISE::_SHOW_HINT + VISE::_CREATE_VEHICLE exist in merged source files
     combined_src = "\n".join([
+        (ROOT / "src" / "types.h").read_text(encoding="utf-8"),
+        (ROOT / "src" / "main.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "input_guard.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "vise_game.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "pc2" / "vise_game_api.cpp").read_text(encoding="utf-8"),
@@ -329,6 +348,7 @@ def main() -> int:
         (ROOT / "src" / "saved_vehicles" / "saved_vehicles.h").read_text(encoding="utf-8"),
         (ROOT / "src" / "saved_vehicles" / "saved_vehicles.cpp").read_text(encoding="utf-8"),
         (ROOT / "src" / "dnd" / "vise_phone_dnd_ops.h").read_text(encoding="utf-8"),
+        (ROOT / "src" / "ra" / "ra_sites.h").read_text(encoding="utf-8"),
     ])
     for name, expected in EXPECTED_NATIVES.items():
         check(f"{expected:016X}ull" in combined_src, f"source missing constant {name} ({expected:#018x})")
@@ -373,13 +393,72 @@ def main() -> int:
             actual_bytes = exe_bytes[file_off:file_off + expected_len]
             check(actual_bytes == arr, f"anchor bytes mismatch in exe for {bytes_sym} at RVA {expected_rva:#x}")
 
+    # 4. Verify all 10 Combat Trace Finder V2 20-byte prologues in src/ct/ct_sites.h
+    ct_sites_src = (ROOT / "src" / "ct" / "ct_sites.h").read_text(encoding="utf-8")
+    ct_matches = re.findall(
+        r'"(C\d\d|W\d\d)",\s*"(\w+)",\s*(0x[0-9A-Fa-f]+)u,\s*\{([^}]+)\}',
+        ct_sites_src,
+    )
+    check(len(ct_matches) == 10, f"ct_sites.h expected 10 sites, found {len(ct_matches)}")
+    for code, name, rva_s, b_s in ct_matches:
+        rva = int(rva_s, 16)
+        arr = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", b_s))
+        check(len(arr) == 20, f"ct_sites.h {code} {name} length {len(arr)} != 20")
+        if exe_bytes is not None:
+            file_off = rva_to_file_offset(exe_bytes, rva)
+            actual_bytes = exe_bytes[file_off:file_off + 20]
+            check(actual_bytes == arr, f"ct_sites.h prologue bytes mismatch in exe for {code} {name} at RVA {rva:#x}")
+
+    # 5. Verify all 62 upstream Kerosene v0.14.0 No Restricted Areas signatures in src/ra/ra_sites.h (15 called + 35 detours + 12 IsFriendly sites)
+    ra_src = (ROOT / "src" / "ra" / "ra_sites.h").read_text(encoding="utf-8")
+    ra_consts = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"kRva(\w+)\s*=\s*(0x[0-9A-Fa-f]+)u", ra_src)}
+    ra_called = re.findall(r'\{"(\w+)",\s*kRva(\w+),\s*\{([^}]+)\}\}', ra_src)
+    check(len(ra_called) == 15, f"ra_sites.h expected 15 called sigs, found {len(ra_called)}")
+    for nm, cname, bs_s in ra_called:
+        rva = ra_consts[cname]
+        arr = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", bs_s))
+        check(len(arr) == 8, f"ra_sites.h called {nm} length != 8")
+        if exe_bytes is not None:
+            file_off = rva_to_file_offset(exe_bytes, rva)
+            check(exe_bytes[file_off:file_off + 8] == arr, f"ra_sites.h called {nm} bytes mismatch at {rva:#x}")
+
+    ra_detours = re.findall(r'\{(d\w+),\s*(0x[0-9A-Fa-f]+)u,\s*(\d+)u,\s*(\d+)u,\s*\{([^}]+)\},\s*"([^"]+)"\}', ra_src, re.S)
+    check(len(ra_detours) == 35, f"ra_sites.h expected 35 detours, found {len(ra_detours)}")
+    for dn, rva_s, hlen_s, clen_s, bs_s, _desc in ra_detours:
+        rva = int(rva_s, 16)
+        hlen = int(hlen_s)
+        clen = int(clen_s)
+        arr = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", bs_s))
+        check(len(arr) == clen and hlen <= clen and (rva & 7) == 0, f"ra_sites.h detour {dn} invalid metadata")
+        if exe_bytes is not None:
+            file_off = rva_to_file_offset(exe_bytes, rva)
+            check(exe_bytes[file_off:file_off + clen] == arr, f"ra_sites.h detour {dn} bytes mismatch at {rva:#x}")
+
+    ra_fsites = re.findall(r'\{(0x[0-9A-Fa-f]+)u,\s*\{([^}]+)\},\s*(true|false),\s*"([^"]+)"\}', ra_src)
+    check(len(ra_fsites) == 12, f"ra_sites.h expected 12 friend sites, found {len(ra_fsites)}")
+    for rva_s, bs_s, _tf, desc in ra_fsites:
+        rva = int(rva_s, 16)
+        arr = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", bs_s))
+        check(len(arr) == 5 and arr[0] == 0xE8, f"ra_sites.h friend site {desc} invalid E8 bytes")
+        if exe_bytes is not None:
+            file_off = rva_to_file_offset(exe_bytes, rva)
+            check(exe_bytes[file_off:file_off + 5] == arr, f"ra_sites.h friend site {desc} bytes mismatch at {rva:#x}")
+
+    # 6. Verify Kerosene vmods 22-byte kAddPartSig in src/saved_vehicles/kerosene_vmods.cpp
+    kv_src = (ROOT / "src" / "saved_vehicles" / "kerosene_vmods.cpp").read_text(encoding="utf-8")
+    add_sig = parse_byte_array(kv_src, "kAddPartSig\\[22\\]")
+    check(len(add_sig) == 22, f"kerosene_vmods.cpp kAddPartSig length {len(add_sig)} != 22")
+    if exe_bytes is not None:
+        file_off = rva_to_file_offset(exe_bytes, 0x03D1E560)
+        check(exe_bytes[file_off:file_off + 22] == add_sig, "kerosene_vmods.cpp kAddPartSig bytes mismatch at 0x03D1E560")
+
     if failures:
         print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
         print(f"Summary: {passed} passed, {len(failures)} failed", file=sys.stderr)
         return 1
 
     skip_note = f"; skipped: {', '.join(skipped)}" if skipped else ""
-    print(f"PASS {len(EXPECTED_NATIVES)}/{len(EXPECTED_NATIVES)} unique native IDs (+ VISE::_SHOW_HINT, VISE::_CREATE_VEHICLE), {len(EXPECTED_ANCHORS)}/{len(EXPECTED_ANCHORS)} unique anchors, PE identity, and forbidden checks ({passed} checks, 0 failures{skip_note})")
+    print(f"PASS {len(EXPECTED_NATIVES)}/{len(EXPECTED_NATIVES)} unique native IDs (+ VISE::_SHOW_HINT, VISE::_CREATE_VEHICLE), {len(EXPECTED_ANCHORS)}/{len(EXPECTED_ANCHORS)} unique anchors + 10/10 CT prologues + 62/62 RA sites + Kerosene vmods sig, PE identity, and forbidden checks ({passed} checks, 0 failures{skip_note})")
     return 0
 
 

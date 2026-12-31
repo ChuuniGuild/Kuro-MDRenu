@@ -1,5 +1,7 @@
 #include "saved_vehicles.h"
 
+#include "kerosene_veh_data.h"
+#include "kerosene_vmods.h"
 #include "plate_compat.h"
 #include "../vehicle_reg.h"
 
@@ -29,49 +31,8 @@ float distance3D(const Vec3f& a, const Vec3f& b) noexcept {
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-bool containsMod(const std::vector<uint32_t>& mods, uint32_t hash) noexcept {
-    return std::find(mods.begin(), mods.end(), hash) != mods.end();
-}
-
-bool isCosmeticLightGroup(uint32_t group) noexcept {
-    return std::find(kCosmeticLightGroups.begin(), kCosmeticLightGroups.end(), group) !=
-           kCosmeticLightGroups.end();
-}
-
-// POD-only SEH helper for reading VEHICLE::_GET_MOD_ITEMS_ON_VEHICLE script-array result.
-// Verified 1.0.2.1 script-array layout: +0x08 u32 count, +0x10 u32 elemSize, +0x28 elements (low u32 = hash).
-struct ScriptModArrayCopy {
-    bool     ok       = false;
-    bool     overflow = false;
-    uint32_t count    = 0u;
-    uint32_t items[kMaxSavedMods]{};
-};
-
-void readScriptModArrayPod(uintptr_t arrPtr, ScriptModArrayCopy& out) noexcept {
-    out = {};
-    if (arrPtr < 0x10000u) return;
-    __try {
-        uint32_t rawCount = 0u;
-        uint32_t elemSize = 0u;
-        std::memcpy(&rawCount, reinterpret_cast<const void*>(arrPtr + 0x08u), sizeof(rawCount));
-        std::memcpy(&elemSize, reinterpret_cast<const void*>(arrPtr + 0x10u), sizeof(elemSize));
-        if (elemSize < 4u || elemSize > 64u) return;
-        if (rawCount > kMaxSavedMods) {
-            out.overflow = true;
-            return;
-        }
-        for (uint32_t i = 0u; i < rawCount; ++i) {
-            uint32_t hash = 0u;
-            std::memcpy(&hash,
-                        reinterpret_cast<const void*>(arrPtr + 0x28u + static_cast<uintptr_t>(i) * elemSize),
-                        sizeof(hash));
-            out.items[i] = hash;
-        }
-        out.count = rawCount;
-        out.ok    = true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        out = {};
-    }
+bool containsU32(const std::vector<uint32_t>& list, uint32_t h) noexcept {
+    return std::find(list.begin(), list.end(), h) != list.end();
 }
 
 class LiveSavedVehicleOps final : public ISavedVehicleOps {
@@ -103,35 +64,20 @@ public:
         caps_.viseCreateVehicle    = resolveExact("VISE::_CREATE_VEHICLE", kNatViseCreateVehicle);
         caps_.getClosestVehicle    = resolveExact("VEHICLE::GET_CLOSEST_VEHICLE", kNatVehGetClosestVehicle);
 
-        caps_.getModItems          = resolveExact("VEHICLE::_GET_MOD_ITEMS_ON_VEHICLE", kNatVehGetModItemsOnVehicle);
         caps_.getCurrentModInSlot  = resolveExact("VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE", kNatVehGetCurrentModInSlot);
-        caps_.getModItemSlot       = resolveExact("VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT", kNatVehGetModItemSlot);
-        caps_.isModInstalled       = resolveExact("VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE", kNatVehIsModInstalled);
         caps_.addModItem           = resolveExact("VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE", kNatVehAddModItem);
         caps_.removeModItem        = resolveExact("VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", kNatVehRemoveModItem);
+        caps_.applyPreset          = resolveExact("VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH", kNatVehApplyPresetByHash);
+        caps_.possiblePresets      = resolveExact("VEHICLE::_GET_POSSIBLE_PRESETS_FOR_VEHICLE", kNatVehGetPossiblePresets);
 
-        caps_.getPlateType         = resolveExact("VEHICLE::GET_VEHICLE_PLATE_TYPE", kNatVehGetPlateType);
         caps_.getDirtLevel         = resolveExact("VEHICLE::GET_VEHICLE_DIRT_LEVEL", kNatVehGetDirtLevel);
         caps_.setDirtLevel         = resolveExact("VEHICLE::SET_VEHICLE_DIRT_LEVEL", kNatVehSetDirtLevel);
-        caps_.getInteriorDirt      = resolveExact("VEHICLE::_GET_INTERIOR_DIRT_LEVEL", kNatVehGetInteriorDirtLevel);
-        caps_.setInteriorDirt      = resolveExact("VEHICLE::_SET_INTERIOR_DIRT_LEVEL", kNatVehSetInteriorDirtLevel);
-        caps_.getEngineHealth      = resolveExact("VEHICLE::GET_VEHICLE_ENGINE_HEALTH", kNatVehGetEngineHealth);
-        caps_.setEngineHealth      = resolveExact("VEHICLE::SET_VEHICLE_ENGINE_HEALTH", kNatVehSetEngineHealth);
-        caps_.getBodyHealth        = resolveExact("VEHICLE::GET_VEHICLE_BODY_HEALTH", kNatVehGetBodyHealth);
-        caps_.setBodyHealth        = resolveExact("VEHICLE::SET_VEHICLE_BODY_HEALTH", kNatVehSetBodyHealth);
-        caps_.getTankHealth        = resolveExact("VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH", kNatVehGetPetrolTankHealth);
-        caps_.setTankHealth        = resolveExact("VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH", kNatVehSetPetrolTankHealth);
-
-        caps_.getLightsState       = resolveExact("VEHICLE::_GET_LIGHTS_STATE", kNatVehGetLightsState);
-        caps_.getLightsFlag        = resolveExact("VEHICLE::_GET_LIGHTS_FLAG", kNatVehGetLightsFlag);
-        caps_.setLightsState       = resolveExact("VEHICLE::_SET_LIGHTS_STATE", kNatVehSetLightsState);
-
         caps_.setVehicleEngineOn   = resolveExact("VEHICLE::SET_VEHICLE_ENGINE_ON", kNatVehSetEngineOn);
     }
 
     bool canCapture() const noexcept override {
         return probed_ && caps_.playerPedId && caps_.getPedVehUsing && caps_.doesEntityExist &&
-               caps_.getEntityModel && caps_.getModItems;
+               caps_.getEntityModel && (vmodsSupported() || caps_.getCurrentModInSlot);
     }
 
     bool canSpawn() const noexcept override {
@@ -139,8 +85,15 @@ public:
                caps_.getEntityCoords && caps_.getEntityHeading && caps_.isModelValid &&
                caps_.isModelAVehicle && caps_.requestModel && caps_.hasModelLoaded &&
                caps_.setModelNoLongerNeed && caps_.viseCreateVehicle && caps_.getClosestVehicle &&
-               caps_.setAsMissionEntity && caps_.getModItems && caps_.getModItemSlot &&
-               caps_.isModInstalled && caps_.addModItem && caps_.removeModItem;
+               caps_.setAsMissionEntity && caps_.addModItem && caps_.removeModItem;
+    }
+
+    bool vmodsSupported() const noexcept override {
+        return vmodsAvailable(target_);
+    }
+
+    bool presetSupported() const noexcept override {
+        return probed_ && caps_.applyPreset && caps_.possiblePresets;
     }
 
     bool plateTextSupported() const noexcept override {
@@ -307,61 +260,49 @@ public:
         return vehOut.valid();
     }
 
-    bool readModItems(const EntityHandle16& veh, std::vector<uint32_t>& modsOut) override {
-        modsOut.clear();
-        if (!caps_.getModItems || !veh.valid()) return false;
-        alignas(16) uint64_t outArrPtr = 0u;
+    bool inspectVehicleKitAndSlots(const EntityHandle16& veh,
+                                   uint32_t& kitOut,
+                                   std::vector<uint32_t>& slotListOut) override {
+        kitOut = 0u;
+        slotListOut.clear();
+        VModInfo info{};
+        if (!vmodsInspect(target_, veh, info)) return false;
+        kitOut = vmodsReadKit(target_, info);
+        return vmodsReadSlotList(target_, info, slotListOut) && !slotListOut.empty();
+    }
+
+    int64_t readSlotItem(const EntityHandle16& veh, uint32_t slotHash) override {
+        if (!veh.valid() || slotHash == 0u) return -1;
+        VModInfo info{};
+        uint32_t item = 0u;
+        if (vmodsInspect(target_, veh, info) && vmodsReadSlot(target_, info, slotHash, item)) {
+            return static_cast<int64_t>(item);
+        }
+        if (!caps_.getCurrentModInSlot) return -1;
         vise::NativeCall c;
         c.push_handle({veh.lo, veh.hi});
-        c.push_u64(reinterpret_cast<uint64_t>(&outArrPtr));
-        if (host_.invoke_native(kNatVehGetModItemsOnVehicle, c) != VISE_OK || outArrPtr == 0u) {
-            return false;
-        }
-        ScriptModArrayCopy copy{};
-        readScriptModArrayPod(static_cast<uintptr_t>(outArrPtr), copy);
-        if (!copy.ok || copy.overflow) return false;
+        c.push_u64(static_cast<uint64_t>(slotHash));
+        if (host_.invoke_native(kNatVehGetCurrentModInSlot, c) != VISE_OK) return -1;
+        const uint32_t r = static_cast<uint32_t>(c.return_u64(0u) & 0xFFFFFFFFull);
+        return r == slotHash ? -1 : static_cast<int64_t>(r);
+    }
+
+    bool readFittedParts(const EntityHandle16& veh, std::vector<uint32_t>& partHashesOut) override {
+        partHashesOut.clear();
+        VModInfo info{};
+        std::vector<VModPart> parts;
+        if (!vmodsInspect(target_, veh, info) || !vmodsReadParts(target_, info, parts)) return false;
         std::unordered_set<uint32_t> seen;
-        modsOut.reserve(copy.count);
-        for (uint32_t i = 0u; i < copy.count; ++i) {
-            const uint32_t h = copy.items[i];
-            if (h != 0u && seen.insert(h).second) {
-                modsOut.push_back(h);
+        partHashesOut.reserve(parts.size());
+        for (const VModPart& p : parts) {
+            if (p.hash != 0u && seen.insert(p.hash).second) {
+                partHashesOut.push_back(p.hash);
             }
         }
         return true;
     }
 
-    bool getCurrentModInSlot(const EntityHandle16& veh, uint32_t slotHash, uint32_t& itemOut) override {
-        itemOut = 0u;
-        if (!caps_.getCurrentModInSlot || !veh.valid()) return false;
-        vise::NativeCall c;
-        c.push_handle({veh.lo, veh.hi});
-        c.push_u64(static_cast<uint64_t>(slotHash));
-        if (host_.invoke_native(kNatVehGetCurrentModInSlot, c) != VISE_OK) return false;
-        itemOut = static_cast<uint32_t>(c.return_u64(0u) & 0xFFFFFFFFull);
-        return true;
-    }
-
-    bool getModItemSlot(uint32_t itemHash, uint32_t& slotOut) override {
-        slotOut = 0xFFFFFFFFu;
-        if (!caps_.getModItemSlot || itemHash == 0u) return false;
-        vise::NativeCall c;
-        c.push_u64(static_cast<uint64_t>(itemHash));
-        if (host_.invoke_native(kNatVehGetModItemSlot, c) != VISE_OK) return false;
-        slotOut = static_cast<uint32_t>(c.return_u64(0u) & 0xFFFFFFFFull);
-        return true;
-    }
-
-    bool isModInstalled(const EntityHandle16& veh, uint32_t itemHash) override {
-        if (!caps_.isModInstalled || !veh.valid() || itemHash == 0u) return false;
-        vise::NativeCall c;
-        c.push_handle({veh.lo, veh.hi});
-        c.push_u64(static_cast<uint64_t>(itemHash));
-        if (host_.invoke_native(kNatVehIsModInstalled, c) != VISE_OK) return false;
-        return (c.return_u64(0u) & 0xFFull) != 0u;
-    }
-
-    bool addModItem(const EntityHandle16& veh, uint32_t itemHash) override {
+    bool addModItemNative(const EntityHandle16& veh, uint32_t itemHash) override {
         if (!caps_.addModItem || !veh.valid() || itemHash == 0u) return false;
         vise::NativeCall c;
         c.push_handle({veh.lo, veh.hi});
@@ -370,7 +311,7 @@ public:
         return host_.invoke_native(kNatVehAddModItem, c) == VISE_OK;
     }
 
-    bool removeModItem(const EntityHandle16& veh, uint32_t itemHash) override {
+    bool removeModItemNative(const EntityHandle16& veh, uint32_t itemHash) override {
         if (!caps_.removeModItem || !veh.valid() || itemHash == 0u) return false;
         vise::NativeCall c;
         c.push_handle({veh.lo, veh.hi});
@@ -378,14 +319,27 @@ public:
         return host_.invoke_native(kNatVehRemoveModItem, c) == VISE_OK;
     }
 
-    bool getPlateType(const EntityHandle16& veh, int32_t& plateTypeOut) override {
-        plateTypeOut = 0;
-        if (!caps_.getPlateType || !veh.valid()) return false;
+    int addPartsGameDirect(const EntityHandle16& veh, const std::vector<uint32_t>& itemHashes) override {
+        if (!veh.valid() || itemHashes.empty()) return 0;
+        VModInfo info{};
+        if (!vmodsInspect(target_, veh, info) || info.compC1E == 0u) return 0;
+        std::vector<uint64_t> defs(itemHashes.size(), 0u);
+        if (!vmodsFindItems(target_, itemHashes.data(), static_cast<int>(itemHashes.size()), defs.data())) {
+            return 0;
+        }
+        int added = 0;
+        for (uint64_t d : defs) {
+            if (d != 0u && vmodsAddPart(target_, info, d)) ++added;
+        }
+        return added;
+    }
+
+    bool applyPresetByHash(const EntityHandle16& veh, uint32_t presetHash) override {
+        if (!caps_.applyPreset || !veh.valid() || presetHash == 0u) return false;
         vise::NativeCall c;
         c.push_handle({veh.lo, veh.hi});
-        if (host_.invoke_native(kNatVehGetPlateType, c) != VISE_OK) return false;
-        plateTypeOut = c.return_i32(0u);
-        return true;
+        c.push_u64(static_cast<uint64_t>(presetHash));
+        return host_.invoke_native(kNatVehApplyPresetByHash, c) == VISE_OK;
     }
 
     bool readPlateText(const EntityHandle16& veh, std::string& plateTextOut) override {
@@ -397,67 +351,23 @@ public:
     }
 
     bool getDirtLevel(const EntityHandle16& veh, float& dirtOut) override {
-        return invokeGetFloat(caps_.getDirtLevel, kNatVehGetDirtLevel, veh, dirtOut);
+        dirtOut = -1.0f;
+        if (!caps_.getDirtLevel || !veh.valid()) return false;
+        vise::NativeCall c;
+        c.push_handle({veh.lo, veh.hi});
+        if (host_.invoke_native(kNatVehGetDirtLevel, c) != VISE_OK) return false;
+        const float f = c.return_f32(0u);
+        if (!std::isfinite(f)) return false;
+        dirtOut = clampUnitFloat(f, 0.0f);
+        return true;
     }
+
     bool setDirtLevel(const EntityHandle16& veh, float dirt) override {
-        return invokeSetFloat(caps_.setDirtLevel, kNatVehSetDirtLevel, veh, dirt);
-    }
-    bool getInteriorDirtLevel(const EntityHandle16& veh, float& dirtOut) override {
-        return invokeGetFloat(caps_.getInteriorDirt, kNatVehGetInteriorDirtLevel, veh, dirtOut);
-    }
-    bool setInteriorDirtLevel(const EntityHandle16& veh, float dirt) override {
-        return invokeSetFloat(caps_.setInteriorDirt, kNatVehSetInteriorDirtLevel, veh, dirt);
-    }
-    bool getEngineHealth(const EntityHandle16& veh, float& healthOut) override {
-        return invokeGetFloat(caps_.getEngineHealth, kNatVehGetEngineHealth, veh, healthOut);
-    }
-    bool setEngineHealth(const EntityHandle16& veh, float health) override {
-        return invokeSetFloat(caps_.setEngineHealth, kNatVehSetEngineHealth, veh, health);
-    }
-    bool getBodyHealth(const EntityHandle16& veh, float& healthOut) override {
-        return invokeGetFloat(caps_.getBodyHealth, kNatVehGetBodyHealth, veh, healthOut);
-    }
-    bool setBodyHealth(const EntityHandle16& veh, float health) override {
-        return invokeSetFloat(caps_.setBodyHealth, kNatVehSetBodyHealth, veh, health);
-    }
-    bool getPetrolTankHealth(const EntityHandle16& veh, float& healthOut) override {
-        return invokeGetFloat(caps_.getTankHealth, kNatVehGetPetrolTankHealth, veh, healthOut);
-    }
-    bool setPetrolTankHealth(const EntityHandle16& veh, float health) override {
-        return invokeSetFloat(caps_.setTankHealth, kNatVehSetPetrolTankHealth, veh, health);
-    }
-
-    bool getLightsState(const EntityHandle16& veh, uint32_t groupHash, bool& onOut) override {
-        onOut = false;
-        if (!caps_.getLightsState || !veh.valid()) return false;
+        if (!caps_.setDirtLevel || !veh.valid() || !std::isfinite(dirt)) return false;
         vise::NativeCall c;
         c.push_handle({veh.lo, veh.hi});
-        c.push_u64(static_cast<uint64_t>(groupHash));
-        if (host_.invoke_native(kNatVehGetLightsState, c) != VISE_OK) return false;
-        onOut = (c.return_u64(0u) & 0xFFull) != 0u;
-        return true;
-    }
-
-    bool getLightsFlag(const EntityHandle16& veh, uint32_t groupHash, bool& flagOut) override {
-        flagOut = false;
-        if (!caps_.getLightsFlag || !veh.valid()) return false;
-        vise::NativeCall c;
-        c.push_handle({veh.lo, veh.hi});
-        c.push_u64(static_cast<uint64_t>(groupHash));
-        if (host_.invoke_native(kNatVehGetLightsFlag, c) != VISE_OK) return false;
-        flagOut = (c.return_u64(0u) & 0xFFull) != 0u;
-        return true;
-    }
-
-    bool setLightsState(const EntityHandle16& veh, uint32_t groupHash, bool on) override {
-        if (!caps_.setLightsState || !veh.valid()) return false;
-        vise::NativeCall c;
-        c.push_handle({veh.lo, veh.hi});
-        c.push_u64(static_cast<uint64_t>(groupHash));
-        c.push_bool(on);
-        c.push_i32(0);
-        c.push_i32(0);
-        return host_.invoke_native(kNatVehSetLightsState, c) == VISE_OK;
+        c.push_f32(dirt);
+        return host_.invoke_native(kNatVehSetDirtLevel, c) == VISE_OK;
     }
 
     bool setVehicleEngineOn(const EntityHandle16& veh, bool value, bool instantly, bool disableAutoStart) override {
@@ -474,24 +384,6 @@ private:
     bool resolveExact(const char* name, uint64_t expectedHash) const noexcept {
         uint64_t id = 0u;
         return host_.resolve_native_name(name, &id) == VISE_OK && id == expectedHash;
-    }
-
-    bool invokeGetFloat(bool cap, uint64_t hash, const EntityHandle16& veh, float& out) {
-        out = 0.0f;
-        if (!cap || !veh.valid()) return false;
-        vise::NativeCall c;
-        c.push_handle({veh.lo, veh.hi});
-        if (host_.invoke_native(hash, c) != VISE_OK) return false;
-        out = c.return_f32(0u);
-        return std::isfinite(out);
-    }
-
-    bool invokeSetFloat(bool cap, uint64_t hash, const EntityHandle16& veh, float val) {
-        if (!cap || !veh.valid() || !std::isfinite(val)) return false;
-        vise::NativeCall c;
-        c.push_handle({veh.lo, veh.hi});
-        c.push_f32(val);
-        return host_.invoke_native(hash, c) == VISE_OK;
     }
 
     vise::Host           host_;
@@ -514,26 +406,13 @@ private:
         bool reqCollisionAtCoord  = false;
         bool viseCreateVehicle    = false;
         bool getClosestVehicle    = false;
-        bool getModItems          = false;
         bool getCurrentModInSlot  = false;
-        bool getModItemSlot       = false;
-        bool isModInstalled       = false;
         bool addModItem           = false;
         bool removeModItem        = false;
-        bool getPlateType         = false;
+        bool applyPreset          = false;
+        bool possiblePresets      = false;
         bool getDirtLevel         = false;
         bool setDirtLevel         = false;
-        bool getInteriorDirt      = false;
-        bool setInteriorDirt      = false;
-        bool getEngineHealth      = false;
-        bool setEngineHealth      = false;
-        bool getBodyHealth        = false;
-        bool setBodyHealth        = false;
-        bool getTankHealth        = false;
-        bool setTankHealth        = false;
-        bool getLightsState       = false;
-        bool getLightsFlag        = false;
-        bool setLightsState       = false;
         bool setVehicleEngineOn   = false;
     } caps_{};
 };
@@ -554,6 +433,16 @@ bool SavedVehicleController::isPlayerInVehicle() {
     return ops_.doesEntityExist(veh);
 }
 
+bool SavedVehicleController::currentVehicleModelHash(uint64_t& modelHashOut) {
+    modelHashOut = 0u;
+    ops_.ensureProbed();
+    if (!ops_.canCapture()) return false;
+    EntityHandle16 ped{};
+    EntityHandle16 veh{};
+    if (!ops_.getPlayerPed(ped) || !ops_.getPedVehicle(ped, veh) || !ops_.doesEntityExist(veh)) return false;
+    return ops_.getEntityModel(veh, modelHashOut) && modelHashOut != 0u;
+}
+
 bool SavedVehicleController::captureCurrentVehicle(std::string_view name,
                                                    SavedVehicleEntry& outEntry,
                                                    std::string& errorOut) {
@@ -568,7 +457,7 @@ bool SavedVehicleController::captureCurrentVehicle(std::string_view name,
     EntityHandle16 ped{};
     EntityHandle16 veh{};
     if (!ops_.getPlayerPed(ped) || !ops_.getPedVehicle(ped, veh) || !ops_.doesEntityExist(veh)) {
-        errorOut = "Enter the vehicle you want to save";
+        errorOut = "Get in the vehicle you want to save first";
         return false;
     }
 
@@ -578,68 +467,50 @@ bool SavedVehicleController::captureCurrentVehicle(std::string_view name,
         return false;
     }
 
-    std::vector<uint32_t> mods;
-    if (!ops_.readModItems(veh, mods)) {
-        errorOut = "Could not read current vehicle customization";
-        return false;
-    }
+    const VehicleModelInfo* modelInfo = findVehicleModelInfo(modelHash);
 
     SavedVehicleEntry entry{};
-    entry.name      = sanitizeSavedName(name);
     entry.modelHash = modelHash;
-    entry.modelName = formatModelHash64(modelHash);
-    entry.mods      = std::move(mods);
-
-    auto readPaint = [&](uint32_t slotHash) -> uint32_t {
-        uint32_t item = 0u;
-        if (ops_.getCurrentModInSlot(veh, slotHash, item) && item != 0u && containsMod(entry.mods, item)) {
-            return item;
-        }
-        return 0u;
-    };
-    entry.primaryPaint     = readPaint(kSlotPaintPrimary);
-    entry.secondaryPaint   = readPaint(kSlotPaintSecondary);
-    entry.pearlescentPaint = readPaint(kSlotPaintPearlescent);
-    entry.tertiaryPaint    = readPaint(kSlotPaintTertiary);
-
-    int32_t plateType = 0;
-    if (ops_.getPlateType(veh, plateType) && plateType >= 0 && plateType <= 3) {
-        entry.plateType = plateType;
-    } else {
-        entry.plateType = 0;
+    entry.modelName = modelInfo ? std::string(modelInfo->model) : formatModelHash64(modelHash);
+    entry.name      = sanitizeSavedName(name);
+    if (entry.name.empty()) {
+        const std::string suggestedBase = modelInfo ? std::string(modelInfo->displayName) : entry.modelName;
+        entry.name = store_.generateUniqueAutoName(suggestedBase);
     }
+
+    // Kerosene 1:1 capture:
+    // 1. Read the car's mod kit and its exact slot list from CVehicleModComponent (0x03816DB0).
+    //    Fallback off 1.0.2.1: iterate Kerosene's 196 known slots and keep only filled ones.
+    std::vector<uint32_t> slotList;
+    const bool fromGame = ops_.inspectVehicleKitAndSlots(veh, entry.kit, slotList) && !slotList.empty();
+    if (!fromGame) {
+        slotList.assign(kKnownModSlots.begin(), kKnownModSlots.end());
+    }
+    for (uint32_t s : slotList) {
+        if (entry.slots.size() >= kMaxSavedSlotsPerCar) break;
+        const int64_t item = ops_.readSlotItem(veh, s);
+        if (item < 0) continue;
+        if (item == 0 && !fromGame) continue;
+        entry.slots.push_back({s, static_cast<uint32_t>(item)});
+    }
+
+    // 2. Read every fitted item definition hash (CVehicleModComponent +0x304/+0x308) for loose parts outside slots.
+    std::vector<uint32_t> fittedParts;
+    if (ops_.readFittedParts(veh, fittedParts)) {
+        if (fittedParts.size() > kMaxSavedPartsPerCar) fittedParts.resize(kMaxSavedPartsPerCar);
+        entry.parts = std::move(fittedParts);
+    }
+
+    // 3. Dirt & optional plate text.
+    float dirt = -1.0f;
+    entry.dirt = ops_.getDirtLevel(veh, dirt) ? dirt : -1.0f;
 
     std::string rawPlate;
     if (ops_.plateTextSupported() && ops_.readPlateText(veh, rawPlate)) {
         entry.plateText = sanitizePlateText(rawPlate);
     }
 
-    float fVal = 0.0f;
-    entry.dirt         = ops_.getDirtLevel(veh, fVal)        ? clampUnitFloat(fVal, 0.0f) : 0.0f;
-    entry.interiorDirt = ops_.getInteriorDirtLevel(veh, fVal)? clampUnitFloat(fVal, 0.0f) : 0.0f;
-    entry.engineHealth = ops_.getEngineHealth(veh, fVal)     ? clampUnitFloat(fVal, 1.0f) : 1.0f;
-    entry.bodyHealth   = ops_.getBodyHealth(veh, fVal)       ? clampUnitFloat(fVal, 1.0f) : 1.0f;
-    entry.tankHealth   = ops_.getPetrolTankHealth(veh, fVal) ? clampUnitFloat(fVal, 1.0f) : 1.0f;
-
-    for (uint32_t group : kCosmeticLightGroups) {
-        bool on = false;
-        bool flag = false;
-        const bool gotState = ops_.getLightsState(veh, group, on);
-        const bool gotFlag  = ops_.getLightsFlag(veh, group, flag);
-        if (gotState && (on || isCosmeticLightGroup(group) || (gotFlag && flag))) {
-            entry.lights.push_back({group, on});
-        }
-    }
-
-    if (entry.name.empty()) {
-        char shortLabel[32]{};
-        std::snprintf(shortLabel, sizeof(shortLabel), "Car %08X",
-                      static_cast<unsigned>(modelHash & 0xFFFFFFFFull));
-        entry.name = store_.generateUniqueAutoName(shortLabel);
-    }
-    if (!validateSavedVehicleEntry(entry, errorOut)) {
-        return false;
-    }
+    if (!validateSavedVehicleEntry(entry, errorOut)) return false;
 
     outEntry = std::move(entry);
     return true;
@@ -661,12 +532,15 @@ bool SavedVehicleController::saveCurrentVehicleAutoNamed(std::string& savedNameO
         return false;
     }
     const std::string chosenName = entry.name;
+    const std::size_t slotCnt    = entry.slots.size();
+    const std::size_t partCnt    = entry.parts.size();
     if (!store_.put(std::move(entry), false, err)) {
         feedbackOut = err.empty() ? "Could not save vehicle" : err;
         return false;
     }
     savedNameOut = chosenName;
-    feedbackOut  = "Saved vehicle: " + chosenName;
+    feedbackOut  = "Saved " + chosenName + " (" + std::to_string(slotCnt) + " slots, " +
+                   std::to_string(partCnt) + " parts 1:1)";
     return true;
 }
 
@@ -680,8 +554,8 @@ bool SavedVehicleController::beginCaptureForNamePrompt(std::string& suggestedNam
             : store_.lastError();
         return false;
     }
-    if (store_.entries().size() >= kMaxSavedVehicles) {
-        feedbackOut = "Saved vehicle limit reached (64 max)";
+    if (static_cast<int>(store_.entries().size()) >= store_.slotCount()) {
+        feedbackOut = "All " + std::to_string(store_.slotCount()) + " slots are full (Add More Slots or delete one)";
         return false;
     }
     SavedVehicleEntry captured;
@@ -693,7 +567,8 @@ bool SavedVehicleController::beginCaptureForNamePrompt(std::string& suggestedNam
     suggestedNameOut   = captured.name;
     pendingCapture_    = std::move(captured);
     hasPendingCapture_ = true;
-    feedbackOut        = "Vehicle captured; choose a name and press Confirm Save";
+    feedbackOut        = "Captured 1:1 (" + std::to_string(pendingCapture_.slots.size()) + " slots, " +
+                         std::to_string(pendingCapture_.parts.size()) + " parts); pick a name & Confirm Save";
     return true;
 }
 
@@ -719,16 +594,18 @@ bool SavedVehicleController::commitPendingCaptureWithName(std::string_view chose
     }
     SavedVehicleEntry toSave = pendingCapture_;
     toSave.name = cleanName;
+    const std::size_t slotCnt = toSave.slots.size();
+    const std::size_t partCnt = toSave.parts.size();
     std::string err;
     if (!store_.put(std::move(toSave), false, err)) {
-        // Keep pendingCapture_ intact so the user can adjust a colliding name without re-capturing.
         feedbackOut = err.empty() ? "Could not save vehicle" : err;
         return false;
     }
     hasPendingCapture_ = false;
     pendingCapture_    = {};
     savedNameOut       = cleanName;
-    feedbackOut        = "Saved vehicle: " + cleanName;
+    feedbackOut        = "Saved " + cleanName + " (" + std::to_string(slotCnt) + " slots, " +
+                         std::to_string(partCnt) + " parts 1:1)";
     return true;
 }
 
@@ -784,11 +661,14 @@ bool SavedVehicleController::overwriteSavedVehicle(std::string_view existingName
         feedbackOut = err;
         return false;
     }
+    const std::size_t slotCnt = entry.slots.size();
+    const std::size_t partCnt = entry.parts.size();
     if (!store_.put(std::move(entry), true, err)) {
         feedbackOut = err.empty() ? "Could not overwrite saved vehicle" : err;
         return false;
     }
-    feedbackOut = "Overwrote saved vehicle: " + canonicalName;
+    feedbackOut = "Overwrote " + canonicalName + " (" + std::to_string(slotCnt) + " slots, " +
+                  std::to_string(partCnt) + " parts 1:1)";
     return true;
 }
 
@@ -809,6 +689,17 @@ bool SavedVehicleController::deleteSavedVehicle(std::string_view existingName,
     return true;
 }
 
+bool SavedVehicleController::addMoreSlots(std::string& feedbackOut) {
+    int newCount = store_.slotCount();
+    std::string err;
+    if (!store_.addMoreSlots(newCount, err)) {
+        feedbackOut = err.empty() ? "Could not add more slots" : err;
+        return false;
+    }
+    feedbackOut = std::to_string(newCount) + " Saved Vehicle slots";
+    return true;
+}
+
 void SavedVehicleController::releaseModelOnce() noexcept {
     if (spawn_.modelRequested && !spawn_.modelReleased && spawn_.saved.modelHash != 0u) {
         ops_.setModelAsNoLongerNeeded(spawn_.saved.modelHash);
@@ -817,54 +708,36 @@ void SavedVehicleController::releaseModelOnce() noexcept {
 }
 
 void SavedVehicleController::discardUnfinishedSpawnEntity() noexcept {
-    // Only delete a verified newly-spawned vehicle — NEVER a pre-existing or anchor entity.
-    if (spawn_.spawnedVeh.valid() &&
-        !(spawn_.anchorVeh.valid() && spawn_.spawnedVeh == spawn_.anchorVeh) &&
-        !(spawn_.preExistingSameModel.valid() && spawn_.spawnedVeh == spawn_.preExistingSameModel) &&
-        ops_.doesEntityExist(spawn_.spawnedVeh)) {
-        ops_.setEntityAsMissionEntity(spawn_.spawnedVeh, true, true);
-        ops_.deleteEntityDeferred(spawn_.spawnedVeh);
+    if (!spawn_.applyToExisting &&
+        spawn_.targetVeh.valid() &&
+        !(spawn_.anchorVeh.valid() && spawn_.targetVeh == spawn_.anchorVeh) &&
+        ops_.doesEntityExist(spawn_.targetVeh)) {
+        ops_.setEntityAsMissionEntity(spawn_.targetVeh, true, true);
+        ops_.deleteEntityDeferred(spawn_.targetVeh);
     }
-    spawn_.spawnedVeh = {};
+    spawn_.targetVeh = {};
 }
 
-void SavedVehicleController::applyFinalExtras(const EntityHandle16& veh) {
+void SavedVehicleController::finalizeAndApplyExtras(const EntityHandle16& veh) {
     const auto& saved = spawn_.saved;
+    if (saved.dirt >= 0.0f && std::isfinite(saved.dirt)) {
+        if (!ops_.setDirtLevel(veh, clampUnitFloat(saved.dirt, 0.0f))) {
+            spawn_.partialFailure = true;
+        }
+    }
     if (!saved.plateText.empty()) {
         if (!ops_.plateTextSupported() || !ops_.writePlateText(veh, saved.plateText)) {
             spawn_.partialFailure = true;
         }
     }
-    if (!ops_.setDirtLevel(veh, clampUnitFloat(saved.dirt, 0.0f))) {
-        spawn_.partialFailure = true;
+    if (!spawn_.applyToExisting) {
+        (void)ops_.setVehicleEngineOn(veh, true, true, false);
     }
-    if (!ops_.setInteriorDirtLevel(veh, clampUnitFloat(saved.interiorDirt, 0.0f))) {
-        spawn_.partialFailure = true;
-    }
-    if (!ops_.setEngineHealth(veh, clampUnitFloat(saved.engineHealth, 1.0f))) {
-        spawn_.partialFailure = true;
-    }
-    if (!ops_.setBodyHealth(veh, clampUnitFloat(saved.bodyHealth, 1.0f))) {
-        spawn_.partialFailure = true;
-    }
-    if (!ops_.setPetrolTankHealth(veh, clampUnitFloat(saved.tankHealth, 1.0f))) {
-        spawn_.partialFailure = true;
-    }
-    for (const auto& light : saved.lights) {
-        if (!isCosmeticLightGroup(light.group) || !ops_.setLightsState(veh, light.group, light.on)) {
-            spawn_.partialFailure = true;
-        }
-    }
-    // Never call SET_VEHICLE_FIXED or reset-all-dirt after appearance restore.
 }
 
 bool SavedVehicleController::hasPreExistingSameModelNearSpawn(const Vec3f& pos,
                                                               uint64_t modelHash,
                                                               const EntityHandle16& excludeAnchorVeh) {
-    // Fail closed if ANY same-model vehicle is already inside the 8m pre-check buffer around spawnPos
-    // (or inside the 6m recovery radius even if it is the anchor vehicle). Because GET_CLOSEST_VEHICLE
-    // returns a match whenever >= 1 same-model car exists in the radius, this rejects 1, 2, or N
-    // pre-existing same-model vehicles before VISE::_CREATE_VEHICLE is ever invoked.
     for (const int32_t flags : {70, 127}) {
         EntityHandle16 cand{};
         if (ops_.getClosestVehicle(pos, kPreCheckRadiusM, modelHash, flags, cand) &&
@@ -872,7 +745,6 @@ bool SavedVehicleController::hasPreExistingSameModelNearSpawn(const Vec3f& pos,
             if (!(excludeAnchorVeh.valid() && cand == excludeAnchorVeh)) {
                 return true;
             }
-            // Anchor vehicle itself is within 8m; verify no same-model car sits inside the 6m recovery zone.
             EntityHandle16 inner{};
             if (ops_.getClosestVehicle(pos, kRecoverMaxDistM, modelHash, flags, inner) &&
                 ops_.doesEntityExist(inner)) {
@@ -893,7 +765,7 @@ bool SavedVehicleController::startSpawn(std::string_view name,
         return false;
     }
     if (spawn_.active()) {
-        feedbackOut = "Vehicle spawn already in progress";
+        feedbackOut = "Vehicle spawn/restore already in progress";
         return false;
     }
     if (!ops_.canSpawn()) {
@@ -929,25 +801,24 @@ bool SavedVehicleController::startSpawn(std::string_view name,
     const Vec3f spawnPos = computeSpawnPosition(anchorPos, headingRad, inVeh);
     const EntityHandle16 anchorVeh = inVeh ? curVeh : EntityHandle16{};
 
-    // Fail closed BEFORE spawning if ANY same-model vehicle (1 or multiple) is already near spawnPos.
     if (hasPreExistingSameModelNearSpawn(spawnPos, found->modelHash, anchorVeh)) {
         feedbackOut = "Spawn location ambiguous; move to a clear area and retry";
         return false;
     }
 
     spawn_.reset();
-    spawn_.phase                = SpawnPhase::WaitingModel;
-    spawn_.saved                = *found;
-    spawn_.ownerPed             = ped;
-    spawn_.anchorVeh            = anchorVeh;
-    spawn_.preExistingSameModel = {};
-    spawn_.spawnPos             = spawnPos;
-    spawn_.spawnHeadingRad      = headingRad;
-    spawn_.phaseStartedAtMs     = nowMs;
-    spawn_.lastActionAtMs       = nowMs;
-    spawn_.createBackoffMs      = kCreateRetryMinMs;
-    spawn_.modelRequested       = true;
-    spawn_.modelReleased        = false;
+    spawn_.phase            = SpawnPhase::WaitingModel;
+    spawn_.applyToExisting  = false;
+    spawn_.saved            = *found;
+    spawn_.ownerPed         = ped;
+    spawn_.anchorVeh        = anchorVeh;
+    spawn_.spawnPos         = spawnPos;
+    spawn_.spawnHeadingRad  = headingRad;
+    spawn_.phaseStartedAtMs = nowMs;
+    spawn_.lastActionAtMs   = nowMs;
+    spawn_.createBackoffMs  = kCreateRetryMinMs;
+    spawn_.modelRequested   = true;
+    spawn_.modelReleased    = false;
 
     ops_.requestModel(spawn_.saved.modelHash);
     ops_.requestCollisionAtCoord(spawn_.spawnPos);
@@ -955,10 +826,52 @@ bool SavedVehicleController::startSpawn(std::string_view name,
     return true;
 }
 
+bool SavedVehicleController::startApplyToCurrent(std::string_view name,
+                                                 bool storyBlocked,
+                                                 uint64_t nowMs,
+                                                 std::string& feedbackOut) {
+    ops_.ensureProbed();
+    if (storyBlocked) {
+        feedbackOut = "Story Lock blocks applying saved parts during missions/cutscenes";
+        return false;
+    }
+    if (spawn_.active()) {
+        feedbackOut = "Vehicle spawn/restore already in progress";
+        return false;
+    }
+    const auto* found = store_.findByNameInsensitive(name);
+    if (!found) {
+        feedbackOut = "Saved vehicle no longer exists";
+        return false;
+    }
+    EntityHandle16 ped{};
+    EntityHandle16 curVeh{};
+    if (!ops_.getPlayerPed(ped) || !ops_.getPedVehicle(ped, curVeh) || !ops_.doesEntityExist(curVeh)) {
+        feedbackOut = "Get in a vehicle first";
+        return false;
+    }
+    uint64_t curModel = 0u;
+    if (!ops_.getEntityModel(curVeh, curModel) || curModel != found->modelHash) {
+        feedbackOut = found->name + " is another model: spawn it instead";
+        return false;
+    }
+
+    spawn_.reset();
+    spawn_.phase            = SpawnPhase::ApplyingPreset;
+    spawn_.applyToExisting  = true;
+    spawn_.saved            = *found;
+    spawn_.ownerPed         = ped;
+    spawn_.anchorVeh        = curVeh;
+    spawn_.targetVeh        = curVeh;
+    spawn_.phaseStartedAtMs = nowMs;
+    spawn_.lastActionAtMs   = nowMs;
+    feedbackOut             = "Applying " + spawn_.saved.name + " to current vehicle...";
+    return true;
+}
+
 void SavedVehicleController::cancel(const std::string&, bool unloading) {
     if (!spawn_.active()) return;
     if (unloading) {
-        // VISE disallows invoke_native during VISE_PLUGIN_SHUTDOWN; clear local state only.
         spawn_.reset();
         return;
     }
@@ -985,13 +898,14 @@ bool SavedVehicleController::tick(uint64_t nowMs,
     };
 
     if (storyBlocked) {
-        return finishFail("Spawn cancelled: Story Lock active", true);
+        return finishFail(spawn_.applyToExisting ? "Apply cancelled: Story Lock active"
+                                                 : "Spawn cancelled: Story Lock active",
+                          true);
     }
 
-    // Cancel if the owner ped changes or disappears.
     EntityHandle16 currentPed{};
     if (!ops_.getPlayerPed(currentPed) || currentPed != spawn_.ownerPed) {
-        return finishFail("Spawn cancelled: player ped changed", true);
+        return finishFail("Vehicle restore cancelled: player ped changed", true);
     }
 
     const uint64_t elapsedMs = (nowMs >= spawn_.phaseStartedAtMs) ? (nowMs - spawn_.phaseStartedAtMs) : 0u;
@@ -1004,9 +918,8 @@ bool SavedVehicleController::tick(uint64_t nowMs,
         if (ops_.hasModelLoaded(spawn_.saved.modelHash)) {
             spawn_.phase            = SpawnPhase::WaitingCreate;
             spawn_.phaseStartedAtMs = nowMs;
-            spawn_.lastActionAtMs   = 0u;  // Submit immediately on next step / same tick
+            spawn_.lastActionAtMs   = 0u;
             spawn_.createBackoffMs  = kCreateRetryMinMs;
-            // Fall through into immediate submission check on next tick to keep per-tick work bounded.
             return false;
         }
         if (elapsedMs >= kModelTimeoutMs) {
@@ -1027,8 +940,6 @@ bool SavedVehicleController::tick(uint64_t nowMs,
             }
             return false;
         }
-        // Re-verify the spawn area is still free of pre-existing same-model vehicles immediately before
-        // queuing VISE::_CREATE_VEHICLE so traffic arriving during model load cannot cause misidentification.
         if (hasPreExistingSameModelNearSpawn(spawn_.spawnPos, spawn_.saved.modelHash, spawn_.anchorVeh)) {
             return finishFail("Spawn location ambiguous; move to a clear area and retry", false);
         }
@@ -1056,7 +967,7 @@ bool SavedVehicleController::tick(uint64_t nowMs,
         }
         spawn_.lastActionAtMs = nowMs;
 
-        bool sawPreExistingOnly = false;
+        bool sawAnchorOnly = false;
         for (const int32_t flags : {70, 127}) {
             EntityHandle16 cand{};
             if (!ops_.getClosestVehicle(spawn_.spawnPos, kRecoverMaxDistM, spawn_.saved.modelHash, flags, cand)) {
@@ -1070,13 +981,11 @@ bool SavedVehicleController::tick(uint64_t nowMs,
                 distance3D(candPos, spawn_.spawnPos) > kRecoverMaxDistM) {
                 continue;
             }
-            if ((spawn_.anchorVeh.valid() && cand == spawn_.anchorVeh) ||
-                (spawn_.preExistingSameModel.valid() && cand == spawn_.preExistingSameModel)) {
-                sawPreExistingOnly = true;
+            if (spawn_.anchorVeh.valid() && cand == spawn_.anchorVeh) {
+                sawAnchorOnly = true;
                 continue;
             }
-            // Verified newly spawned entity!
-            spawn_.spawnedVeh       = cand;
+            spawn_.targetVeh        = cand;
             ops_.setEntityAsMissionEntity(cand, true, true);
             spawn_.phase            = SpawnPhase::SettlingModkit;
             spawn_.phaseStartedAtMs = nowMs;
@@ -1085,7 +994,7 @@ bool SavedVehicleController::tick(uint64_t nowMs,
         }
 
         if (elapsedMs >= kRecoverTimeoutMs) {
-            if (sawPreExistingOnly) {
+            if (sawAnchorOnly) {
                 return finishFail("Spawn location ambiguous; move to a clear area and retry", false);
             }
             return finishFail("Timed out locating spawned vehicle", false);
@@ -1094,124 +1003,227 @@ bool SavedVehicleController::tick(uint64_t nowMs,
     }
 
     case SpawnPhase::SettlingModkit: {
-        if (!ops_.doesEntityExist(spawn_.spawnedVeh)) {
+        if (!ops_.doesEntityExist(spawn_.targetVeh)) {
             return finishFail("Spawned vehicle disappeared before customization", false);
         }
-        // Wait 4 ticks for the game's default modkit population to settle before diffing/removing mods.
         if (++spawn_.settleTicks < kModkitSettleTicks) {
             return false;
         }
-        std::vector<uint32_t> currentMods;
-        if (ops_.readModItems(spawn_.spawnedVeh, currentMods)) {
-            spawn_.removals.clear();
-            for (uint32_t h : currentMods) {
-                if (!containsMod(spawn_.saved.mods, h)) {
-                    spawn_.removals.push_back(h);
-                }
+        spawn_.phase            = SpawnPhase::ApplyingPreset;
+        spawn_.phaseStartedAtMs = nowMs;
+        spawn_.settleTicks      = 0u;
+        return false;
+    }
+
+    case SpawnPhase::ApplyingPreset: {
+        if (!ops_.doesEntityExist(spawn_.targetVeh)) {
+            return finishFail("Vehicle disappeared before kit restore", false);
+        }
+        uint32_t kitNow = 0u;
+        std::vector<uint32_t> dummySlots;
+        (void)ops_.inspectVehicleKitAndSlots(spawn_.targetVeh, kitNow, dummySlots);
+
+        uint32_t preset = spawn_.saved.preset;
+        if (preset == 0u && spawn_.saved.kit != 0u && kitNow != 0u && kitNow != spawn_.saved.kit) {
+            preset = findFirstPresetForKit(spawn_.saved.modelHash, spawn_.saved.kit);
+        }
+        if (preset != 0u && ops_.presetSupported()) {
+            spawn_.appliedPreset = preset;
+            spawn_.partsBeforePreset.clear();
+            const bool bodyless = isBodylessPreset(preset);
+            if (bodyless) {
+                (void)ops_.readFittedParts(spawn_.targetVeh, spawn_.partsBeforePreset);
             }
-        } else {
+            if (ops_.applyPresetByHash(spawn_.targetVeh, preset)) {
+                spawn_.settleTicks      = 0u;
+                spawn_.phaseStartedAtMs = nowMs;
+                spawn_.phase            = (bodyless && !spawn_.partsBeforePreset.empty())
+                                              ? SpawnPhase::WaitingBodylessPreset
+                                              : SpawnPhase::SettlingPreset;
+                return false;
+            }
             spawn_.partialFailure = true;
         }
-        spawn_.modCursor        = 0u;
-        spawn_.phase            = SpawnPhase::RemovingMods;
+        spawn_.slotCursor       = 0u;
+        spawn_.pendingFits.clear();
+        spawn_.phase            = SpawnPhase::FittingSlots;
         spawn_.phaseStartedAtMs = nowMs;
         return false;
     }
 
-    case SpawnPhase::RemovingMods: {
-        if (!ops_.doesEntityExist(spawn_.spawnedVeh)) {
-            return finishFail("Spawned vehicle disappeared during mod cleanup", false);
+    case SpawnPhase::WaitingBodylessPreset: {
+        if (!ops_.doesEntityExist(spawn_.targetVeh)) {
+            return finishFail("Vehicle disappeared during preset apply", false);
         }
-        if (spawn_.modCursor < spawn_.removals.size()) {
-            const std::size_t end = std::min(spawn_.modCursor + kModsPerTickBatch, spawn_.removals.size());
-            for (; spawn_.modCursor < end; ++spawn_.modCursor) {
-                ops_.removeModItem(spawn_.spawnedVeh, spawn_.removals[spawn_.modCursor]);
+        std::vector<uint32_t> nowParts;
+        bool changed = false;
+        if (ops_.readFittedParts(spawn_.targetVeh, nowParts)) {
+            for (uint32_t p : spawn_.partsBeforePreset) {
+                if (!containsU32(nowParts, p)) { changed = true; break; }
+            }
+            if (!changed) {
+                for (uint32_t p : nowParts) {
+                    if (!containsU32(spawn_.partsBeforePreset, p)) { changed = true; break; }
+                }
+            }
+        }
+        if (!changed && ++spawn_.settleTicks < kBodylessMaxWaitTicks) {
+            return false;
+        }
+        if (changed) {
+            std::vector<uint32_t> restoreBody;
+            for (uint32_t p : spawn_.partsBeforePreset) {
+                if (!containsU32(nowParts, p) && shouldKeepBodyPart(spawn_.appliedPreset, p)) {
+                    restoreBody.push_back(p);
+                }
+            }
+            if (!restoreBody.empty()) {
+                (void)ops_.addPartsGameDirect(spawn_.targetVeh, restoreBody);
+            }
+        }
+        spawn_.settleTicks      = 0u;
+        spawn_.phase            = SpawnPhase::SettlingPreset;
+        spawn_.phaseStartedAtMs = nowMs;
+        return false;
+    }
+
+    case SpawnPhase::SettlingPreset: {
+        if (!ops_.doesEntityExist(spawn_.targetVeh)) {
+            return finishFail("Vehicle disappeared while settling preset", false);
+        }
+        if (++spawn_.settleTicks < kPresetSettleTicks) {
+            return false;
+        }
+        spawn_.slotCursor       = 0u;
+        spawn_.pendingFits.clear();
+        spawn_.phase            = SpawnPhase::FittingSlots;
+        spawn_.phaseStartedAtMs = nowMs;
+        return false;
+    }
+
+    case SpawnPhase::FittingSlots: {
+        if (!ops_.doesEntityExist(spawn_.targetVeh)) {
+            return finishFail("Vehicle disappeared during slot restore", false);
+        }
+        const std::size_t totalSlots = spawn_.saved.slots.size();
+        if (spawn_.slotCursor < totalSlots) {
+            const std::size_t end = std::min(spawn_.slotCursor + kSlotsPerTickBatch, totalSlots);
+            for (; spawn_.slotCursor < end; ++spawn_.slotCursor) {
+                const SavedSlotPair& kv = spawn_.saved.slots[spawn_.slotCursor];
+                if (kv.slot == 0u) continue;
+                const int64_t cur = ops_.readSlotItem(spawn_.targetVeh, kv.slot);
+                if (cur == static_cast<int64_t>(kv.item)) continue;
+                if (cur > 0) {
+                    (void)ops_.removeModItemNative(spawn_.targetVeh, static_cast<uint32_t>(cur));
+                }
+                if (kv.item != 0u) {
+                    (void)ops_.addModItemNative(spawn_.targetVeh, kv.item);
+                }
+                ++spawn_.slotsAttempted;
+                spawn_.pendingFits.push_back({
+                    kv.slot,
+                    kv.item,
+                    nowMs + kSlotVerifyDelayMs,
+                    kv.item == 0u,  // empty removal does not need addPart fallback
+                    false,
+                    false,
+                });
             }
             spawn_.phaseStartedAtMs = nowMs;
             return false;
         }
-        bool anyStillInstalled = false;
-        for (uint32_t h : spawn_.removals) {
-            if (ops_.isModInstalled(spawn_.spawnedVeh, h)) {
-                anyStillInstalled = true;
-                break;
-            }
-        }
-        if (anyStillInstalled && elapsedMs < kRemovalDeadlineMs) {
-            return false;
-        }
-        if (anyStillInstalled) {
-            spawn_.partialFailure = true;
-        }
-        spawn_.modCursor        = 0u;
-        spawn_.phase            = SpawnPhase::AddingMods;
+        spawn_.phase            = SpawnPhase::VerifyingSlots;
         spawn_.phaseStartedAtMs = nowMs;
         return false;
     }
 
-    case SpawnPhase::AddingMods: {
-        if (!ops_.doesEntityExist(spawn_.spawnedVeh)) {
-            return finishFail("Spawned vehicle disappeared during mod restore", false);
+    case SpawnPhase::VerifyingSlots: {
+        if (!ops_.doesEntityExist(spawn_.targetVeh)) {
+            return finishFail("Vehicle disappeared during slot verification", false);
         }
-        if (spawn_.modCursor < spawn_.saved.mods.size()) {
-            const std::size_t end = std::min(spawn_.modCursor + kModsPerTickBatch, spawn_.saved.mods.size());
-            for (; spawn_.modCursor < end; ++spawn_.modCursor) {
-                const uint32_t h = spawn_.saved.mods[spawn_.modCursor];
-                if (ops_.isModInstalled(spawn_.spawnedVeh, h)) continue;
-                uint32_t slot = 0xFFFFFFFFu;
-                if (!ops_.getModItemSlot(h, slot) || slot == 0xFFFFFFFFu) {
-                    spawn_.partialFailure = true;
+        bool anyRemaining = false;
+        for (PendingSlotFit& pf : spawn_.pendingFits) {
+            if (pf.done) continue;
+            if (nowMs < pf.checkAtMs) {
+                anyRemaining = true;
+                continue;
+            }
+            const int64_t got = ops_.readSlotItem(spawn_.targetVeh, pf.slot);
+            const bool took = (pf.wantItem != 0u) ? (got == static_cast<int64_t>(pf.wantItem)) : (got <= 0);
+            if (!took && pf.wantItem != 0u && !pf.retriedGameAdd) {
+                // Kerosene's vshop::tick fallback: native refused a non-kit/paint part -> use kit-free game addPart!
+                pf.retriedGameAdd = true;
+                const std::vector<uint32_t> one{pf.wantItem};
+                if (ops_.addPartsGameDirect(spawn_.targetVeh, one) > 0) {
+                    pf.checkAtMs = nowMs + kSlotVerifyDelayMs;
+                    anyRemaining = true;
                     continue;
                 }
-                if (!ops_.addModItem(spawn_.spawnedVeh, h)) {
-                    spawn_.partialFailure = true;
-                }
             }
-            spawn_.phaseStartedAtMs = nowMs;
-            return false;
+            pf.done = true;
+            pf.took = took;
+            if (took) ++spawn_.slotsTook;
+            else spawn_.partialFailure = true;
         }
-        spawn_.phase            = SpawnPhase::VerifyingMods;
+        if (anyRemaining) return false;
+
+        spawn_.phase            = SpawnPhase::AddingLooseParts;
         spawn_.phaseStartedAtMs = nowMs;
         return false;
     }
 
-    case SpawnPhase::VerifyingMods: {
-        if (!ops_.doesEntityExist(spawn_.spawnedVeh)) {
-            return finishFail("Spawned vehicle disappeared during verification", false);
+    case SpawnPhase::AddingLooseParts: {
+        if (!ops_.doesEntityExist(spawn_.targetVeh)) {
+            return finishFail("Vehicle disappeared during loose parts restore", false);
         }
-        std::vector<uint32_t> installed;
-        bool exactMods = false;
-        if (ops_.readModItems(spawn_.spawnedVeh, installed) &&
-            installed.size() == spawn_.saved.mods.size()) {
-            exactMods = true;
-            for (uint32_t h : spawn_.saved.mods) {
-                if (!containsMod(installed, h)) {
-                    exactMods = false;
-                    break;
+        // Kerosene Step 3: parts outside slots (e.g., police lightbars) added via vmods::findItems + addPart.
+        if (!spawn_.saved.parts.empty()) {
+            std::vector<uint32_t> nowParts;
+            if (ops_.readFittedParts(spawn_.targetVeh, nowParts)) {
+                std::vector<uint32_t> missing;
+                for (uint32_t p : spawn_.saved.parts) {
+                    if (p == 0u || containsU32(nowParts, p)) continue;
+                    bool inSlot = false;
+                    for (const SavedSlotPair& kv : spawn_.saved.slots) {
+                        if (kv.item == p) { inSlot = true; break; }
+                    }
+                    if (!inSlot && !containsU32(missing, p)) {
+                        missing.push_back(p);
+                    }
+                }
+                if (!missing.empty()) {
+                    spawn_.loosePartsAdded = ops_.addPartsGameDirect(spawn_.targetVeh, missing);
+                    if (spawn_.loosePartsAdded < static_cast<int>(missing.size())) {
+                        spawn_.partialFailure = true;
+                    }
                 }
             }
         }
-        if (!exactMods && elapsedMs < kVerifyDeadlineMs) {
-            return false;
-        }
-        int32_t livePlateType = -1;
-        const bool plateTypeOk = ops_.getPlateType(spawn_.spawnedVeh, livePlateType) &&
-                                 livePlateType == spawn_.saved.plateType;
-        if (!exactMods || !plateTypeOk) {
-            spawn_.partialFailure = true;
-        }
 
-        applyFinalExtras(spawn_.spawnedVeh);
-        ops_.setVehicleEngineOn(spawn_.spawnedVeh, true, true, false);
+        finalizeAndApplyExtras(spawn_.targetVeh);
 
-        const std::string vehName = spawn_.saved.name;
-        const bool partial        = spawn_.partialFailure;
+        const std::string vehName    = spawn_.saved.name;
+        const bool        wasApply   = spawn_.applyToExisting;
+        const int         attempted  = spawn_.slotsAttempted;
+        const int         took       = spawn_.slotsTook;
+        const int         looseAdded = spawn_.loosePartsAdded;
+        const bool        partial    = spawn_.partialFailure;
+
         releaseModelOnce();
         spawn_.reset();
         succeededOut = true;
-        feedbackOut  = partial
-            ? ("Spawned " + vehName + " (some customization could not be restored)")
-            : ("Spawned " + vehName);
+
+        std::string verb = wasApply ? "Applied " : "Spawned ";
+        std::string msg  = verb + vehName;
+        if (attempted > 0 || looseAdded > 0) {
+            msg += " (" + std::to_string(took) + "/" + std::to_string(attempted) + " slots";
+            if (looseAdded > 0) msg += ", +" + std::to_string(looseAdded) + " loose parts";
+            if (partial) msg += "; partial restore - some items/extras failed";
+            msg += ")";
+        } else if (partial) {
+            msg += " (partial restore - some items/extras failed)";
+        }
+        feedbackOut = std::move(msg);
         return true;
     }
     }

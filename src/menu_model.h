@@ -9,7 +9,7 @@ namespace kuro {
 
 inline constexpr int kCharacterCount = 2;
 inline constexpr int kProfileCount = 5;
-inline constexpr int kMaxRows = 12;
+inline constexpr int kMaxRows = 14;
 inline constexpr const char* kDevModeWarning =
     "Don't report issues with this on unless told to do so.";
 // Camera capture is independent of the retired unlock dumps and Cyberpunk page.
@@ -22,6 +22,7 @@ enum class Page {
     Focus,
     PlayerControl,
     CameraFix,
+    RestrictedAreas,
     SavedVehicles,
     SavedVehicleDetail,
     SavedVehicleNamePrompt,
@@ -55,6 +56,11 @@ enum class ActionType {
     ToggleCameraFixSuppressCombat,
     ToggleCameraFixExitCinematics,
     ToggleCameraFixDiagnostics,
+    ToggleRestrictedAreas,
+    ToggleRestrictedUseWeapons,
+    ToggleRestrictedAttackAnyone,
+    ToggleRestrictedSpareStory,
+    ToggleRestrictedStealCars,
     BypassVehicleHotwire,
     UnlockBankAccount,
     UnlockWorkshops,
@@ -66,6 +72,8 @@ enum class ActionType {
     TogglePaynSprayObserver,
     TriggerPhoneTraceGrab,
     TogglePhoneAutoGrab,
+    TriggerCombatTraceGrab,
+    ToggleCombatAutoGrab,
     TogglePhoneDnd,
     DumpCameraSnapshot,
     ToggleCameraTraceRecord,
@@ -82,9 +90,11 @@ enum class ActionType {
     CommitSavedVehicleName,
     CancelSavedVehicleName,
     SpawnSavedVehicle,
+    ApplySavedVehicleToCurrent,
     OverwriteSavedVehicle,
     OpenSavedVehicleDeleteConfirm,
     ConfirmDeleteSavedVehicle,
+    AddMoreSavedVehicleSlots,
     ReloadConfig,
 };
 
@@ -137,19 +147,22 @@ struct CameraFixView {
     std::string status = "Inactive";
     std::string detourDetail = "Not installed";
     std::string detail;
+    bool        cameraTraceEnabled      = false;
     bool        cameraDiagReady         = false;
     bool        cameraTraceRecording    = false;
     bool        cameraAutoGrab          = false;
     bool        cameraRollingArmed      = false;
     uint32_t    cameraTraceRemainingSec = 0u;
-    std::string cameraDumpKeyLabel      = "O";
+    std::string cameraDumpKeyLabel{};
 };
 
 struct ToolsUnlocksView {
     bool        hotwireAvailable    = false;
     std::string hotwireKeyLabel     = "L";
-    bool        unlockEngineReady   = false;
-    bool        unlockTableLoaded   = false;
+    bool        unlockEngineReady    = false;
+    bool        unlockPollReady      = false;
+    bool        unlockPollHostHooked = false;
+    bool        unlockTableLoaded    = false;
     uint32_t    workshopsConfigured = 0u;
     uint32_t    workshopsUnlocked   = 0u;
     bool        bankInventoryLoaded = false;
@@ -164,11 +177,14 @@ struct ToolsUnlocksView {
     bool        vehicleRegPnsDevReady    = false;
     bool        vehicleRegPnsDevBusy     = false;
     bool        vehicleRegPnsDevFaulted  = false;
+    bool        unlockTraceEnabled       = false;
+    bool        vehicleDiagEnabled       = false;
+    bool        paynSprayTraceEnabled    = false;
     bool        paynSprayObsReady        = false;
     bool        paynSprayObsActive   = false;
     uint32_t    paynSprayObsElapsedS = 0u;
     uint32_t    paynSprayObsEvents   = 0u;
-    std::string paynSprayObsKeyLabel = "F8";
+    std::string paynSprayObsKeyLabel{};
     bool        phoneTraceOptIn       = false;
     bool        phoneTraceActive      = false;
     bool        phoneDndArmed         = false;
@@ -183,29 +199,64 @@ struct ToolsUnlocksView {
     uint32_t    phoneTraceSitesTotal  = 0u;
     uint32_t    phoneTraceSavedCount  = 0u;
     uint64_t    phoneDndBlockedCount  = 0u;
-    std::string phoneTraceKeyLabel    = "F9";
+    std::string phoneTraceKeyLabel{};
     std::string phoneTraceError{};
     std::string phoneDndError{};
+    bool        combatTraceOptIn      = false;
+    bool        combatTraceActive     = false;
+    bool        combatTraceAutoGrab   = false;
+    bool        combatTraceCapturing  = false;
+    uint32_t    combatTraceRemSec     = 0u;
+    uint32_t    combatTraceSitesOk    = 0u;
+    uint32_t    combatTraceSitesTotal = 0u;
+    uint32_t    combatTraceSavedCount = 0u;
+    uint32_t    combatTraceAutoSaved  = 0u;
+    std::string combatTraceKeyLabel   = "O";
+    std::string combatTraceError{};
     bool        viseTracerAvailable  = false;
     std::string unlockEngineDetail;
+    std::string unlockPollDetail;
+};
+
+struct RestrictedAreasView {
+    bool        enabled              = false;
+    bool        useWeapons           = true;
+    bool        attackAnyone         = true;
+    bool        spareStoryCharacters = true;
+    bool        stealCars            = true;
+    bool        installed            = false;
+    bool        unavailable          = false;
+    bool        active               = false;
+    bool        blockedByStory       = false;
+    int         inPlace              = 0;
+    int         total                = 47;
+    int64_t     lifts                = 0;
+    std::string status               = "OFF";
+    std::string why;
 };
 
 struct SavedVehicleSummary {
+    int         slotIndex  = 0;
     std::string name;
     std::string modelLabel;
     std::string plateText;
-    uint32_t    modCount   = 0u;
-    uint32_t    lightCount = 0u;
+    uint64_t    modelHash  = 0u;
+    uint32_t    slotCount  = 0u;
+    uint32_t    partCount  = 0u;
+    uint32_t    kitHash    = 0u;
 };
 
 struct SavedVehiclesView {
-    bool                             loaded             = true;
-    bool                             writable           = true;
-    bool                             captureReady       = false;
-    bool                             spawnReady         = false;
-    bool                             plateTextSupported = false;
-    bool                             spawnBusy          = false;
-    bool                             inVehicle          = false;
+    bool                             loaded                  = true;
+    bool                             writable                = true;
+    int                              slotCapacity            = 10;
+    bool                             captureReady            = false;
+    bool                             spawnReady              = false;
+    bool                             vmodsSupported          = false;
+    bool                             plateTextSupported      = false;
+    bool                             spawnBusy               = false;
+    bool                             inVehicle               = false;
+    uint64_t                         currentVehicleModelHash = 0u;
     std::string                      errorDetail;
     std::vector<SavedVehicleSummary> entries;
 };
@@ -213,7 +264,7 @@ struct SavedVehiclesView {
 struct FeatureView {
     std::array<CharacterView, kCharacterCount> characters{};
     StoryState story;
-    bool storyBlocked = false;   // Gates Criminal Profile, CameraFix, Unlock writes, and Saved Vehicle Spawn
+    bool storyBlocked = false;   // Gates Criminal Profile, CameraFix, Restricted Areas, Unlock writes, and Saved Vehicle Spawn/Apply
     bool criminalAvailable = false;
     bool focusAvailable = false;
     bool focusEnabled = false;
@@ -223,6 +274,7 @@ struct FeatureView {
     float focusMeter = 0.0f;
     PlayerControlView playerControl;
     CameraFixView cameraFix;
+    RestrictedAreasView restrictedAreas;
     SavedVehiclesView savedVehicles;
     ToolsUnlocksView toolsUnlocks;
     std::string status;
@@ -279,7 +331,7 @@ public:
     bool unlimitedFocus = false;
     std::vector<Row> rows;
     std::string feedback;
-    std::string hotkeyLabel = "F6";
+    std::string hotkeyLabel = "F11";
 
     void rebuild(const FeatureView& view);
     MenuAction handle(const MenuInput& input);

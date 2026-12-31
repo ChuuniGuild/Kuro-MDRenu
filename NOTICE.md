@@ -2,7 +2,7 @@
 
 ## Project
 
-Kuro MDRenu v0.2.3
+Kuro MDRenu v0.2.4
 
 Created by **Chuuni**.
 
@@ -15,20 +15,22 @@ Model-assisted work:
 
 ## Derived work
 
-Kuro MDRenu is derived from **Kerosene v0.10.1-alpha**:
+Kuro MDRenu is derived from **Kerosene v0.10.1-alpha – v0.14.1-alpha**:
 
 - Copyright (c) 2026 ACDevkit and the Kerosene contributors.
 - Source: https://github.com/ACDevkit/Kerosene
 - License: MIT; see `LICENSE-KEROSENE.txt`.
 
-Derived areas include the Criminal Profile and Focus behavior, menu visual/navigation conventions, and upstream research notes.
+Derived areas include Criminal Profile and Focus behavior, menu visual/navigation conventions, **No Restricted Areas** (`src/ra/`, from Kerosene v0.14.0 PR #290 by artinMirzay), **1:1 Saved Vehicles** (`src/saved_vehicles/`, from Kerosene v0.11.1–v0.14.1 `vehsaved.cpp`/`vehmods.cpp`/`vehpresets.cpp`/`vehshop.cpp`), and upstream research notes.
 
 Upstream research and contributions credited by Kerosene include:
 
+- **artinMirzay** — No Restricted Areas (#290, 47 lifted checks); research credits **fxceless / bbc-mods Classic Mode** (GPL-3.0 research only; no bbc-mods code included).
+- **fraustiz & Gamen0ut** — vehicle mod slot-list integration (#128 / #133, crediting **menyoo-dx12** MIT research) and Criminal Profile / Focus research.
 - **lixiangwuxian** — Criminal Profile temperament research.
-- **Gamen0ut** — Criminal Profile condition/lock, Focus refill, and special-ability native research.
 - **woxa99** — Unlimited Focus and related contributions.
 - **oakboat/gta6master** — profile score representatives (MIT).
+- **ViceViewerVI / OpenVI-CE** — public GTA VI vehicle model name list (MIT).
 - **worldsmith by worldsmithh and contributors** — research identifying profile condition 3 as Irredeemable (GPL-3.0-or-later research; no worldsmith code is included).
 - **and all other Kerosene contributors** — upstream documentation, research, and review.
 
@@ -36,9 +38,10 @@ Upstream research and contributions credited by Kerosene include:
 
 - **PlayerControl 2.1.1** — original `PlayerControl.asi` by **HelixSnake**; integrated ragdoll/settle behavior, Gen-5 controls, Hold/Toggle mode, and vehicle physics control.
 - **No Forced Cam v0.2** (formerly CameraFix) — forced vehicle slow-mo and combat headshot killcam suppression, atomic near-relay detours, diagnostics, and safe teardown.
-- **Saved Vehicles** — separate Kuro vehicle save/respawn garage (`plugins\KuroSavedVehicles\vehicles.json`, completely separate from VISE's garage file and game saves); data schema, batched appearance restore, and isolated license-plate text compatibility adapted from **letilav0/VISE v0.6.2** (`garage_store.*`, `garage_menu.cpp`, `scarlett_runtime.cpp`, `vehicle_create.*`), Copyright (c) 2026 letilav0, under the MIT license (`LICENSE-VISE.txt`).
+- **No Restricted Areas (`ra_core`)** — upstreamed from Kerosene v0.14.0 (`src/restricted.cpp`, MIT, PR #290 by artinMirzay) and ported to VISE (zero ViceHook dependency, dormant by default, Story Lock gated, 47 checks: Use Weapons, Attack Anyone, Spare Story Characters, Steal Cars).
+- **Saved Vehicles (`saved_vehicles`)** — upstreamed from Kerosene v0.14.1 (`src/vehsaved.cpp`, `src/vehmods.cpp`, `src/vehpresets.cpp`, `src/vehshop.cpp`, MIT) into `plugins\KuroSavedVehicles\vehicles_saved.ini` (10–200 slots, 1:1 kit/slot/paint/loose-part capture & restore with kit-free `addPart` fallback, bodyless preset protection, Spawn via `VISE::_CREATE_VEHICLE`, and **Put On This Vehicle**); isolated license-plate text compatibility adapted from **letilav0/VISE v0.6.2** (MIT, `LICENSE-VISE.txt`).
 - **Tools & Unlocks** — direct vehicle Hotwire Bypass, cleanroom Bank Account Unlock, native personal vehicle registration (**Register Current Car** and **Register High-End Car**), live goal-context **Do Not Disturb** (zero hooks), and opt-in `DevMode` diagnostics.
-- **VISE integration** — C ABI 1.1–1.7 bridge (v0.3.2 / v0.4.0 / v0.5.x / v0.6.x), `.vise-hot` path resolution, lazy probing, unified input guard, coexistence checks, and Story Lock.
+- **VISE integration** — C ABI 1.1–1.11 bridge (v0.3.2–v1.2.2), `host->target_image()` / liquor worm Native PC Renderer support, `.vise-hot` path resolution, lazy probing, unified input guard, coexistence checks, and Story Lock.
 
 ## Assets
 
@@ -48,7 +51,7 @@ Upstream research and contributions credited by Kerosene include:
 
 ## VISE
 
-The project uses public VISE C ABI 1.7 headers (backward-compatible with v0.3.2–v0.6.2 ABI 1.1–1.7) and adapts the Saved Vehicles JSON schema, batched appearance-restore flow, and isolated license-plate text compatibility layer from **letilav0/VISE v0.6.2** (`Copyright (c) 2026 letilav0`), under the MIT license; see `LICENSE-VISE.txt`. The VISE runtime is not bundled or modified, and Kuro MDRenu has no ViceHook DLL dependency.
+The project uses public VISE v1.2.2 C ABI 1.11 headers (backward-compatible with v0.3.2–v1.2.2 ABI 1.1–1.11) and adapts the isolated license-plate text compatibility layer (`src/saved_vehicles/plate_compat.*`) from **letilav0/VISE v0.6.2** (`Copyright (c) 2026 letilav0`), under the MIT license; see `LICENSE-VISE.txt`. The VISE runtime is not bundled or modified, and Kuro MDRenu has no ViceHook DLL dependency.
 
 Native names and signatures referenced by the verification tooling are attributed to the **ScriptHook VI NativeDB** by modpapi and contributors, licensed under **CC BY 4.0**: https://github.com/modpapi/scripthook-vi and https://creativecommons.org/licenses/by/4.0/.
 

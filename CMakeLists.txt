@@ -53,7 +53,28 @@ if(MSVC)
     target_compile_options(pt_core PRIVATE /W4 /WX /utf-8)
 endif()
 
-# Core Kuro MDRenu library (menu model, unified config, Story Lock, coexistence, split target image, overlay policy, Goal-Context DnD v3)
+# Integrated static module: Combat Trace Finder V2 (DevMode opt-in, 10 host-managed VISE hooks C01..C10)
+add_library(ct_core STATIC
+    src/ct/ct_rolling.cpp
+    src/ct/ct_trace.cpp
+    src/pt/pt_sha256.cpp
+)
+target_include_directories(ct_core PUBLIC src/ct sdk/vise)
+target_link_libraries(ct_core PUBLIC cf_core)
+if(MSVC)
+    target_compile_options(ct_core PRIVATE /W4 /WX /utf-8)
+endif()
+
+# Integrated static module: Upstream Kerosene v0.14.0 No Restricted Areas (VISE port, 47 checks, dormant when OFF)
+add_library(ra_core STATIC
+    src/ra/ra_engine.cpp
+)
+target_include_directories(ra_core PUBLIC src/ra sdk/vise)
+if(MSVC)
+    target_compile_options(ra_core PRIVATE /W4 /WX /utf-8)
+endif()
+
+# Core Kuro MDRenu library (menu model, unified config, Story Lock, coexistence, split target image, overlay policy, Goal-Context DnD v3, Kerosene 1:1 Saved Vehicles)
 add_library(kuro_core STATIC
     src/camera_diag.cpp
     src/dnd/phone_dnd.cpp
@@ -68,6 +89,7 @@ add_library(kuro_core STATIC
     src/loader_guard.cpp
     src/overlay_policy.cpp
     src/paynspray_diag.cpp
+    src/saved_vehicles/kerosene_vmods.cpp
     src/saved_vehicles/plate_compat.cpp
     src/saved_vehicles/saved_vehicles.cpp
     src/saved_vehicles/saved_vehicles_store.cpp
@@ -80,17 +102,17 @@ add_library(kuro_core STATIC
     src/vise_game.cpp
 )
 target_include_directories(kuro_core PUBLIC src sdk/vise)
-target_link_libraries(kuro_core PUBLIC pc2_core cf_core)
+target_link_libraries(kuro_core PUBLIC pc2_core cf_core ra_core)
 if(MSVC)
     target_compile_options(kuro_core PRIVATE /W4 /WX /utf-8)
 endif()
 
-# Single merged VISE v0.6.0 C ABI 1.7 plugin (backward-compatible with ABI 1.1..1.7; zero ViceHook.dll dependency)
+# Single merged VISE v1.2.2 C ABI 1.11 plugin (backward-compatible with ABI 1.1..1.11; zero ViceHook.dll dependency)
 add_library(KuroMDRenu SHARED
     src/main.cpp
     src/overlay.cpp
 )
-target_link_libraries(KuroMDRenu PRIVATE kuro_core pc2_core cf_core pt_core user32 gdi32 gdiplus)
+target_link_libraries(KuroMDRenu PRIVATE kuro_core pc2_core cf_core pt_core ct_core ra_core user32 gdi32 gdiplus)
 set_target_properties(KuroMDRenu PROPERTIES OUTPUT_NAME "KuroMDRenu" SUFFIX ".asi" PREFIX "")
 if(MSVC)
     target_compile_options(KuroMDRenu PRIVATE /W4 /WX /utf-8)
@@ -126,6 +148,13 @@ if(MSVC)
 endif()
 add_test(NAME pt_tests COMMAND pt_tests)
 
+add_executable(ct_tests tests/test_ct.cpp)
+target_link_libraries(ct_tests PRIVATE ct_core cf_core user32)
+if(MSVC)
+    target_compile_options(ct_tests PRIVATE /W4 /WX /utf-8)
+endif()
+add_test(NAME ct_tests COMMAND ct_tests)
+
 add_executable(saved_vehicles_tests tests/test_saved_vehicles.cpp)
 target_link_libraries(saved_vehicles_tests PRIVATE kuro_core pc2_core cf_core user32)
 if(MSVC)
@@ -139,6 +168,13 @@ if(MSVC)
     target_compile_options(dnd_tests PRIVATE /W4 /WX /utf-8)
 endif()
 add_test(NAME dnd_tests COMMAND dnd_tests)
+
+add_executable(ra_tests tests/test_ra.cpp)
+target_link_libraries(ra_tests PRIVATE ra_core user32)
+if(MSVC)
+    target_compile_options(ra_tests PRIVATE /W4 /WX /utf-8)
+endif()
+add_test(NAME ra_tests COMMAND ra_tests)
 
 add_executable(kuro_preview tools/preview.cpp src/overlay.cpp)
 target_link_libraries(kuro_preview PRIVATE kuro_core pc2_core cf_core user32 gdi32 gdiplus)

@@ -397,9 +397,10 @@ PhoneTraceReloadAction planPhoneTraceReload(bool active,
         return PhoneTraceReloadAction::StayDormant;
     }
 
-    // Active session: DevMode OFF tears down PhoneTrace completely (zero hooks, zero writer thread,
-    // zero passive logging); never re-arms hooks on reload (restart required once dormant).
-    if (!nextDevMode) {
+    // Active session: DevMode OFF or disabling phoneTraceEnabled (with no DnD hook wanted) tears
+    // down PhoneTrace completely (zero hooks, zero writer thread, zero passive logging); never
+    // re-arms hooks on reload (restart required once dormant).
+    if (!nextDevMode || (!wantTraceHooks && !wantDndHook)) {
         return PhoneTraceReloadAction::ShutdownToDormant;
     }
     if (wantTraceHooks && !traceHooksArmed) {

@@ -13,7 +13,10 @@ namespace cf {
 
 namespace {
 
-constexpr std::size_t kHeaderScanBytes = 4096u;
+constexpr std::size_t kHeaderScanBytes               = 4096u;
+constexpr uint32_t    kMaxExpandedPeImageSize        = 0x20000000u;
+constexpr std::size_t kHustler2KeptMinBytes          = 52u;
+constexpr std::size_t kHustler2KeptSizeOfImageOffset = 48u;
 
 bool isReadableProtect(DWORD protect) noexcept {
     if ((protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u) return false;
@@ -76,6 +79,74 @@ uint32_t readU32(const uint8_t* p) noexcept {
     return v;
 }
 
+bool tryReadHustler2OriginalImageSizeLocal(uintptr_t imageBase,
+                                           std::span<const uint8_t> headerBytes,
+                                           uint32_t mappedImageSize,
+                                           uint32_t& outOriginalSize) noexcept {
+    outOriginalSize = 0u;
+    if (imageBase == 0u || headerBytes.size() < sizeof(IMAGE_DOS_HEADER)) return false;
+
+    IMAGE_DOS_HEADER dos{};
+    std::memcpy(&dos, headerBytes.data(), sizeof(dos));
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0) return false;
+
+    const std::size_t ntOff = static_cast<std::size_t>(dos.e_lfanew);
+    if (ntOff > headerBytes.size() || headerBytes.size() - ntOff < sizeof(IMAGE_NT_HEADERS64)) return false;
+
+    IMAGE_NT_HEADERS64 nt{};
+    std::memcpy(&nt, headerBytes.data() + ntOff, sizeof(nt));
+    if (nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+
+    const std::size_t secTableOff =
+        ntOff + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+        static_cast<std::size_t>(nt.FileHeader.SizeOfOptionalHeader);
+    if (secTableOff > headerBytes.size()) return false;
+
+    const std::size_t maxSections = (headerBytes.size() - secTableOff) / sizeof(IMAGE_SECTION_HEADER);
+    const std::size_t secCount = std::min<std::size_t>(nt.FileHeader.NumberOfSections, maxSections);
+    for (std::size_t i = 0u; i < secCount; ++i) {
+        IMAGE_SECTION_HEADER sec{};
+        std::memcpy(&sec, headerBytes.data() + secTableOff + i * sizeof(IMAGE_SECTION_HEADER), sizeof(sec));
+        if (std::memcmp(sec.Name, ".pcdata\0", 8u) != 0) continue;
+        if (sec.VirtualAddress == 0u || sec.VirtualAddress >= mappedImageSize ||
+            mappedImageSize - sec.VirtualAddress < kHustler2KeptMinBytes) {
+            return false;
+        }
+        if (imageBase > std::numeric_limits<uintptr_t>::max() - sec.VirtualAddress) return false;
+        const uintptr_t keptAddr = imageBase + static_cast<uintptr_t>(sec.VirtualAddress);
+        if (kHustler2KeptMinBytes > std::numeric_limits<uintptr_t>::max() - keptAddr) return false;
+
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(keptAddr), &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || !isReadableProtect(mbi.Protect)) {
+            return false;
+        }
+        const uintptr_t regBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        if (keptAddr < regBase || keptAddr - regBase > mbi.RegionSize ||
+            mbi.RegionSize - (keptAddr - regBase) < kHustler2KeptMinBytes) {
+            return false;
+        }
+
+        std::array<uint8_t, kHustler2KeptMinBytes> kept{};
+        __try {
+            std::memcpy(kept.data(), reinterpret_cast<const void*>(keptAddr), kept.size());
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+        if (std::memcmp(kept.data(), "HUSTLER2", 8u) != 0) return false;
+        uint32_t origSize = 0u;
+        std::memcpy(&origSize, kept.data() + kHustler2KeptSizeOfImageOffset, sizeof(origSize));
+        if (origSize == 0u) return false;
+        outOriginalSize = origSize;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 PeIdentity parsePe32PlusHeader(std::span<const uint8_t> headerBytes) noexcept {
@@ -106,10 +177,12 @@ PeIdentity parsePe32PlusHeader(std::span<const uint8_t> headerBytes) noexcept {
     return out;
 }
 
-bool matchesExpectedPeIdentity(const PeIdentity& id) noexcept {
-    return id.valid &&
-           id.sizeOfImage == kExpectedPeImageSize &&
-           id.coffTimeStamp == kExpectedCoffStamp;
+bool matchesExpectedPeIdentity(const PeIdentity& id, bool allowExpandedMappedImage) noexcept {
+    if (!id.valid || id.coffTimeStamp != kExpectedCoffStamp) return false;
+    if (id.sizeOfImage == kExpectedPeImageSize) return true;
+    return allowExpandedMappedImage &&
+           id.sizeOfImage > kExpectedPeImageSize &&
+           id.sizeOfImage <= kMaxExpandedPeImageSize;
 }
 
 bool verifyMappedAnchor(uintptr_t imageBase,
@@ -148,7 +221,17 @@ TargetImageMatch locateAmericasImage() noexcept {
             const std::size_t copyLen = std::min<std::size_t>(regSize, kHeaderScanBytes);
             if (tryCopyHeaderGuarded(mbi.BaseAddress, copyLen, hdr.data())) {
                 const PeIdentity id = parsePe32PlusHeader({hdr.data(), copyLen});
-                if (matchesExpectedPeIdentity(id)) {
+                bool allowExpanded = false;
+                if (id.valid && id.coffTimeStamp == kExpectedCoffStamp &&
+                    id.sizeOfImage > kExpectedPeImageSize &&
+                    id.sizeOfImage <= kMaxExpandedPeImageSize) {
+                    uint32_t origSize = 0u;
+                    if (tryReadHustler2OriginalImageSizeLocal(regBase, {hdr.data(), copyLen}, id.sizeOfImage, origSize) &&
+                        origSize == kExpectedPeImageSize) {
+                        allowExpanded = true;
+                    }
+                }
+                if (matchesExpectedPeIdentity(id, allowExpanded)) {
                     sawPeCandidate = true;
                     const bool okVehSetter  = verifyMappedAnchor(regBase, id.sizeOfImage, kRvaVehicleCamSetter, kBytesVehicleSetter);
                     const bool okCamGetter  = verifyMappedAnchor(regBase, id.sizeOfImage, kRvaCamMgrGetter, kBytesCamMgrGetter);
@@ -201,6 +284,74 @@ TargetImageMatch locateAmericasImage() noexcept {
     } catch (...) {
     }
     return result;
+}
+
+bool tryReadHustler2OriginalImageSizeLocal(uintptr_t imageBase,
+                                           std::span<const uint8_t> headerBytes,
+                                           uint32_t mappedImageSize,
+                                           uint32_t& outOriginalSize) noexcept {
+    outOriginalSize = 0u;
+    if (imageBase == 0u || headerBytes.size() < sizeof(IMAGE_DOS_HEADER)) return false;
+
+    IMAGE_DOS_HEADER dos{};
+    std::memcpy(&dos, headerBytes.data(), sizeof(dos));
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0) return false;
+
+    const std::size_t ntOff = static_cast<std::size_t>(dos.e_lfanew);
+    if (ntOff > headerBytes.size() || headerBytes.size() - ntOff < sizeof(IMAGE_NT_HEADERS64)) return false;
+
+    IMAGE_NT_HEADERS64 nt{};
+    std::memcpy(&nt, headerBytes.data() + ntOff, sizeof(nt));
+    if (nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+
+    const std::size_t secTableOff =
+        ntOff + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+        static_cast<std::size_t>(nt.FileHeader.SizeOfOptionalHeader);
+    if (secTableOff > headerBytes.size()) return false;
+
+    const std::size_t maxSections = (headerBytes.size() - secTableOff) / sizeof(IMAGE_SECTION_HEADER);
+    const std::size_t secCount = std::min<std::size_t>(nt.FileHeader.NumberOfSections, maxSections);
+    for (std::size_t i = 0u; i < secCount; ++i) {
+        IMAGE_SECTION_HEADER sec{};
+        std::memcpy(&sec, headerBytes.data() + secTableOff + i * sizeof(IMAGE_SECTION_HEADER), sizeof(sec));
+        if (std::memcmp(sec.Name, ".pcdata\0", 8u) != 0) continue;
+        if (sec.VirtualAddress == 0u || sec.VirtualAddress >= mappedImageSize ||
+            mappedImageSize - sec.VirtualAddress < kHustler2KeptMinBytes) {
+            return false;
+        }
+        if (imageBase > std::numeric_limits<uintptr_t>::max() - sec.VirtualAddress) return false;
+        const uintptr_t keptAddr = imageBase + static_cast<uintptr_t>(sec.VirtualAddress);
+        if (kHustler2KeptMinBytes > std::numeric_limits<uintptr_t>::max() - keptAddr) return false;
+
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(keptAddr), &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || !isReadableProtect(mbi.Protect)) {
+            return false;
+        }
+        const uintptr_t regBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        if (keptAddr < regBase || keptAddr - regBase > mbi.RegionSize ||
+            mbi.RegionSize - (keptAddr - regBase) < kHustler2KeptMinBytes) {
+            return false;
+        }
+
+        std::array<uint8_t, kHustler2KeptMinBytes> kept{};
+        __try {
+            std::memcpy(kept.data(), reinterpret_cast<const void*>(keptAddr), kept.size());
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+        if (std::memcmp(kept.data(), "HUSTLER2", 8u) != 0) return false;
+        uint32_t origSize = 0u;
+        std::memcpy(&origSize, kept.data() + kHustler2KeptSizeOfImageOffset, sizeof(origSize));
+        if (origSize == 0u) return false;
+        outOriginalSize = origSize;
+        return true;
+    }
+    return false;
 }
 
 }  // namespace cf

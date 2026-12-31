@@ -12,21 +12,23 @@ inline constexpr uint16_t kXInputDpadUp    = 0x0001u;
 inline constexpr uint16_t kXInputDpadDown  = 0x0002u;
 inline constexpr uint16_t kXInputDpadLeft  = 0x0004u;
 inline constexpr uint16_t kXInputDpadRight = 0x0008u;
+inline constexpr uint16_t kXInputStart     = 0x0010u;
 inline constexpr uint16_t kXInputA         = 0x1000u;
 inline constexpr uint16_t kXInputB         = 0x2000u;
 inline constexpr uint16_t kXInputX         = 0x4000u;
 
 // XInput buttons suppressed from game XInputGetState while Kuro MDRenu is open.
+// Includes Start so opening/backing out does not leak into the game pause menu.
 inline constexpr uint16_t kXInputMenuSuppressMask =
     kXInputDpadUp | kXInputDpadDown | kXInputDpadLeft | kXInputDpadRight |
-    kXInputA | kXInputB | kXInputX;
+    kXInputStart | kXInputA | kXInputB | kXInputX;
 
 // Pure predicate mirroring VISE vise-menu's should_suppress_game_vk plus VK_ESCAPE:
 //   - Returns false whenever menuOpen is false.
 //   - Never suppresses the configured menu hotkeyVk so Kuro MDRenu can always toggle/close.
 //   - Suppresses menu navigation & close keys: arrows, Return, Backspace, Escape,
 //     PageUp/PageDown, Home/End, numpad 0/2/4/5/6/8, and '/' (VK_OEM_2).
-bool shouldSuppressGameVk(uint32_t vk, bool menuOpen, int hotkeyVk = 0x75) noexcept;
+bool shouldSuppressGameVk(uint32_t vk, bool menuOpen, int hotkeyVk = 0x7A) noexcept;
 
 // Locates the USER32.dll!GetAsyncKeyState IAT pointer slot inside a mapped PE image
 // (SEH-guarded). Never touches WndProc, RawInput, game code, or Kuro MDRenu's own IAT.
@@ -36,7 +38,7 @@ void** findUser32GetAsyncKeyStateIatSlot(const uint8_t* moduleBase) noexcept;
 //   - Lazily installed only when the menu is opened (zero host mutation while closed/offline).
 //   - Patches ONLY the single pointer slot in the host executable's IAT (PAGE_READWRITE).
 //   - Kuro MDRenu's own MenuInputPoller calls GetAsyncKeyState through Kuro MDRenu.asi's
-//     separate IAT and continues receiving F6/arrows/Enter/Esc unaffected.
+//     separate IAT and continues receiving F11/arrows/Enter/Esc unaffected.
 //   - Restores the original host IAT slot via atomic CAS on close and on shutdown.
 //   - When closed via Escape, keeps a brief bounded latch (until host observes VK_ESCAPE
 //     key-up or kEscLatchTimeoutMs elapses) so the close press cannot leak into the pause menu.
@@ -116,14 +118,32 @@ private:
 
 // Frame-local PAD actions are independent of the keyboard and proxy filters.
 // The runtime owns the host for the guard's lifetime. Never invoke it during teardown.
+// Disables INPUT_FRONTEND_PAUSE / INPUT_FRONTEND_PAUSE_ALTERNATE while open and during a
+// bounded post-close latch after Esc/Backspace closes the menu so the close press cannot
+// leak into the game's Pause Menu (including queued wrapper key-tap latches).
 class MenuActionGuard {
 public:
+    static constexpr uint64_t kBackLatchMinMs = 260u;
+    static constexpr uint64_t kBackLatchMaxMs = 450u;
+    using BackKeyDownFn = bool(*)() noexcept;
+
     void probe(const vise::Host& host) noexcept;
-    void update(bool menuOpen) noexcept;
-    void shutdown() noexcept { api_ = nullptr; }
+    void update(bool menuOpen, uint64_t nowMs = 0u, bool closedViaBack = false) noexcept;
+    void shutdown() noexcept {
+        api_             = nullptr;
+        backLatchActive_ = false;
+        backLatchStartMs_ = 0u;
+    }
+
+    // Testable hook overriding live GetAsyncKeyState check during post-close latch tests.
+    void setBackKeyDownProbe(BackKeyDownFn fn) noexcept { backKeyDownFn_ = fn; }
+    bool backLatchActive() const noexcept { return backLatchActive_; }
 
 private:
-    const vise_host_api_v1* api_ = nullptr;
+    const vise_host_api_v1* api_              = nullptr;
+    BackKeyDownFn           backKeyDownFn_    = nullptr;
+    bool                    backLatchActive_  = false;
+    uint64_t                backLatchStartMs_ = 0u;
 };
 
 // Combined input suppression coordinator driven from the script tick.
@@ -142,7 +162,7 @@ public:
                 bool closedViaEsc = false) noexcept {
         iatGuard_.update(menuOpen, hotkeyVk, nowMs, closedViaEsc);
         xinput_.update(menuOpen);
-        actions_.update(menuOpen);
+        actions_.update(menuOpen, nowMs, closedViaEsc);
     }
 
     void shutdown() noexcept {

@@ -53,6 +53,32 @@ public:
     virtual bool toggleCameraFixExitCinematics(std::string& feedbackOut) = 0;
     virtual bool toggleCameraFixDiagnostics(std::string& feedbackOut) = 0;
 
+    virtual RestrictedAreasView queryRestrictedAreasView(bool storyBlocked) {
+        RestrictedAreasView v{};
+        v.blockedByStory = storyBlocked;
+        return v;
+    }
+    virtual bool toggleRestrictedAreas(std::string& feedbackOut) {
+        feedbackOut = "Restricted Areas unavailable";
+        return false;
+    }
+    virtual bool toggleRestrictedUseWeapons(std::string& feedbackOut) {
+        feedbackOut = "Restricted Areas unavailable";
+        return false;
+    }
+    virtual bool toggleRestrictedAttackAnyone(std::string& feedbackOut) {
+        feedbackOut = "Restricted Areas unavailable";
+        return false;
+    }
+    virtual bool toggleRestrictedSpareStory(std::string& feedbackOut) {
+        feedbackOut = "Restricted Areas unavailable";
+        return false;
+    }
+    virtual bool toggleRestrictedStealCars(std::string& feedbackOut) {
+        feedbackOut = "Restricted Areas unavailable";
+        return false;
+    }
+
     virtual void onStoryLockChanged(bool storyLock) = 0;
     virtual bool reloadUnifiedConfig(std::string& feedbackOut) = 0;
 
@@ -105,11 +131,25 @@ public:
         feedbackOut = "Phone auto-grab unavailable";
         return false;
     }
+    virtual bool triggerCombatTraceGrab(std::string& feedbackOut) {
+        feedbackOut = "Combat trace V2 grabber unavailable";
+        return false;
+    }
+    virtual bool toggleCombatAutoGrab(std::string& feedbackOut) {
+        feedbackOut = "Combat auto-grab unavailable";
+        return false;
+    }
     virtual bool togglePhoneDnd(std::string& feedbackOut) {
         feedbackOut = "Do Not Disturb (v3) unavailable";
         return false;
     }
     virtual bool queryDevMode() const noexcept { return false; }
+    virtual bool queryCameraTraceEnabled() const noexcept { return false; }
+    virtual bool queryPaynSprayTraceEnabled() const noexcept { return false; }
+    virtual bool queryPhoneTraceEnabled() const noexcept { return false; }
+    virtual bool queryCombatTraceEnabled() const noexcept { return false; }
+    virtual bool queryUnlockTraceEnabled() const noexcept { return false; }
+    virtual bool queryVehicleDiagEnabled() const noexcept { return false; }
     virtual bool dumpCameraSnapshot(std::string& feedbackOut) {
         feedbackOut = "Camera diagnostics unavailable";
         return false;
@@ -151,11 +191,19 @@ public:
         feedbackOut = "Saved Vehicles unavailable";
         return false;
     }
+    virtual bool applySavedVehicleToCurrent(const std::string&, bool, std::string& feedbackOut) {
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
     virtual bool overwriteSavedVehicle(const std::string&, std::string& feedbackOut) {
         feedbackOut = "Saved Vehicles unavailable";
         return false;
     }
     virtual bool deleteSavedVehicle(const std::string&, std::string& feedbackOut) {
+        feedbackOut = "Saved Vehicles unavailable";
+        return false;
+    }
+    virtual bool addMoreSavedVehicleSlots(std::string& feedbackOut) {
         feedbackOut = "Saved Vehicles unavailable";
         return false;
     }

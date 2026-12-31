@@ -72,6 +72,14 @@ struct GamePnsDevRegSession {
     uint64_t                   observedBindRawLo   = 0u;
     uint64_t                   observedBindRawHi   = 0u;
     bool                       observedBindMatch   = false;
+    bool                       storedStateRefreshCalled = false;
+    bool                       storedStateRefreshOk     = false;
+    bool                       storedStateVerified      = false;
+    bool                       storedStateDetailedAfter = false;
+    uint32_t                   storedStateModCap        = 0u;
+    uint32_t                   storedStateModCount      = 0u;
+    uint32_t                   storedStateLiveModCount  = 0u;
+    std::string                storedStateDetail{};
     bool                       hasBeforeSnap       = false;
     VehicleInfoSnapshot        beforeSnap{};
     bool                       hasAfterSnap        = false;
@@ -114,10 +122,12 @@ bool writeDevRegFile(const std::filesystem::path& pluginDir,
 class GamePnsDevRegController {
 public:
     // Optional offline fixture for the fresh post-removal snapshot and destination.
-    using MidReader = void (*)(VehicleInfoSnapshot&, PersonalVehicleSlotState&);
+    using MidReader  = void (*)(VehicleInfoSnapshot&, PersonalVehicleSlotState&);
+    using PostReader = void (*)(bool afterRefresh, VehicleInfoSnapshot&, PersonalVehicleSlotState&);
     explicit GamePnsDevRegController(const vise_host_api_v1* rawHost,
                                      IScriptVmInvoker* customInvoker = nullptr, MidReader reader = nullptr) noexcept;
 
+    void setPostReader(PostReader reader) noexcept { postReader_ = reader; }
     void ensureProbed() noexcept;
     bool isProbed() const noexcept { return probed_; }
     bool isBusy() const noexcept { return session_.active(); }
@@ -166,11 +176,17 @@ private:
     bool callSetDecorBoolIfExists(const EntityHandle16& veh, uint32_t decorHash, bool value);
     bool callGetActiveCharHash(uint32_t& charHashOut);
     bool callIsBigVehicle(const EntityHandle16& veh, bool& isBigOut);
+    bool callUpdateKeptVehicleState(const EntityHandle16& veh, uint32_t stateId, bool detailed, bool& updatedOut);
     bool callGetEntityItemBinding(const EntityHandle16& veh,
                                   uint32_t& invIdOut,
                                   uint64_t& rawGuidLoOut,
                                   uint64_t& rawGuidHiOut);
+    void capturePostSnapshot(const mm::TargetImageMatch& target,
+                             bool afterRefresh,
+                             VehicleInfoSnapshot& snapOut,
+                             PersonalVehicleSlotState& treeOut);
 
+    PostReader           postReader_     = nullptr;
     vise::Host           host_;
     IScriptVmInvoker*    invoker_        = nullptr;
     bool                 probed_         = false;
@@ -192,6 +208,8 @@ private:
         bool playerGetIndex      = false;
         bool playerGetCharHash   = false;
         bool vehIsBigVehicle     = false;
+        bool isVehStolen         = false;
+        bool updateKeptState     = false;
         bool getInfoForItemEnt   = false;
     } caps_{};
 };

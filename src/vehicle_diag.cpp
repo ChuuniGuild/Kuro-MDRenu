@@ -280,8 +280,25 @@ void readStoredVehicleRegistryGuarded(const mm::TargetImageMatch& target,
         (void)readPodGuarded(entryPtr + 0x14u, e.entityFieldF8);
         (void)readPodGuarded(entryPtr + 0x18u, e.itemKey18);
         (void)readPodGuarded(entryPtr + 0x1Cu, e.variantKey1C);
+        const bool capOk   = readPodGuarded(entryPtr + 0x20u, e.modCap);
+        const bool countOk = readPodGuarded(entryPtr + 0x24u, e.modCount);
+        const bool ptrOk   = readPodGuarded(entryPtr + 0x28u, e.modDataPtr);
+        if (capOk && countOk && ptrOk &&
+            e.modCount <= e.modCap &&
+            e.modCap <= 4096u &&
+            e.modCount <= kVehDiagMaxScriptMods) {
+            if (e.modCount == 0u) {
+                e.hasModList = true;
+            } else if (e.modDataPtr >= 0x10000u) {
+                std::vector<uint32_t> mods(e.modCount, 0u);
+                if (readBytesGuarded(e.modDataPtr, reinterpret_cast<uint8_t*>(mods.data()), mods.size() * sizeof(uint32_t))) {
+                    e.modItems   = std::move(mods);
+                    e.hasModList = true;
+                }
+            }
+        }
         e.hasRawBytes = readBytesGuarded(entryPtr, e.rawBytes.data(), e.rawBytes.size());
-        entriesOut.push_back(e);
+        entriesOut.push_back(std::move(e));
     }
 }
 
@@ -588,7 +605,7 @@ uint32_t countPersistentOwnedVehicles(const VehicleInfoSnapshot& snap) noexcept 
 
 std::string formatVehicleInfoReport(const VehicleInfoSnapshot& snap) {
     std::ostringstream ss;
-    ss << "Kuro MDRenu Vehicle Info Dump (v0.2.3 DevMode, read-only, Dump v5, VISE SDK 0.6.0)\n";
+    ss << "Kuro MDRenu Vehicle Info Dump (v0.2.4 DevMode, read-only, Dump v5, VISE SDK 1.2.2)\n";
     ss << "timestampMs=" << snap.timestampMs
        << " hostAbi=" << snap.hostAbiMajor << "." << snap.hostAbiMinor;
     if (snap.hasHostTargetInfo) {
@@ -951,10 +968,10 @@ std::string formatVehicleInfoReport(const VehicleInfoSnapshot& snap) {
             ss << "WARNING: inventory snapshot truncated; stored-state cross-references below may be incomplete\n";
         }
         for (const auto& e : snap.storedEntries) {
-            char lb[256]{};
+            char lb[320]{};
             std::snprintf(lb, sizeof(lb),
                           "  [%u] ptr=0x%llX stateId(+0x10)=0x%08X detailed(b2)=%u byte8=0x%02X qword0=0x%016llX(b32=%u) "
-                          "entF8(+0x14)=0x%04X itemKey(+0x18)=0x%08X varKey(+0x1C)=0x%08X",
+                          "entF8(+0x14)=0x%04X itemKey(+0x18)=0x%08X varKey(+0x1C)=0x%08X mods=%u/%u(ok=%u)",
                           e.index,
                           static_cast<unsigned long long>(e.entryPtr),
                           e.stateId,
@@ -964,7 +981,10 @@ std::string formatVehicleInfoReport(const VehicleInfoSnapshot& snap) {
                           e.bit32 ? 1u : 0u,
                           static_cast<unsigned>(e.entityFieldF8),
                           e.itemKey18,
-                          e.variantKey1C);
+                          e.variantKey1C,
+                          e.modCount,
+                          e.modCap,
+                          e.hasModList ? 1u : 0u);
             ss << lb;
             if (e.stateId != 0u) {
                 auto emitRefs = [&](const char* treeName, const std::vector<InventorySnapshotNode>& nodes) {

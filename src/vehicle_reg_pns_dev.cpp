@@ -769,7 +769,7 @@ std::string formatDevRegReport(const GamePnsDevRegSession& s) {
     std::ostringstream ss;
     char buf[768]{};
 
-    ss << "Kuro MDRenu Vehicle Registration Report (v0.2.3, High-End)\n";
+    ss << "Kuro MDRenu Vehicle Registration Report (v0.2.4, High-End)\n";
     ss << "path=NativeDev_Method155 runId=" << s.runId
        << " phase=" << devPhaseName(s.phase)
        << " startedMs=" << s.startedAtMs
@@ -896,6 +896,18 @@ std::string formatDevRegReport(const GamePnsDevRegSession& s) {
                   s.observedBindMatch ? 1 : 0);
     ss << buf;
 
+    std::snprintf(buf, sizeof(buf),
+                  "storedStateRefresh: called=%d ok=%d verified=%d detailed=%d storedMods=%u/%u liveMods=%u detail=%s\n",
+                  s.storedStateRefreshCalled ? 1 : 0,
+                  s.storedStateRefreshOk ? 1 : 0,
+                  s.storedStateVerified ? 1 : 0,
+                  s.storedStateDetailedAfter ? 1 : 0,
+                  s.storedStateModCount,
+                  s.storedStateModCap,
+                  s.storedStateLiveModCount,
+                  s.storedStateDetail.c_str());
+    ss << buf;
+
     ss << "hybrid=" << s.hybrid
        << " expectedTrackerStorage=0x" << std::hex << trackerStorageKey(s.trackerModBefore) << std::dec
        << " immediateRead=" << s.immediateRead << " immediateSlot=0x" << std::hex << s.immediateSlot
@@ -976,6 +988,8 @@ void GamePnsDevRegController::ensureProbed() noexcept {
     caps_.playerGetIndex      = resolveExact("PLAYER::GET_PLAYER_INDEX",                         kNatPlayerGetIndex);
     caps_.playerGetCharHash   = resolveExact("PLAYER::_GET_PLAYER_CHARACTER_HASH",               kNatPlayerGetCharHash);
     caps_.vehIsBigVehicle     = resolveExact("VEHICLE::IS_BIG_VEHICLE",                          kNatVehIsBigVehicle);
+    caps_.isVehStolen         = resolveExact("VEHICLE::IS_VEHICLE_STOLEN",                       kNatVehIsVehicleStolen);
+    caps_.updateKeptState     = resolveExact("VEHICLE::_UPDATE_KEPT_VEHICLE_STATE",              kNatVehUpdateKeptState);
     caps_.getInfoForItemEnt   = resolveExact("ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY",             kNatEntGetInfoForItemOnEntity);
 }
 
@@ -1122,6 +1136,45 @@ bool GamePnsDevRegController::callIsBigVehicle(const EntityHandle16& veh, bool& 
     if (host_.invoke_native(kNatVehIsBigVehicle, c) != VISE_OK) return false;
     isBigOut = (c.return_u64(0u) & 0xFFull) != 0u;
     return true;
+}
+
+bool GamePnsDevRegController::callUpdateKeptVehicleState(const EntityHandle16& veh,
+                                                         uint32_t stateId,
+                                                         bool detailed,
+                                                         bool& updatedOut) {
+    updatedOut = false;
+    if (!caps_.updateKeptState || !veh.valid() || stateId == 0u || !host_.has_natives()) return false;
+    // Verified 1.0.2.1 wrapper RVA 0x04A96C00 -> 0x04A98D00(EntityHandle16*, u32 stateId, bool detailed):
+    // 4 arg cells: [0..1]=EntityHandle16, [2]=stateId, [3]=detailed; returns bool in returns[0].
+    vise::NativeCall c;
+    c.push_handle({veh.lo, veh.hi});
+    c.push_u64(static_cast<uint64_t>(stateId));
+    c.push_bool(detailed);
+    if (host_.invoke_native(kNatVehUpdateKeptState, c) != VISE_OK || c.ctx.return_count == 0u) return false;
+    updatedOut = (c.return_u64(0u) & 0xFFull) != 0u;
+    return true;
+}
+
+void GamePnsDevRegController::capturePostSnapshot(const mm::TargetImageMatch& target,
+                                                  bool afterRefresh,
+                                                  VehicleInfoSnapshot& snapOut,
+                                                  PersonalVehicleSlotState& treeOut) {
+    snapOut = VehicleInfoSnapshot{};
+    treeOut = PersonalVehicleSlotState{};
+    if (postReader_) {
+        postReader_(afterRefresh, snapOut, treeOut);
+        return;
+    }
+    StoryState story{};
+    auto game = makeViseGameBridge(host_.get(), target);
+    if (game->ensureProbed()) (void)game->readStory(story);
+    std::vector<InventorySnapshotNode> nodes;
+    bool truncated = false;
+    std::string detail;
+    const bool loaded = GameUnlockBackend(target).captureInventorySnapshotEx(nodes, truncated, detail);
+    snapOut = VehicleDiagCapture(host_.get()).capture(target, session_.beforeSnap.storyLock,
+                                                      story, nodes, loaded, truncated);
+    (void)inspectPersonalVehicleSlot(target, treeOut);
 }
 
 bool GamePnsDevRegController::callGetEntityItemBinding(const EntityHandle16& veh,
@@ -1289,8 +1342,9 @@ bool GamePnsDevRegController::validateAndStart(const mm::TargetImageMatch& targe
     if (!host_.has_natives()) {
         return failPreflight("Register High-End Car unavailable: live VISE natives not active");
     }
-    if (!caps_.isSaveInProgress || !caps_.getInfoForItemEnt || !caps_.decorGetInt || !caps_.playerGetCharHash) {
-        return failPreflight("Refused: required High-End verification natives unavailable — failing closed");
+    if (!caps_.isSaveInProgress || !caps_.getInfoForItemEnt || !caps_.decorGetInt || !caps_.playerGetCharHash ||
+        !caps_.isVehStolen || !caps_.updateKeptState) {
+        return failPreflight("Refused: required High-End verification/persistence natives unavailable — failing closed");
     }
     {
         bool saving = true;
@@ -1500,6 +1554,12 @@ bool GamePnsDevRegController::validateAndStart(const mm::TargetImageMatch& targe
         if (!checkGamePnsDestinationPreflight(beforeSnap, invBefore, activeCharHash, existingInstId,
                                               hadActivePersonal, oldPersonalInstId, hasGarageDest, destErr)) {
             return failPreflight(destErr);
+        }
+    }
+    {
+        std::string storedErr;
+        if (!checkDetailedStoredStatePreflight(beforeSnap, storedErr)) {
+            return failPreflight(storedErr);
         }
     }
 
@@ -1777,25 +1837,98 @@ bool GamePnsDevRegController::tickFollowUp(const mm::TargetImageMatch& target,
                                        session_.observedGuidLo,
                                        session_.observedGuidHi)) {
         session_.observedBindMatch = true;
-        if (session_.hybrid) {
-            session_.finalRead = callGetCurrentModItemInSlot(session_.vehHandle, kVehSlotTracker, session_.finalSlot);
-            const auto* bound = tree.findModifiableByInstId(liveInstId);
-            if (!bound || bound->hasChildSlot(kVehSlotTracker) || !session_.finalRead || session_.finalSlot != 0u) {
-                session_.phase = GamePnsDevRegPhase::Failed;
-                session_.summary = "Bound but tracker returned or unreadable; do NOT save, reload backup";
-                feedbackOut = session_.summary;
-                return true;
-            }
+        session_.finalRead = callGetCurrentModItemInSlot(session_.vehHandle, kVehSlotTracker, session_.finalSlot);
+        const auto* bound = tree.findModifiableByInstId(liveInstId);
+        if (!bound || bound->hasChildSlot(kVehSlotTracker) ||
+            bound->hasChildItem(kTrackerStorageLockedA) || bound->hasChildItem(kTrackerStorageLockedB) ||
+            !session_.finalRead || session_.finalSlot != 0u) {
+            session_.phase = GamePnsDevRegPhase::Failed;
+            session_.summary = "Registration bound but persistence unverified (tracker returned or unreadable). Do NOT save. Reload backup.";
+            feedbackOut = session_.summary;
+            return true;
         }
+
+        VehicleInfoSnapshot preSnap{};
+        PersonalVehicleSlotState preTree{};
+        capturePostSnapshot(target, /*afterRefresh=*/false, preSnap, preTree);
+
+        bool alreadyDetailed = false;
+        std::string preErr;
+        const PreRefreshVerdict preVerdict = evaluatePreRefreshStoredState(
+            preSnap, preTree, session_.vehHandle,
+            session_.observedInstId, session_.observedSlotHash, session_.observedStateId,
+            session_.observedGuidLo, session_.observedGuidHi, session_.trackerModBefore,
+            alreadyDetailed, preErr);
+        if (preVerdict == PreRefreshVerdict::RetryPending &&
+            nowMs >= session_.startedAtMs && (nowMs - session_.startedAtMs) < kDevTimeoutMs) {
+            return false;
+        }
+        if (preVerdict != PreRefreshVerdict::Ready) {
+            session_.hasAfterSnap      = true;
+            session_.afterSnap         = preSnap;
+            session_.storedStateDetail = preErr;
+            session_.phase             = GamePnsDevRegPhase::Failed;
+            session_.summary           = "Registration bound but persistence unverified (" + preErr +
+                                         "). Do NOT save. Reload backup.";
+            feedbackOut                = session_.summary;
+            return true;
+        }
+
+        // One-shot post-VM StoredVehicleState refresh (always pass detailed=true; never downgrade).
+        bool updated = false;
+        session_.storedStateRefreshCalled = true;
+        const bool invokedOk = callUpdateKeptVehicleState(session_.vehHandle, session_.observedStateId, true, updated);
+        session_.storedStateRefreshOk = invokedOk && updated;
+
+        VehicleInfoSnapshot postSnap{};
+        PersonalVehicleSlotState postTree{};
+        capturePostSnapshot(target, /*afterRefresh=*/true, postSnap, postTree);
+        session_.hasAfterSnap = true;
+        session_.afterSnap    = postSnap;
+
+        if (!session_.storedStateRefreshOk) {
+            session_.storedStateDetail = invokedOk
+                                             ? "VEHICLE::_UPDATE_KEPT_VEHICLE_STATE returned false"
+                                             : "VEHICLE::_UPDATE_KEPT_VEHICLE_STATE invocation failed";
+            session_.phase             = GamePnsDevRegPhase::Failed;
+            session_.summary           = "Registration bound but persistence unverified (" + session_.storedStateDetail +
+                                         "). Do NOT save. Reload backup.";
+            feedbackOut                = session_.summary;
+            return true;
+        }
+
+        StoredStatePersistenceCheck persist{};
+        const bool persistOk = verifyStoredStatePersistence(
+            postSnap, postTree, session_.vehHandle,
+            session_.activeCharHash, session_.playerInvId,
+            session_.observedInstId, session_.observedSlotHash, session_.observedStateId,
+            session_.observedGuidLo, session_.observedGuidHi, session_.trackerModBefore,
+            persist);
+        session_.storedStateVerified      = persistOk;
+        session_.storedStateDetailedAfter = persist.detailedActive;
+        session_.storedStateModCap        = persist.storedModCap;
+        session_.storedStateModCount      = persist.storedModCount;
+        session_.storedStateLiveModCount  = persist.liveModCount;
+        session_.storedStateDetail        = persist.detail;
+
+        if (!persistOk) {
+            session_.phase   = GamePnsDevRegPhase::Failed;
+            session_.summary = "Registration bound but persistence unverified (" + persist.detail +
+                               "). Do NOT save. Reload backup.";
+            feedbackOut      = session_.summary;
+            return true;
+        }
+
         session_.phase             = GamePnsDevRegPhase::Completed;
         completedOkOut             = true;
         char buf[256]{};
         std::snprintf(buf, sizeof(buf),
-                      "Car registered (High-End): %s item=0x%08X inst=0x%08X state=0x%08X bind=1 polls=%u",
+                      "Car registered (High-End): %s item=0x%08X inst=0x%08X state=0x%08X bind=1 mods=%u polls=%u",
                       personalVehicleSlotName(session_.observedSlotHash),
                       session_.observedItemHash,
                       session_.observedInstId,
                       session_.observedStateId,
+                      session_.storedStateModCount,
                       session_.pollCount);
         session_.summary = buf;
         feedbackOut      = session_.summary;

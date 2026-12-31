@@ -144,10 +144,18 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
     int camTraceToggleCalls = 0;
     int camAutoGrabToggleCalls = 0;
     bool devMode = false;
+    bool cameraTraceEnabled = false;
+    bool paynSprayTraceEnabled = false;
+    bool unlockTraceEnabled = false;
+    bool vehicleDiagEnabled = false;
     bool camDiagReady = true;
     bool camTraceRecording = false;
     bool camAutoGrab = false;
     bool camRollingArmed = true;
+    std::string cameraDumpKeyLabel{};
+    std::string paynSprayObsKeyLabel{};
+    std::string phoneTraceKeyLabel{};
+    std::string combatTraceKeyLabel = "O";
     bool unlockEngineReady = true;
     bool unlockTableLoaded = true;
     bool bankInventoryLoaded = true;
@@ -198,12 +206,13 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
         kuro::CameraFixView v = kuro::buildCameraFixView(
             cfEligible, cfConflict, cfAnchors, cfDetour, cfNatives,
             cfCfg, storyLock, storyBlocked, "", "Near-Relay (7B atomic)");
+        v.cameraTraceEnabled      = devMode && cameraTraceEnabled;
         v.cameraDiagReady         = camDiagReady;
         v.cameraTraceRecording    = camTraceRecording;
         v.cameraAutoGrab          = camAutoGrab;
-        v.cameraRollingArmed      = devMode && camRollingArmed;
+        v.cameraRollingArmed      = devMode && cameraTraceEnabled && camRollingArmed;
         v.cameraTraceRemainingSec = camTraceRecording ? 11u : 0u;
-        v.cameraDumpKeyLabel      = "O";
+        v.cameraDumpKeyLabel      = cameraDumpKeyLabel;
         return v;
     }
 
@@ -281,26 +290,38 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
         v.vehicleRegPnsDevReady   = vehicleRegPnsDevReady;
         v.vehicleRegPnsDevBusy    = vehicleRegPnsDevBusy;
         v.vehicleRegPnsDevFaulted = vehicleRegPnsDevFaulted;
-        v.paynSprayObsReady    = paynSprayObsReady;
-        v.paynSprayObsActive  = paynSprayObsActive;
-        v.paynSprayObsElapsedS = paynSprayObsActive ? 14u : 0u;
-        v.paynSprayObsEvents  = paynSprayObsActive ? 7u : 0u;
-        v.phoneTraceOptIn      = phoneTraceOptIn;
-        v.phoneTraceActive     = phoneTraceActive;
-        v.phoneDndArmed        = phoneDndArmed;
-        v.phoneDndActive       = phoneDndActive;
-        v.phoneDndPending      = phoneDndPending;
-        v.phoneDndFaulted      = phoneDndFaulted;
-        v.phoneTraceCapturing  = phoneTraceCapturing;
-        v.phoneTraceAutoGrab   = phoneAutoGrab;
-        v.phoneDndEnabled      = phoneDnd && phoneDndArmed;
-        v.phoneTraceRemSec     = phoneTraceCapturing ? 9u : 0u;
-        v.phoneTraceSitesOk    = phoneTraceActive ? 3u : 0u;
-        v.phoneTraceSitesTotal = 3u;
-        v.phoneDndBlockedCount = phoneDndBlockedCount;
-        v.phoneTraceKeyLabel   = "F9";
-        v.phoneDndError        = phoneDndError;
-        v.viseTracerAvailable = viseTracerAvailable;
+        v.unlockTraceEnabled    = devMode && unlockTraceEnabled;
+        v.vehicleDiagEnabled    = devMode && vehicleDiagEnabled;
+        v.paynSprayTraceEnabled = devMode && paynSprayTraceEnabled;
+        v.paynSprayObsReady     = paynSprayObsReady;
+        v.paynSprayObsActive    = paynSprayObsActive;
+        v.paynSprayObsElapsedS  = paynSprayObsActive ? 14u : 0u;
+        v.paynSprayObsEvents    = paynSprayObsActive ? 7u : 0u;
+        v.paynSprayObsKeyLabel  = paynSprayObsKeyLabel;
+        v.phoneTraceOptIn       = devMode && phoneTraceOptIn;
+        v.phoneTraceActive      = phoneTraceActive;
+        v.phoneDndArmed         = phoneDndArmed;
+        v.phoneDndActive        = phoneDndActive;
+        v.phoneDndPending       = phoneDndPending;
+        v.phoneDndFaulted       = phoneDndFaulted;
+        v.phoneTraceCapturing   = phoneTraceCapturing;
+        v.phoneTraceAutoGrab    = phoneAutoGrab;
+        v.phoneDndEnabled       = phoneDnd && phoneDndArmed;
+        v.phoneTraceRemSec      = phoneTraceCapturing ? 9u : 0u;
+        v.phoneTraceSitesOk     = phoneTraceActive ? 3u : 0u;
+        v.phoneTraceSitesTotal  = 3u;
+        v.phoneDndBlockedCount  = phoneDndBlockedCount;
+        v.phoneTraceKeyLabel    = phoneTraceKeyLabel;
+        v.phoneDndError         = phoneDndError;
+        v.combatTraceOptIn      = devMode && combatTraceOptIn;
+        v.combatTraceActive     = combatTraceActive;
+        v.combatTraceAutoGrab   = combatAutoGrab;
+        v.combatTraceCapturing  = combatTraceCapturing;
+        v.combatTraceRemSec     = combatTraceCapturing ? 8u : 0u;
+        v.combatTraceSitesOk    = combatTraceActive ? 10u : 0u;
+        v.combatTraceSitesTotal = 10u;
+        v.combatTraceKeyLabel   = combatTraceKeyLabel;
+        v.viseTracerAvailable   = viseTracerAvailable;
         v.unlockEngineDetail  = unlockEngineReady ? "18/18 Unlock, BankTx & Poll anchors verified" : "Unavailable";
         return v;
     }
@@ -369,8 +390,14 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
         return true;
     }
 
-    bool phoneTraceOptIn = true;
+    bool phoneTraceOptIn = false;
     bool phoneTraceActive = true;
+    bool combatTraceOptIn = false;
+    bool combatTraceActive = false;
+    bool combatTraceCapturing = false;
+    bool combatAutoGrab = true;
+    int combatGrabCalls = 0;
+    int combatAutoGrabToggleCalls = 0;
     bool phoneDndArmed = true;
     bool phoneDndActive = false;
     bool phoneDndPending = false;
@@ -395,6 +422,18 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
         feedbackOut = phoneAutoGrab ? "Phone Auto-Grab ON" : "Phone Auto-Grab OFF";
         return true;
     }
+    bool triggerCombatTraceGrab(std::string& feedbackOut) override {
+        ++combatGrabCalls;
+        combatTraceCapturing = true;
+        feedbackOut = "Combat Trace V2 grabbing (-10s..+15s)";
+        return true;
+    }
+    bool toggleCombatAutoGrab(std::string& feedbackOut) override {
+        ++combatAutoGrabToggleCalls;
+        combatAutoGrab = !combatAutoGrab;
+        feedbackOut = combatAutoGrab ? "Combat Auto-Grab ON" : "Combat Auto-Grab OFF";
+        return true;
+    }
     bool togglePhoneDnd(std::string& feedbackOut) override {
         ++phoneDndToggleCalls;
         phoneDnd = !phoneDnd;
@@ -403,6 +442,12 @@ struct FakeSubmodules final : kuro::IIntegratedSubmodules {
     }
 
     bool queryDevMode() const noexcept override { return devMode; }
+    bool queryCameraTraceEnabled() const noexcept override { return devMode && cameraTraceEnabled; }
+    bool queryPaynSprayTraceEnabled() const noexcept override { return devMode && paynSprayTraceEnabled; }
+    bool queryPhoneTraceEnabled() const noexcept override { return devMode && phoneTraceOptIn; }
+    bool queryCombatTraceEnabled() const noexcept override { return devMode && combatTraceOptIn; }
+    bool queryUnlockTraceEnabled() const noexcept override { return devMode && unlockTraceEnabled; }
+    bool queryVehicleDiagEnabled() const noexcept override { return devMode && vehicleDiagEnabled; }
 
     bool dumpCameraSnapshot(std::string& feedbackOut) override {
         ++dumpCamCalls;
@@ -508,7 +553,23 @@ void testMenuActionGuard() {
     guard.update(false);
     CHECK(pad.probes == 2 && pad.calls == 0);
 
-    // Independent 0.6.2 action hashes, including INPUT_PHONE (0x4CF871D0).
+    // Independent 0.6.2+ action hashes, including INPUT_PHONE (0x4CF871D0),
+    // INPUT_FRONTEND_PAUSE (0xD35E3D07 -> computed via JOAAT), and INPUT_FRONTEND_PAUSE_ALTERNATE.
+    auto joaat = [](std::string_view name) -> uint32_t {
+        uint32_t h = 0;
+        for (char c : name) {
+            h += static_cast<uint32_t>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+            h += h << 10;
+            h ^= h >> 6;
+        }
+        h += h << 3;
+        h ^= h >> 11;
+        return h + (h << 15);
+    };
+    const uint32_t hPause    = joaat("INPUT_FRONTEND_PAUSE");
+    const uint32_t hPauseAlt = joaat("INPUT_FRONTEND_PAUSE_ALTERNATE");
+    const uint32_t hCancelFe = joaat("INPUT_FRONTEND_CANCEL");
+    const uint32_t hCancelGm = joaat("INPUT_GAME_MENU_CANCEL");
     const std::set<uint64_t> expected{
         0x911CB09E, 0x4403F97F, 0xAD7FCC5B, 0x65F9EC5B, 0x43DBF61F, 0x308588E6,
         0xFBD7B3E6, 0xCBD5B26E, 0x110AD1D2, 0x6319DB71, 0x05CA7C52, 0xA65EBAB4,
@@ -516,28 +577,54 @@ void testMenuActionGuard() {
         0xDD833287, 0x580C4473, 0xCEE12B50, 0xD9D0E1C0, 0x8FFC75D6, 0xCEFD9220,
         0xFEFAB9B4, 0x07CE1E61, 0xF84FA74F, 0x215BD5F2, 0x72C288E6, 0xE30CD707,
         0xAC4BD4F1, 0xB73BCA77, 0xD51B784F, 0xDE794E3E, 0xF4330038, 0xD7CAFCEF,
-        0x63A0D258, 0x65D24C98,
+        0x63A0D258, 0x65D24C98, hPause, hPauseAlt,
     };
     guard.update(true);
-    CHECK(pad.valid && pad.calls == 76);
+    CHECK(pad.valid && pad.calls == 80);
     CHECK(pad.gameplay == expected && pad.frontend == expected);
     guard.update(true);
-    CHECK(pad.calls == 152 && pad.probes == 2);
+    CHECK(pad.calls == 160 && pad.probes == 2);
     guard.update(false);
-    CHECK(pad.calls == 152); // No explicit re-enable on close.
+    CHECK(pad.calls == 160 && !guard.backLatchActive()); // No explicit re-enable on normal close.
+
+    // Post-close Esc/Backspace latch: keeps Pause & Cancel disabled for >= 260ms (covering
+    // wrapper key-tap latches) and up to 450ms while held, then releases cleanly.
+    static bool backKeyHeld = false;
+    backKeyHeld = false;
+    guard.setBackKeyDownProbe([]() noexcept { return backKeyHeld; });
+    pad.gameplay.clear();
+    pad.frontend.clear();
+    const std::set<uint64_t> expectedPostClose{hPause, hPauseAlt, hCancelFe, hCancelGm};
+    guard.update(false, 1000u, /*closedViaBack=*/true);
+    CHECK(guard.backLatchActive() && pad.calls == 168);
+    CHECK(pad.gameplay == expectedPostClose && pad.frontend == expectedPostClose);
+    guard.update(false, 1259u, false); // still inside kBackLatchMinMs even after release
+    CHECK(guard.backLatchActive() && pad.calls == 176);
+    guard.update(false, 1260u, false); // past min window & released -> disarms
+    CHECK(!guard.backLatchActive() && pad.calls == 176);
+    // Held key extends suppression up to kBackLatchMaxMs (450ms)
+    backKeyHeld = true;
+    guard.update(false, 2000u, /*closedViaBack=*/true);
+    CHECK(guard.backLatchActive() && pad.calls == 184);
+    guard.update(false, 2449u, false);
+    CHECK(guard.backLatchActive() && pad.calls == 192);
+    guard.update(false, 2450u, false); // cap reached -> disarms even if key still held
+    CHECK(!guard.backLatchActive() && pad.calls == 192);
+    guard.setBackKeyDownProbe(nullptr);
+
     pad.live = false;
     guard.update(true);
-    CHECK(pad.calls == 152);
+    CHECK(pad.calls == 192);
     pad.live = true;
     pad.fail = true;
     guard.update(true);
-    CHECK(pad.calls == 153); // Abort on first failure.
+    CHECK(pad.calls == 193); // Abort on first failure.
     pad.fail = false;
     guard.update(true);
-    CHECK(pad.calls == 229);
+    CHECK(pad.calls == 273);
     guard.shutdown();
     guard.update(true);
-    CHECK(pad.calls == 229);
+    CHECK(pad.calls == 273);
 }
 
 void testMenuInputRelease() {
@@ -545,7 +632,7 @@ void testMenuInputRelease() {
     mm::XInputSuppressor proxy;
     proxy.setCustomCallback([](uint16_t value) { mask = value; });
     proxy.update(true);
-    CHECK(mask == 0x700Fu); // D-pad + A/B/X
+    CHECK(mask == 0x701Fu); // D-pad + Start + A/B/X
     proxy.update(false);
     CHECK(mask == 0);
     proxy.update(true);
@@ -553,35 +640,49 @@ void testMenuInputRelease() {
     CHECK(mask == 0);
 
     using KeyFn = SHORT(WINAPI*)(int);
-    static bool held;
-    held = true;
-    KeyFn raw = [](int) -> SHORT { return held ? static_cast<SHORT>(0x8000) : 0; };
+    static bool heldEsc;
+    static bool heldBack;
+    heldEsc  = true;
+    heldBack = false;
+    KeyFn raw = [](int vk) -> SHORT {
+        if (vk == VK_ESCAPE) return heldEsc  ? static_cast<SHORT>(0x8000) : 0;
+        if (vk == VK_BACK)   return heldBack ? static_cast<SHORT>(0x8000) : 0;
+        return static_cast<SHORT>(0x8000);
+    };
     void* slot = reinterpret_cast<void*>(raw);
     mm::HostKeyIatGuard keys;
     CHECK(keys.installAtSlot(&slot));
-    keys.updateInstalledState(true, VK_F6, 10, false);
+    keys.updateInstalledState(true, VK_F11, 10, false);
     const auto read = reinterpret_cast<KeyFn>(slot);
-    CHECK(read(VK_UP) == 0 && read(VK_RETURN) == 0 && read(VK_F6) != 0);
-    keys.updateInstalledState(false, VK_F6, 20, true);
-    CHECK(read(VK_UP) != 0 && read(VK_ESCAPE) == 0);
-    keys.updateInstalledState(false, VK_F6, 419, false);
+    CHECK(read(VK_UP) == 0 && read(VK_RETURN) == 0 && read(VK_BACK) == 0 && read(VK_ESCAPE) == 0 && read(VK_F11) != 0);
+    keys.updateInstalledState(false, VK_F11, 20, true);
+    CHECK(read(VK_UP) != 0 && read(VK_ESCAPE) == 0 && read(VK_BACK) == 0);
+    keys.updateInstalledState(false, VK_F11, 419, false);
     CHECK(keys.escLatchActive());
-    keys.updateInstalledState(false, VK_F6, 420, false);
+    keys.updateInstalledState(false, VK_F11, 420, false);
     CHECK(!keys.installed() && slot == reinterpret_cast<void*>(raw));
     CHECK(keys.installAtSlot(&slot));
-    keys.updateInstalledState(true, VK_F6, 500, false);
-    keys.updateInstalledState(false, VK_F6, 510, true);
-    held = false;
-    CHECK(reinterpret_cast<KeyFn>(slot)(VK_ESCAPE) == 0 && !keys.escLatchActive());
-    keys.updateInstalledState(false, VK_F6, 511, false);
+    keys.updateInstalledState(true, VK_F11, 500, false);
+    keys.updateInstalledState(false, VK_F11, 510, true);
+    heldEsc  = false;
+    heldBack = true; // Backspace still down -> latch remains armed until BOTH release
+    CHECK(reinterpret_cast<KeyFn>(slot)(VK_ESCAPE) == 0 && keys.escLatchActive());
+    heldBack = false;
+    CHECK(reinterpret_cast<KeyFn>(slot)(VK_BACK) == 0 && !keys.escLatchActive());
+    keys.updateInstalledState(false, VK_F11, 511, false);
     CHECK(!keys.installed() && slot == reinterpret_cast<void*>(raw));
 }
 
 // 1. Preserved Kuro v0.1.0 model tests (adapted to 5-page Home + Story Lock)
 void testModel() {
-    CHECK(kuro::KuroConfig{}.hotkey == VK_F6);
-    CHECK(kuro::parseHotkey("bad") == VK_F6);
+    CHECK(kuro::KuroConfig{}.hotkey == VK_F11);
+    CHECK(kuro::MenuModel{}.hotkeyLabel == "F11");
+    CHECK(kuro::parseHotkey("bad") == VK_F11);
+    CHECK(kuro::parseHotkey("F11") == VK_F11);
+    CHECK(kuro::parseHotkey("F5") == VK_F5);
     CHECK(kuro::parseHotkey("F6") == VK_F6);
+    CHECK(kuro::loadHotkey(std::filesystem::path(L"nonexistent_kuro_hotkey_check_404.ini")) == VK_F11);
+    CHECK(!mm::shouldSuppressGameVk(VK_F11, true));
     CHECK(kuro::parseHotkey("insert") == VK_INSERT);
     CHECK(kuro::parseHotkey("0x76") == VK_F7);
     CHECK(kuro::parseHotkey("bad", VK_F8) == VK_F8);
@@ -605,72 +706,52 @@ void testModel() {
     kuro::MenuModel model;
     model.open = true;
     model.rebuild(availableView());
+    // Criminal Profile and Restricted Areas are commented out (redundant with VISE): 7 active Home rows.
     CHECK(model.rows.size() == 7);
-    CHECK(model.rows[0].label == "Criminal Profile");
-    CHECK(model.rows[1].label == "Focus");
-    CHECK(model.rows[2].label == "PlayerControl");
-    CHECK(model.rows[3].label == "No Forced Cam");
+    CHECK(model.rows[0].label == "Focus");
+    CHECK(model.rows[1].label == "PlayerControl");
+    CHECK(model.rows[2].label == "No Forced Cam");
     CHECK(std::string(kuro::MenuModel::pageName(kuro::Page::CameraFix)) == "No Forced Cam");
+    CHECK(model.rows[3].label == "Saved Vehicles");
     CHECK(model.rows[4].label == "Tools & Unlocks");
     CHECK(model.rows[5].label == "Story Lock");
     CHECK(model.rows[6].label == "Reload Config");
 
-    auto action = model.handle({false, false, false, false, false, false, true});
-    CHECK(action.type == kuro::ActionType::OpenPage);
-    CHECK(action.page == static_cast<int>(kuro::Page::Criminal));
+    // Disabled (redundant with VISE): Criminal & RestrictedAreas bounce cleanly back to Home.
     model.page = kuro::Page::Criminal;
     model.rebuild(availableView());
-    CHECK(model.rows.size() == 6);
-    action = model.handle({false, false, false, false, false, true, false});
-    CHECK(action.type == kuro::ActionType::None);
-    CHECK(std::string(model.rows[0].value) == "Hardened");
-    action = model.handle({false, false, false, false, false, false, true});
-    CHECK(action.type == kuro::ActionType::SetProfile);
-    CHECK(action.character == 0 && action.index == 1);
-
-    model.selected = 1;
-    action = model.handle({false, false, false, false, false, true, false});
-    CHECK(std::string(model.rows[1].value).find("1") == 0);
-    for (int i = 0; i < 20; ++i) model.handle({false, false, false, false, false, true, false});
-    CHECK(model.scorePick[0] == 10.0f);
-    action = model.handle({false, false, false, false, false, false, true});
-    CHECK(action.type == kuro::ActionType::SetScore && action.value == 10.0f);
-
-    model.selected = 2;
-    action = model.handle({false, false, false, false, false, false, true});
-    CHECK(action.type == kuro::ActionType::ToggleLock && action.character == 0);
-    model.selected = 5;
+    CHECK(model.page == kuro::Page::Home);
+    model.page = kuro::Page::RestrictedAreas;
     model.rebuild(availableView());
-    CHECK(model.selected == 5);
-    action = model.handle({false, false, false, false, false, false, true});
-    CHECK(action.type == kuro::ActionType::ToggleLock && action.character == 1);
+    CHECK(model.page == kuro::Page::Home);
 
-    kuro::FeatureView unavailable;
-    model.page = kuro::Page::Criminal;
-    model.rebuild(unavailable);
-    action = model.handle({false, false, false, false, false, false, true});
-    CHECK(action.type == kuro::ActionType::None);
-
-    model.rebuild(availableView());
+    // Esc / Backspace back from subpage returns to Home, then closes from Home.
     model.open = true;
-    model.page = kuro::Page::Criminal;
-    action = model.handle({false, true, false, false, false, false, false});
+    model.page = kuro::Page::Focus;
+    model.rebuild(availableView());
+    auto action = model.handle({false, true, false, false, false, false, false});
     CHECK(model.open && model.page == kuro::Page::Home && action.type == kuro::ActionType::None);
     action = model.handle({false, true, false, false, false, false, false});
     CHECK(!model.open && action.type == kuro::ActionType::None);
     action = model.handle({false, false, false, false, false, false, true});
     CHECK(action.type == kuro::ActionType::None);
 
-    // Navigate to PlayerControl & CameraFix pages
+    // Navigate to active pages from Home
     model.open = true;
     model.page = kuro::Page::Home;
     model.rebuild(availableView());
-    model.selected = 2;
+    model.selected = 0;
+    action = model.handle({false, false, false, false, false, false, true});
+    CHECK(action.type == kuro::ActionType::OpenPage && action.page == static_cast<int>(kuro::Page::Focus));
+    model.selected = 1;
     action = model.handle({false, false, false, false, false, false, true});
     CHECK(action.type == kuro::ActionType::OpenPage && action.page == static_cast<int>(kuro::Page::PlayerControl));
-    model.selected = 3;
+    model.selected = 2;
     action = model.handle({false, false, false, false, false, false, true});
     CHECK(action.type == kuro::ActionType::OpenPage && action.page == static_cast<int>(kuro::Page::CameraFix));
+    model.selected = 3;
+    action = model.handle({false, false, false, false, false, false, true});
+    CHECK(action.type == kuro::ActionType::OpenPage && action.page == static_cast<int>(kuro::Page::SavedVehicles));
     model.selected = 4;
     action = model.handle({false, false, false, false, false, false, true});
     CHECK(action.type == kuro::ActionType::OpenPage && action.page == static_cast<int>(kuro::Page::ToolsUnlocks));
@@ -772,23 +853,16 @@ void testServiceAndRevisedStoryLockScope() {
     CHECK(model.rows[0].enabled);  // Toggle still reachable
     CHECK(!model.rows[1].enabled); // Refill disabled by intrinsic IS_SPECIAL_ABILITY_ENABLED
 
-    // Criminal Profile score, lock, and refill checks preserved from v0.1.0
+    // Disabled (redundant with VISE): Criminal Profile tick restoration & snapshot reads stay dormant.
     bridge.story = {true, false, false};
     bridge.focusEnabled = true;
-    service.apply({kuro::ActionType::SetProfile, 0, 0, 4, 0.0f}, model);
-    CHECK(bridge.chars[0].condition == 3 && bridge.chars[0].profile == 4);
-    service.apply({kuro::ActionType::SetScore, 0, 0, 0, -56.0f}, model);
-    CHECK(bridge.chars[0].condition == 0 && bridge.chars[0].score == -56.0f);
-
     service.apply({kuro::ActionType::ToggleLock, 0, 0, 0, 0.0f}, model);
     bridge.chars[0].score = 10.0f;
     bridge.chars[0].profile = 0;
+    const int writesBeforeDisabledTick = bridge.writes;
     service.tick(3.0);
-    CHECK(bridge.chars[0].score == -56.0f && bridge.chars[0].profile == 2);
+    CHECK(bridge.writes == writesBeforeDisabledTick);
     service.apply({kuro::ActionType::ToggleLock, 0, 0, 0, 0.0f}, model);
-    bridge.chars[0].score = 10.0f;
-    service.tick(5.0);
-    CHECK(bridge.chars[0].score == 10.0f);
 
     bridge.meter = 0.0f;
     bridge.chargeCalls = 0;
@@ -802,7 +876,7 @@ void testServiceAndRevisedStoryLockScope() {
     partial.chars[0] = {true, 0, 0.0f, 0, false};
     kuro::FeatureService partialService(partial);
     const auto view = partialService.snapshot();
-    CHECK(view.criminalAvailable && view.characters[0].available && !view.characters[1].available);
+    CHECK(!view.criminalAvailable); // Criminal Profile snapshot reads disabled while redundant with VISE.
 }
 
 // 3. Menu-open PlayerControl gating, safe non-snapping disable, retired F10/F9
@@ -1404,6 +1478,11 @@ void copyPersistedValue(kuro::KuroConfig& dst, kuro::PersistedSetting setting, c
     case kuro::PersistedSetting::NoForcedCamExitCinematics:  dst.cameraFix.exitActiveCinematics = src.cameraFix.exitActiveCinematics; break;
     case kuro::PersistedSetting::NoForcedCamDiagnostics:     dst.cameraFix.diagnostics = src.cameraFix.diagnostics; break;
     case kuro::PersistedSetting::PhoneDnd:                   dst.phoneDnd = src.phoneDnd; break;
+    case kuro::PersistedSetting::RestrictedAreasEnabled:     dst.restrictedAreas.enabled = src.restrictedAreas.enabled; break;
+    case kuro::PersistedSetting::RestrictedAreasUseWeapons:  dst.restrictedAreas.useWeapons = src.restrictedAreas.useWeapons; break;
+    case kuro::PersistedSetting::RestrictedAreasAttackAnyone:dst.restrictedAreas.attackAnyone = src.restrictedAreas.attackAnyone; break;
+    case kuro::PersistedSetting::RestrictedAreasSpareStory:  dst.restrictedAreas.spareStoryCharacters = src.restrictedAreas.spareStoryCharacters; break;
+    case kuro::PersistedSetting::RestrictedAreasStealCars:   dst.restrictedAreas.stealCars = src.restrictedAreas.stealCars; break;
     }
 }
 
@@ -1423,6 +1502,11 @@ kuro::KuroConfig allTogglesFlipped() {
     live.cameraFix.exitActiveCinematics = false;
     live.cameraFix.diagnostics          = true;
     live.phoneDnd                       = true;
+    live.restrictedAreas.enabled              = true;
+    live.restrictedAreas.useWeapons           = false;
+    live.restrictedAreas.attackAnyone         = false;
+    live.restrictedAreas.spareStoryCharacters = false;
+    live.restrictedAreas.stealCars            = false;
     return live;
 }
 
@@ -1560,7 +1644,7 @@ void testUnifiedConfigPersistenceText() {
     CHECK(!kuro::persistedSettingFor(kuro::ActionType::ToggleLock));
     CHECK(!kuro::persistedSettingFor(kuro::ActionType::ToggleLock, 2));
     CHECK(mappedActions + 2 == static_cast<int>(kuro::kPersistedSettingCount));
-    CHECK(kuro::kPersistedSettings.size() == 13u);
+    CHECK(kuro::kPersistedSettings.size() == 18u);
     for (const auto& entry : kuro::kPersistedSettingActions) {
         CHECK(kuro::persistedSettingFor(entry.action, entry.character) == entry.setting);
     }
@@ -2045,6 +2129,8 @@ void testUnifiedConfigWatcher() {
     (void)fs::remove_all(dir, ec);
 }
 
+// Disabled (redundant with VISE): uncomment testCriminalLockCapture when restoring Criminal Profile.
+/*
 // A persisted lock captures from the live save before any restoration.
 void testCriminalLockCapture() {
     FakeBridge bridge;
@@ -2089,6 +2175,7 @@ void testCriminalLockCapture() {
     service.tick(12.2);
     CHECK(bridge.writes == 3 && subs.persisted.empty());
 }
+*/
 
 // 7e. FeatureService saves each persisted toggle once and reports failed saves.
 void testMenuTogglePersistence() {
@@ -2405,8 +2492,17 @@ markPersist = true
     service.apply({kuro::ActionType::ToggleUnlockPollRecord, 0, -1, 0, 0.0f}, model);
     CHECK(subs.pollToggleCalls == 0 && !subs.pollRecording);
 
-    // Enable DevMode: read-only snapshot & poll observer run even during mission; bank & workshop writes stay Story-Lock blocked
+    // Enable DevMode alone: individual traces still fail closed until opted in via INI
     subs.devMode = true;
+    service.apply({kuro::ActionType::DumpUnlockSnapshot, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.dumpSnapshotCalls == 0);
+    CHECK(model.feedback.find("unlockTraceEnabled") != std::string::npos);
+
+    service.apply({kuro::ActionType::ToggleUnlockPollRecord, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.pollToggleCalls == 0 && !subs.pollRecording);
+
+    // Enable unlockTraceEnabled: read-only snapshot & poll observer run even during mission; bank & workshop writes stay Story-Lock blocked
+    subs.unlockTraceEnabled = true;
     service.apply({kuro::ActionType::DumpUnlockSnapshot, 0, -1, 0, 0.0f}, model);
     CHECK(subs.dumpSnapshotCalls == 1);
 
@@ -2429,12 +2525,13 @@ markPersist = true
     CHECK(subs.unlockWorkshopCalls == 1);
     CHECK(subs.workshopsUnlocked == 9u);
 
-    // Tools & Unlocks menu page renders cleanly (12 rows when DevMode = true with legacy dev dumps disabled; 8 rows when DevMode = false)
+    // Tools & Unlocks menu page renders only individually enabled traces when DevMode = true
+    subs.vehicleDiagEnabled = true;
     model.open = true;
     model.page = kuro::Page::ToolsUnlocks;
     const auto view = service.snapshot();
     model.rebuild(view);
-    CHECK(model.rows.size() == (kuro::kEnableLegacyDevDumps ? 14u : 12u));
+    CHECK(model.rows.size() == 11u); // 6 standard + 2 unlock trace + 1 vehicle diag + 2 footer
     CHECK(model.rows.size() <= static_cast<size_t>(kuro::kMaxRows));
     CHECK(model.rows[0].label == "Bypass Vehicle Hotwire");
     CHECK(model.rows[1].label == "Unlock Bank Account");
@@ -2447,29 +2544,39 @@ markPersist = true
     CHECK(model.rows[3].detail.find(kuro::kDevModeWarning) == std::string::npos);
     const std::size_t regPnsDevIdx = 4u;
     const std::size_t dndIdx       = 5u;
-    const std::size_t dumpVehIdx   = kuro::kEnableLegacyDevDumps ? 8u : 6u;
-    if (kuro::kEnableLegacyDevDumps) {
-        CHECK(model.rows[6].label == "Record Unlock Polls");
-        CHECK(model.rows[6].value == "Recording (12s)");
-        CHECK(model.rows[7].label == "Dump Unlock Snapshot");
-    }
+    CHECK(model.rows[6].label == "Record Unlock Polls");
+    CHECK(model.rows[6].value == "Recording (12s)");
+    CHECK(model.rows[7].label == "Dump Unlock Snapshot");
     CHECK(model.rows[dndIdx].label == "Do Not Disturb");
     CHECK(model.rows[dndIdx].detail.find(kuro::kDevModeWarning) == std::string::npos);
-    CHECK(model.rows[dumpVehIdx].label == "Dump Vehicle Info");
-    CHECK(model.rows[dumpVehIdx].value == "Write .txt");
-    CHECK(model.rows[dumpVehIdx].detail.find(kuro::kDevModeWarning) != std::string::npos);
+    CHECK(model.rows[8].label == "Dump Vehicle Info");
+    CHECK(model.rows[8].value == "Write .txt");
+    CHECK(model.rows[8].detail.find(kuro::kDevModeWarning) != std::string::npos);
     CHECK(model.rows[regPnsDevIdx].label == "Register High-End Car");
     CHECK(model.rows[regPnsDevIdx].value == "Ready");
     CHECK(model.rows[regPnsDevIdx].enabled);
     CHECK(model.rows[regPnsDevIdx].detail.find(kuro::kDevModeWarning) == std::string::npos);
     for (const auto& row : model.rows) {
         CHECK(row.label != "Register Car - Forced (Exp)");
+        CHECK(row.label != "Pay 'n' Spray Observer");
+        CHECK(row.label != "Grab Phone Trace");
+        CHECK(row.label != "Grab Combat Trace V2");
     }
 
     service.apply({kuro::ActionType::DumpVehicleInfo, 0, -1, 0, 0.0f}, model);
     CHECK(subs.dumpVehicleCalls == 1);
     CHECK(model.feedback.find("KuroVehicleInfo") != std::string::npos);
 
+    // Turning vehicleDiagEnabled OFF hides Dump Vehicle Info and refuses its action even while DevMode stays ON
+    subs.vehicleDiagEnabled = false;
+    model.rebuild(service.snapshot());
+    CHECK(model.rows.size() == 10u);
+    service.apply({kuro::ActionType::DumpVehicleInfo, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.dumpVehicleCalls == 1);
+    CHECK(model.feedback.find("vehicleDiagEnabled") != std::string::npos);
+
+    // Turning DevMode OFF hides all traces regardless of individual opt-in flags
+    subs.vehicleDiagEnabled = true;
     subs.devMode = false;
     model.rebuild(service.snapshot());
     CHECK(model.rows.size() == 8u);
@@ -2506,13 +2613,20 @@ markPersist = true
     CHECK(formatted.find("0x00001000 0x86 UVP--") != std::string::npos);
     CHECK(formatted.find("0x00003000 0x80 --P--") != std::string::npos);
 
-    // 3-tier split target identity: Unlock/BankTx/Poll mismatch disables UnlockMgr ONLY while keeping core & CameraFix matched
+    // 3-tier split target identity: core Unlock/BankTx mismatch (16/17) disables UnlockMgr ONLY while keeping core & CameraFix matched
     mm::PeIdentity goodPe{true, 0x8664u, mm::kExpectedCoffStamp, mm::kExpectedPeImageSize};
-    const auto partialUnlock = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 17u);
-    CHECK(partialUnlock.coreMatched && partialUnlock.cameraDetourMatched && !partialUnlock.unlockMatched);
+    const auto partialUnlock = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 16u);
+    CHECK(partialUnlock.coreMatched && partialUnlock.cameraDetourMatched && !partialUnlock.unlockMatched && !partialUnlock.unlockPollMatched);
     CHECK(partialUnlock.unlockVa(mm::kRvaUnlockMgrPtr) == 0u);
-    const auto fullMatch = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u);
-    CHECK(fullMatch.unlockMatched && fullMatch.unlockVa(mm::kRvaUnlockMgrPtr) == 0x14A922F90ull);
+    // Optional UNLOCK_IS_UNLOCKED (0x01500390) host-hooked decouples cleanly from the 17 core unlock/bank/tx anchors
+    const auto pollHookedOnly = mm::evaluateSplitTargetIdentity(
+        goodPe, 0x140000000ull, 8u, 6u, 17u, 5u, 5u, 8u, 4u, 2u, 5u,
+        /*allowExpandedMappedImage=*/false, /*unlockPollVerified=*/false, /*unlockPollHostHooked=*/true, /*itemDbHostHooked=*/false);
+    CHECK(pollHookedOnly.unlockMatched && !pollHookedOnly.unlockPollMatched && pollHookedOnly.unlockPollHookedByHost);
+    CHECK(pollHookedOnly.unlockVa(mm::kRvaUnlockMgrPtr) == 0x14A922F90ull);
+    CHECK(pollHookedOnly.unlockPollVa(mm::kRvaUnlockIsUnlocked) == 0u);
+    const auto fullMatch = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 17u);
+    CHECK(fullMatch.unlockMatched && fullMatch.unlockPollMatched && fullMatch.unlockVa(mm::kRvaUnlockMgrPtr) == 0x14A922F90ull);
 
     // UnlockPollTable lock-free recording, overflow tracking, and report sorting (false_polls > 0 first)
     kuro::UnlockPollTable<16u> pollTab;
@@ -2695,33 +2809,81 @@ void testPlayerControlVehiclePrioritySemantics() {
     CHECK(!host.computeVehiclePriority(false, true, /*liveNatives=*/false, 1450u).vehicleArmed);
 }
 
-// 13. DevMode INI gating, WIP page, CameraFix diagnostics dump/trace, 4-tier anchors, and near-relay-only patchLen fix
+// 13. DevMode + per-trace INI gating, WIP page, CameraFix diagnostics dump/trace, 4-tier anchors, and near-relay-only patchLen fix
 void testDevModeAndCameraDiagnostics() {
-    // Defaults: DevMode = false, cameraDumpKey = 'O'
+    // Defaults: DevMode = false, all per-trace enables = false, cameraDumpKey = NONE (0)
     kuro::KuroConfig defCfg{};
     CHECK(!defCfg.devMode);
-    CHECK(defCfg.cameraDumpKey == 'O');
+    CHECK(!defCfg.cameraTraceEnabled);
+    CHECK(!defCfg.paynSprayTraceEnabled);
+    CHECK(!defCfg.phoneTraceEnabled);
+    CHECK(!defCfg.combatTraceEnabled);
+    CHECK(!defCfg.unlockTraceEnabled);
+    CHECK(!defCfg.vehicleDiagEnabled);
+    CHECK(defCfg.cameraDumpKey == 0);
+    CHECK(defCfg.paynSprayObsKey == 0);
+    CHECK(defCfg.phoneTraceKey == 0);
+    CHECK(defCfg.combatTraceKey == 'O');
 
     // Valid INI parsing + reload propagation
     std::string err;
     kuro::KuroConfig cfg{};
-    CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = true\ncameraDumpKey = P\n", cfg, &err));
+    CHECK(kuro::parseUnifiedConfigText(
+        "[General]\nDevMode = true\ncameraTraceEnabled = true\ncameraDumpKey = P\n"
+        "paynSprayTraceEnabled = true\nunlockTraceEnabled = true\nvehicleDiagEnabled = true\n",
+        cfg, &err));
     CHECK(cfg.devMode);
-    CHECK(cfg.cameraDumpKey == 'P');
+    CHECK(cfg.cameraTraceEnabled && cfg.cameraDumpKey == 'P');
+    CHECK(cfg.paynSprayTraceEnabled && cfg.unlockTraceEnabled && cfg.vehicleDiagEnabled);
+
+    // Alias key parsing
+    CHECK(kuro::parseUnifiedConfigText(
+        "[General]\ncamera_trace_enabled = true\npaynspray_obs_enabled = true\n"
+        "unlock_poll_enabled = true\nvehicle_trace_enabled = true\n",
+        cfg, &err));
+    CHECK(cfg.cameraTraceEnabled && cfg.paynSprayTraceEnabled && cfg.unlockTraceEnabled && cfg.vehicleDiagEnabled);
 
     CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = false\ncameraDumpKey = NONE\n", cfg, &err));
     CHECK(!cfg.devMode);
     CHECK(cfg.cameraDumpKey == 0);
 
-    // Malformed DevMode / cameraDumpKey fail closed without mutating cfg
-    cfg.devMode       = true;
-    cfg.cameraDumpKey = 'O';
+    // Malformed DevMode / cameraTraceEnabled / cameraDumpKey fail closed without mutating cfg
+    cfg.devMode            = true;
+    cfg.cameraTraceEnabled = true;
+    cfg.cameraDumpKey      = 'O';
     CHECK(!kuro::parseUnifiedConfigText("[General]\nDevMode = maybe\n", cfg, &err));
-    CHECK(cfg.devMode && cfg.cameraDumpKey == 'O');
+    CHECK(cfg.devMode && cfg.cameraTraceEnabled && cfg.cameraDumpKey == 'O');
+    CHECK(!kuro::parseUnifiedConfigText("[General]\ncameraTraceEnabled = maybe\n", cfg, &err));
+    CHECK(!kuro::parseUnifiedConfigText("[General]\npaynSprayTraceEnabled = maybe\n", cfg, &err));
+    CHECK(!kuro::parseUnifiedConfigText("[General]\nunlockTraceEnabled = maybe\n", cfg, &err));
+    CHECK(!kuro::parseUnifiedConfigText("[General]\nvehicleDiagEnabled = maybe\n", cfg, &err));
     CHECK(!kuro::parseUnifiedConfigText("[General]\ncameraDumpKey = BADKEY\n", cfg, &err));
-    CHECK(cfg.devMode && cfg.cameraDumpKey == 'O');
+    CHECK(cfg.devMode && cfg.cameraTraceEnabled && cfg.cameraDumpKey == 'O');
 
-    // Menu visibility gating: DevMode=false hides Cyberpunk (WIP), Unlock dump/poll, and Camera dump/trace
+    // Canonical serializer round-trips all per-trace enables and new key defaults (combatTraceKey = O, others = NONE)
+    {
+        kuro::KuroConfig custom{};
+        custom.devMode               = true;
+        custom.combatTraceEnabled    = true;
+        custom.cameraTraceEnabled    = false;
+        custom.paynSprayTraceEnabled = true;
+        custom.unlockTraceEnabled    = true;
+        custom.vehicleDiagEnabled    = false;
+        const std::string text = kuro::serializeUnifiedConfigText(custom);
+        CHECK(text.find("combatTraceKey       = O") != std::string::npos ||
+              text.find("combatTraceKey        = O") != std::string::npos);
+        CHECK(text.find("cameraDumpKey        = NONE") != std::string::npos ||
+              text.find("cameraDumpKey         = NONE") != std::string::npos);
+        CHECK(text.find("paynSprayObsKey      = NONE") != std::string::npos ||
+              text.find("paynSprayObsKey       = NONE") != std::string::npos);
+        CHECK(text.find("phoneTraceKey        = NONE") != std::string::npos ||
+              text.find("phoneTraceKey         = NONE") != std::string::npos);
+        kuro::KuroConfig rt{};
+        CHECK(kuro::parseUnifiedConfigText(text, rt, &err));
+        CHECK(rt == custom);
+    }
+
+    // Menu visibility gating: DevMode=false hides Cyberpunk (WIP) and all trace rows
     FakeBridge bridge;
     FakeSubmodules subs;
     kuro::FeatureService service(bridge, &subs);
@@ -2732,8 +2894,11 @@ void testDevModeAndCameraDiagnostics() {
     model.page = kuro::Page::Home;
     model.rebuild(service.snapshot());
     CHECK(model.rows.size() == 7u);
+    CHECK(model.rows[3].label == "Saved Vehicles");
     for (const auto& row : model.rows) {
-        CHECK(row.label != "Saved Vehicles");
+        CHECK(row.label != "Criminal Profile");
+        CHECK(row.label != "Restricted Areas");
+        CHECK(row.label != "Cyberpunk (WIP)");
     }
 
     model.page = kuro::Page::CameraFix;
@@ -2750,16 +2915,17 @@ void testDevModeAndCameraDiagnostics() {
     service.apply({kuro::ActionType::ToggleCameraAutoGrab, 0, -1, 0, 0.0f}, model);
     CHECK(subs.camAutoGrabToggleCalls == 0 && !subs.camAutoGrab);
 
-    // Camera capture must not bring the retired pages or unlock tools back.
+    // DevMode ON with all individual trace flags OFF: ZERO trace rows shown on ToolsUnlocks or CameraFix, and all actions fail closed!
     CHECK(kuro::kEnableDevCameraGrab);
     CHECK(!kuro::kEnableLegacyDevDumps);
     subs.devMode = true;
     model.page = kuro::Page::Home;
     model.rebuild(service.snapshot());
-    CHECK(model.rows.size() == 8u);
-    CHECK(model.rows[4].label == "Saved Vehicles");
-    CHECK(model.rows[4].detail.find(kuro::kDevModeWarning) != std::string::npos);
+    CHECK(model.rows.size() == 7u);
+    CHECK(model.rows[3].label == "Saved Vehicles");
     for (const auto& row : model.rows) {
+        CHECK(row.label != "Criminal Profile");
+        CHECK(row.label != "Restricted Areas");
         CHECK(row.label != "Cyberpunk (WIP)");
     }
     model.page = kuro::Page::CyberpunkWip;
@@ -2768,17 +2934,28 @@ void testDevModeAndCameraDiagnostics() {
 
     model.page = kuro::Page::ToolsUnlocks;
     model.rebuild(service.snapshot());
-    CHECK(!model.rows.empty());
+    CHECK(model.rows.size() == 8u);
     for (const auto& row : model.rows) {
         CHECK(row.action != kuro::ActionType::ToggleUnlockPollRecord);
         CHECK(row.action != kuro::ActionType::DumpUnlockSnapshot);
+        CHECK(row.action != kuro::ActionType::DumpVehicleInfo);
+        CHECK(row.action != kuro::ActionType::TogglePaynSprayObserver);
+        CHECK(row.action != kuro::ActionType::TriggerPhoneTraceGrab);
+        CHECK(row.action != kuro::ActionType::TriggerCombatTraceGrab);
     }
 
     model.page = kuro::Page::CameraFix;
     model.rebuild(service.snapshot());
+    CHECK(model.rows.size() == 7u);
+    service.apply({kuro::ActionType::DumpCameraSnapshot, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.dumpCamCalls == 0 && model.feedback.find("cameraTraceEnabled") != std::string::npos);
+
+    // Enabling cameraTraceEnabled reveals Camera Trace rows only (with default Write .txt when key is NONE)
+    subs.cameraTraceEnabled = true;
+    model.rebuild(service.snapshot());
     CHECK(model.rows.size() == 10u);
     CHECK(model.rows[6].label == "Dump Camera State");
-    CHECK(model.rows[6].value == "Key: O");
+    CHECK(model.rows[6].value == "Write .txt");
     CHECK(model.rows[6].detail.find(kuro::kDevModeWarning) != std::string::npos);
     CHECK(model.rows[6].action == kuro::ActionType::DumpCameraSnapshot);
     CHECK(model.rows[7].label == "Camera Auto-Grab");
@@ -2787,6 +2964,11 @@ void testDevModeAndCameraDiagnostics() {
     CHECK(model.rows[8].label == "Record Camera Trace");
     CHECK(model.rows[8].value == "Trigger -10s..+10s");
     CHECK(model.rows[8].action == kuro::ActionType::ToggleCameraTraceRecord);
+
+    // Binding cameraDumpKey displays Key: <label>
+    subs.cameraDumpKeyLabel = "P";
+    model.rebuild(service.snapshot());
+    CHECK(model.rows[6].value == "Key: P");
 
     service.apply({model.rows[6].action, 0, -1, 0, 0.0f}, model);
     CHECK(subs.dumpCamCalls == 1);
@@ -3062,7 +3244,7 @@ void testRollingCameraAutoGrab() {
     std::string err;
     kuro::KuroConfig cfg{};
     CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = true\n", cfg, &err));
-    CHECK(cfg.devMode && !cfg.cameraAutoGrab && cfg.cameraDumpKey == 'O');
+    CHECK(cfg.devMode && !cfg.cameraTraceEnabled && !cfg.cameraAutoGrab && cfg.cameraDumpKey == 0);
     CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = true\ncameraAutoGrab = true\n", cfg, &err));
     CHECK(cfg.cameraAutoGrab);
     CHECK(!kuro::parseUnifiedConfigText("[General]\ncameraAutoGrab = bogus\n", cfg, &err));
@@ -3721,7 +3903,7 @@ void testExperimentalVehicleRegistration() {
     model.rebuild(service.snapshot());
     const std::size_t regPnsIdx    = 3u;
     const std::size_t regPnsDevIdx = 4u;
-    CHECK(model.rows.size() == (kuro::kEnableLegacyDevDumps ? 14u : 12u));
+    CHECK(model.rows.size() == 8u); // All individual traces default OFF -> hidden even in DevMode
     CHECK(model.rows[regPnsDevIdx].label == "Register High-End Car");
     CHECK(model.rows[regPnsDevIdx].value == "Blocked");
     CHECK(!model.rows[regPnsDevIdx].enabled);
@@ -4217,6 +4399,8 @@ void testCriminalProfileSyncAndClarity() {
     CHECK(kuro::MenuModel::presetScoreForProfile(2) == -56.0f);
     CHECK(kuro::MenuModel::presetScoreForProfile(3) == -85.0f);
 
+    // Disabled (redundant with VISE): uncomment live UI assertions below when restoring Criminal Profile.
+    /*
     FakeBridge bridge;
     bridge.story = {true, false, false};
     bridge.chars[0] = {true, 0, 0.0f, 0, false};     // Jason Professional (0)
@@ -4282,6 +4466,7 @@ void testCriminalProfileSyncAndClarity() {
     CHECK(model.scorePick[1] == -26.0f);
     model.rebuild(service.snapshot());
     CHECK(model.rows[4].value == "-26 (Hardened) | live -25");
+    */
 }
 
 void testVise05VehicleDiagAndPaynSprayObserver() {
@@ -4387,18 +4572,18 @@ void testVise05VehicleDiagAndPaynSprayObserver() {
         }
     }
 
-    // 1c. paynSprayObsKey INI default (F8 = 0x77), parsing, NONE disable, strict failure, and reload propagation
+    // 1c. paynSprayObsKey INI default (NONE = 0), parsing, custom key, strict failure, and reload propagation
     {
         kuro::KuroConfig defCfg{};
-        CHECK(defCfg.paynSprayObsKey == VK_F8);
+        CHECK(!defCfg.paynSprayTraceEnabled && defCfg.paynSprayObsKey == 0);
 
         std::string err;
         kuro::KuroConfig cfg{};
-        CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = true\npaynSprayObsKey = F9\n", cfg, &err));
-        CHECK(cfg.paynSprayObsKey == VK_F9);
+        CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = true\npaynSprayTraceEnabled = true\npaynSprayObsKey = F9\n", cfg, &err));
+        CHECK(cfg.paynSprayTraceEnabled && cfg.paynSprayObsKey == VK_F9);
 
         const auto merged = kuro::mergeUnifiedConfigReload(defCfg, cfg, defCfg);
-        CHECK(merged.paynSprayObsKey == VK_F9);
+        CHECK(merged.paynSprayTraceEnabled && merged.paynSprayObsKey == VK_F9);
 
         CHECK(kuro::parseUnifiedConfigText("[General]\npaynSprayObsKey = NONE\n", cfg, &err));
         CHECK(cfg.paynSprayObsKey == 0);
@@ -4740,48 +4925,70 @@ void testVise05VehicleDiagAndPaynSprayObserver() {
     CHECK(subs.pnsToggleCalls == 0);
     CHECK(model.feedback.find("DevMode") != std::string::npos);
 
-    // DevMode ON + Story Lock active (mission): read-only observer stays enabled & toggles cleanly
+    // DevMode ON alone: Pay 'n' Spray Observer stays hidden & refused until paynSprayTraceEnabled = true
     subs.devMode = true;
     bridge.story = {true, true, false};
     model.rebuild(service.snapshot());
-    const std::size_t pnsIdx = kuro::kEnableLegacyDevDumps ? 9u : 7u;
+    CHECK(model.rows.size() == 8u);
+    service.apply({kuro::ActionType::TogglePaynSprayObserver, 0, -1, 0, 0.0f}, model);
+    CHECK(subs.pnsToggleCalls == 0);
+    CHECK(model.feedback.find("paynSprayTraceEnabled") != std::string::npos);
+
+    // DevMode ON + paynSprayTraceEnabled ON + Story Lock active (mission): read-only observer stays enabled & toggles cleanly
+    subs.paynSprayTraceEnabled = true;
+    model.rebuild(service.snapshot());
+    const std::size_t pnsIdx = 6u;
     CHECK(model.rows[pnsIdx].label == "Pay 'n' Spray Observer");
-    CHECK(model.rows[pnsIdx].value == "Start [F8]");
+    CHECK(model.rows[pnsIdx].value == "Start"); // default paynSprayObsKey = NONE
     CHECK(model.rows[pnsIdx].enabled);
+    subs.paynSprayObsKeyLabel = "U";
+    model.rebuild(service.snapshot());
+    CHECK(model.rows[pnsIdx].value == "Start [U]");
     service.apply({kuro::ActionType::TogglePaynSprayObserver, 0, -1, 0, 0.0f}, model);
     CHECK(subs.pnsToggleCalls == 1 && subs.paynSprayObsActive);
     model.rebuild(service.snapshot());
-    CHECK(model.rows[pnsIdx].value == "Stop [F8] (14s / 7 ev)");
+    CHECK(model.rows[pnsIdx].value == "Stop [U] (14s / 7 ev)");
     service.apply({kuro::ActionType::TogglePaynSprayObserver, 0, -1, 0, 0.0f}, model);
     CHECK(subs.pnsToggleCalls == 2 && !subs.paynSprayObsActive);
+    subs.paynSprayTraceEnabled = false;
 
-    // 6. Phone Trace V3 (explicit opt-in, 3 host-managed VISE hooks, observe-only) + Goal-Context Do Not Disturb (v3) INI parsing, reload merge, DevMode gate, and Story Lock status
+    // 6. Phone Trace V3 + Combat Trace V2 (individual INI opt-ins, main active trace O key, non-active NONE) + Goal-Context Do Not Disturb (v3)
     {
         kuro::KuroConfig defCfg{};
-        CHECK(!defCfg.phoneTraceEnabled && defCfg.phoneTraceKey == VK_F9 && defCfg.phoneAutoGrab && !defCfg.phoneDnd);
-        // Default hotkeys must never collide with one another!
-        CHECK(defCfg.phoneTraceKey != defCfg.cameraDumpKey);
-        CHECK(defCfg.phoneTraceKey != defCfg.paynSprayObsKey);
-        CHECK(defCfg.phoneTraceKey != defCfg.hotwireKey);
-        CHECK(defCfg.phoneTraceKey != defCfg.hotkey);
+        CHECK(!defCfg.phoneTraceEnabled && defCfg.phoneTraceKey == 0 && defCfg.phoneAutoGrab && !defCfg.phoneDnd);
+        CHECK(!defCfg.combatTraceEnabled && defCfg.combatTraceKey == 'O');
+        CHECK(!defCfg.cameraTraceEnabled && defCfg.cameraDumpKey == 0);
+        CHECK(!defCfg.paynSprayTraceEnabled && defCfg.paynSprayObsKey == 0);
+        // Main active trace key (O) must never collide with menu or hotwire keys or non-active keys!
+        CHECK(defCfg.combatTraceKey != defCfg.phoneTraceKey);
+        CHECK(defCfg.combatTraceKey != defCfg.cameraDumpKey);
+        CHECK(defCfg.combatTraceKey != defCfg.paynSprayObsKey);
+        CHECK(defCfg.combatTraceKey != defCfg.hotwireKey);
+        CHECK(defCfg.combatTraceKey != defCfg.hotkey);
 
         kuro::KuroConfig cfg{};
         std::string err;
-        CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = true\nphoneTraceEnabled = true\nphoneTraceKey = U\nphoneAutoGrab = false\nphoneDnd = true\n", cfg, &err));
+        CHECK(kuro::parseUnifiedConfigText("[General]\nDevMode = true\nphoneTraceEnabled = true\nphoneTraceKey = U\nphoneAutoGrab = false\ncombatTraceEnabled = true\ncombatTraceKey = J\nphoneDnd = true\n", cfg, &err));
         CHECK(cfg.phoneTraceEnabled && cfg.phoneTraceKey == 'U' && !cfg.phoneAutoGrab && cfg.phoneDnd);
+        CHECK(cfg.combatTraceEnabled && cfg.combatTraceKey == 'J');
 
-        CHECK(kuro::parseUnifiedConfigText("[General]\nphoneTraceKey = NONE\n", cfg, &err));
-        CHECK(cfg.phoneTraceKey == 0);
+        CHECK(kuro::parseUnifiedConfigText("[General]\nphoneTraceKey = NONE\ncombatTraceKey = NONE\n", cfg, &err));
+        CHECK(cfg.phoneTraceKey == 0 && cfg.combatTraceKey == 0);
 
         cfg.phoneTraceEnabled = false;
-        cfg.phoneTraceKey = VK_F9;
+        cfg.phoneTraceKey = 0;
         cfg.phoneAutoGrab = true;
+        cfg.combatTraceEnabled = false;
+        cfg.combatTraceKey = 'O';
         cfg.phoneDnd      = false;
         CHECK(!kuro::parseUnifiedConfigText("[General]\nphoneTraceEnabled = maybe\n", cfg, &err));
         CHECK(!kuro::parseUnifiedConfigText("[General]\nphoneTraceKey = BADKEY\n", cfg, &err));
         CHECK(!kuro::parseUnifiedConfigText("[General]\nphoneAutoGrab = maybe\n", cfg, &err));
+        CHECK(!kuro::parseUnifiedConfigText("[General]\ncombatTraceEnabled = maybe\n", cfg, &err));
+        CHECK(!kuro::parseUnifiedConfigText("[General]\ncombatTraceKey = BADKEY\n", cfg, &err));
         CHECK(!kuro::parseUnifiedConfigText("[General]\nphoneDnd = maybe\n", cfg, &err));
-        CHECK(!cfg.phoneTraceEnabled && cfg.phoneTraceKey == VK_F9 && cfg.phoneAutoGrab && !cfg.phoneDnd);
+        CHECK(!cfg.phoneTraceEnabled && cfg.phoneTraceKey == 0 && cfg.phoneAutoGrab &&
+              !cfg.combatTraceEnabled && cfg.combatTraceKey == 'O' && !cfg.phoneDnd);
 
         kuro::KuroConfig lastDisk{};
         kuro::KuroConfig reloaded{};
@@ -4797,7 +5004,7 @@ void testVise05VehicleDiagAndPaynSprayObserver() {
         CHECK(!kuro::mergeUnifiedConfigReload(lastDisk, reloaded, live).phoneAutoGrab);
         CHECK(kuro::mergeUnifiedConfigReload(lastDisk, reloaded, live).phoneDnd);
 
-        // DevMode OFF: PhoneTrace scanner rows remain hidden & refused, while live Do Not Disturb is visible, toggleable, and persisted!
+        // DevMode OFF: PhoneTrace/CombatTrace rows remain hidden & refused, while live Do Not Disturb is visible, toggleable, and persisted!
         subs.devMode       = false;
         subs.phoneDndArmed = true;
         subs.phoneDnd      = false;
@@ -4810,10 +5017,13 @@ void testVise05VehicleDiagAndPaynSprayObserver() {
         CHECK(model.rows[5].detail.find(kuro::kDevModeWarning) == std::string::npos);
         for (const auto& r : model.rows) {
             CHECK(r.label != "Grab Phone Trace" && r.label != "Phone Auto-Grab" &&
+                  r.label != "Grab Combat Trace V2" && r.label != "Combat Auto-Grab" &&
                   r.label != "Pay 'n' Spray Observer" && r.label != "Dump Vehicle Info");
         }
         service.apply({kuro::ActionType::TriggerPhoneTraceGrab, 0, -1, 0, 0.0f}, model);
         CHECK(subs.phoneGrabCalls == 0 && model.feedback.find("DevMode") != std::string::npos);
+        service.apply({kuro::ActionType::TriggerCombatTraceGrab, 0, -1, 0, 0.0f}, model);
+        CHECK(subs.combatGrabCalls == 0 && model.feedback.find("DevMode") != std::string::npos);
         service.apply({kuro::ActionType::TogglePhoneAutoGrab, 0, -1, 0, 0.0f}, model);
         CHECK(subs.phoneAutoGrabToggleCalls == 0 && model.feedback.find("DevMode") != std::string::npos);
         subs.persistCalls = 0;
@@ -4825,45 +5035,70 @@ void testVise05VehicleDiagAndPaynSprayObserver() {
         service.apply({kuro::ActionType::TogglePhoneDnd, 0, -1, 0, 0.0f}, model);
         CHECK(subs.phoneDndToggleCalls == 2 && !subs.phoneDnd);
 
-        // DevMode ON with opt-in OFF (default) & natives not yet probed: PhoneTrace dormant, Do Not Disturb Standby (zero hooks)
+        // DevMode ON with individual opt-ins OFF: all trace rows are hidden, Do Not Disturb shows Standby
         subs.devMode          = true;
         subs.phoneTraceOptIn  = false;
         subs.phoneTraceActive = false;
+        subs.combatTraceOptIn = false;
+        subs.combatTraceActive = false;
         subs.phoneDndArmed    = false;
         subs.phoneDndActive   = false;
         subs.phoneDndPending  = false;
         subs.phoneDndFaulted  = false;
         bridge.story = {true, false, false};
         model.rebuild(service.snapshot());
+        CHECK(model.rows.size() == 8u);
         CHECK(model.rows[5].label == "Do Not Disturb");
         CHECK(model.rows[5].value == "Standby");
         CHECK(!model.rows[5].enabled);
-        CHECK(model.rows[pnsIdx + 1u].label == "Grab Phone Trace");
-        CHECK(model.rows[pnsIdx + 1u].value == "Off (INI opt-in)");
-        CHECK(!model.rows[pnsIdx + 1u].enabled);
 
-        // DevMode ON + live natives ready + Story Lock active (mission): read-only phone trace stays enabled; Do Not Disturb shows Blocked (Story Lock) when ON
-        subs.phoneTraceOptIn  = true;
-        subs.phoneTraceActive = true;
-        subs.phoneDndArmed    = true;
+        // Enabling ONLY combatTraceOptIn (before restart): shows ONLY Combat Trace V2 with "Restart required"
+        subs.combatTraceOptIn  = true;
+        subs.combatTraceActive = false;
+        model.rebuild(service.snapshot());
+        CHECK(model.rows.size() == 10u);
+        CHECK(model.rows[6].label == "Grab Combat Trace V2");
+        CHECK(model.rows[6].value == "Restart required");
+        CHECK(!model.rows[6].enabled);
+        CHECK(model.rows[7].label == "Combat Auto-Grab");
+        CHECK(model.rows[7].value == "Restart required");
+        CHECK(!model.rows[7].enabled);
+
+        // Once Combat Trace V2 is armed: Grab [O] (10/10) and Combat Auto-Grab ON (Armed)
+        subs.combatTraceActive = true;
+        model.rebuild(service.snapshot());
+        CHECK(model.rows[6].value == "Grab [O] (10/10)");
+        CHECK(model.rows[6].enabled);
+        CHECK(model.rows[7].value == "ON (Armed)");
+        CHECK(model.rows[7].enabled);
+        service.apply({kuro::ActionType::TriggerCombatTraceGrab, 0, -1, 0, 0.0f}, model);
+        CHECK(subs.combatGrabCalls == 1 && subs.combatTraceCapturing);
+        subs.combatTraceOptIn  = false;
+        subs.combatTraceActive = false;
+
+        // DevMode ON + phoneTraceOptIn ON + live natives ready + Story Lock active (mission): read-only phone trace stays enabled; Do Not Disturb shows Blocked (Story Lock) when ON
+        subs.phoneTraceOptIn    = true;
+        subs.phoneTraceActive   = true;
+        subs.phoneTraceKeyLabel = ""; // default NONE
+        subs.phoneDndArmed      = true;
         bridge.story = {true, true, false};
         model.rebuild(service.snapshot());
         CHECK(model.rows[5].label == "Do Not Disturb");
         CHECK(model.rows[5].value == "OFF");
         CHECK(model.rows[5].detail.find("0x61C1B6BF") != std::string::npos);
-        CHECK(model.rows[pnsIdx + 1u].label == "Grab Phone Trace");
-        CHECK(model.rows[pnsIdx + 1u].value == "Grab [F9] (3/3)");
-        CHECK(model.rows[pnsIdx + 1u].detail.find("-10s..+15s") != std::string::npos);
-        CHECK(model.rows[pnsIdx + 1u].detail.find("H01/H06/H13") != std::string::npos);
-        CHECK(model.rows[pnsIdx + 1u].enabled);
-        CHECK(model.rows[pnsIdx + 2u].label == "Phone Auto-Grab");
-        CHECK(model.rows[pnsIdx + 2u].value == "ON (Armed)");
-        CHECK(model.rows[pnsIdx + 2u].detail.find("decline") == std::string::npos);
-        CHECK(model.rows[pnsIdx + 2u].detail.find("-10s..+15s") != std::string::npos);
+        CHECK(model.rows[6].label == "Grab Phone Trace");
+        CHECK(model.rows[6].value == "Grab (3/3)");
+        CHECK(model.rows[6].detail.find("-10s..+15s") != std::string::npos);
+        CHECK(model.rows[6].detail.find("H01/H06/H13") != std::string::npos);
+        CHECK(model.rows[6].enabled);
+        CHECK(model.rows[7].label == "Phone Auto-Grab");
+        CHECK(model.rows[7].value == "ON (Armed)");
+        CHECK(model.rows[7].detail.find("decline") == std::string::npos);
+        CHECK(model.rows[7].detail.find("-10s..+15s") != std::string::npos);
         service.apply({kuro::ActionType::TriggerPhoneTraceGrab, 0, -1, 0, 0.0f}, model);
         CHECK(subs.phoneGrabCalls == 1 && subs.phoneTraceCapturing);
         model.rebuild(service.snapshot());
-        CHECK(model.rows[pnsIdx + 1u].value == "Capturing (9s)");
+        CHECK(model.rows[6].value == "Capturing (9s)");
         service.apply({kuro::ActionType::TogglePhoneAutoGrab, 0, -1, 0, 0.0f}, model);
         CHECK(subs.phoneAutoGrabToggleCalls == 1 && !subs.phoneAutoGrab);
         service.apply({kuro::ActionType::TogglePhoneDnd, 0, -1, 0, 0.0f}, model);
@@ -4894,7 +5129,7 @@ void testVise05VehicleDiagAndPaynSprayObserver() {
 
 void testVise052Abi16HooksGating() {
     CHECK(VISE_ABI_MAJOR == 1);
-    CHECK(VISE_ABI_MINOR == 7);
+    CHECK(VISE_ABI_MINOR == 11);
 
     // 1. ABI 1.5 host table (truncated before register_hook) must safely report unsupported without out-of-bounds read
     {
@@ -6728,6 +6963,7 @@ void testVehicleRegGamePnsAlt() {
             s.trackerModItem           = 0x11223344u;
             s.hasActiveCharHash        = true;
             s.activeCharHash           = kuro::kCharHashJason;
+            s.hasStoredRegistry        = true;
             return s;
         };
 
@@ -7047,6 +7283,7 @@ void testPr28BindingClassifierVmGuardsAndToastFix() {
             s.trackerModItem           = 0x3A402C7Eu;
             s.hasActiveCharHash        = true;
             s.activeCharHash           = kuro::kCharHashJason;
+            s.hasStoredRegistry        = true;
             return s;
         };
 
@@ -7513,6 +7750,7 @@ void testNativeDevRegSandbox() {
                                  outSlot, outItem, outState, outLo, outHi));
     inv.slots[0].found = false;
     inv.slots[0].hasVehMeta = false;
+    snap.hasStoredRegistry = true;
 
     // 4. Fake host + fake VM invoker exercising async StrippingTracker -> Method_155 -> Fault latch + report file
     struct DevMockState {
@@ -7608,6 +7846,10 @@ void testNativeDevRegSandbox() {
             ctx->returns[0] = kCharHashJason;
         } else if (nativeId == kNatVehIsBigVehicle) {
             ctx->returns[0] = 0ull;
+        } else if (nativeId == kNatVehIsVehicleStolen) {
+            ctx->returns[0] = 0ull;
+        } else if (nativeId == kNatVehUpdateKeptState) {
+            ctx->returns[0] = 1ull;
         }
         return VISE_OK;
     };
@@ -7800,6 +8042,505 @@ void testNativeDevRegSandbox() {
     CHECK(!kuro::shouldWriteGamePnsRegReport(/*devMode=*/false, devCtrl.session().hasBeforeSnap));
 }
 
+void testVise122AndLiquorWormNativeCompat() {
+    // 1. Expanded mapped PE SizeOfImage (e.g. liquor worm Native PC Renderer with appended sections)
+    //    must FAIL CLOSED when uncorroborated, and SUCCEED ONLY when corroborated (host target_image or HUSTLER2 .pcdata).
+    mm::PeIdentity expandedPe{true, 0x8664u, mm::kExpectedCoffStamp, 0x0B073000u};
+    CHECK(!mm::matchesExpectedPeIdentity(expandedPe, /*allowExpandedMappedImage=*/false));
+    CHECK(mm::matchesExpectedPeIdentity(expandedPe, /*allowExpandedMappedImage=*/true));
+
+    // Reject wild oversized image (> kMaxExpandedPeImageSize) or smaller-than-stock image even with allowExpanded=true
+    mm::PeIdentity tooSmallPe{true, 0x8664u, mm::kExpectedCoffStamp, mm::kExpectedPeImageSize - 0x1000u};
+    mm::PeIdentity tooBigPe{true, 0x8664u, mm::kExpectedCoffStamp, mm::kMaxExpandedPeImageSize + 0x1000u};
+    mm::PeIdentity wrongStampPe{true, 0x8664u, mm::kExpectedCoffStamp + 1u, 0x0B073000u};
+    CHECK(!mm::matchesExpectedPeIdentity(tooSmallPe, true));
+    CHECK(!mm::matchesExpectedPeIdentity(tooBigPe, true));
+    CHECK(!mm::matchesExpectedPeIdentity(wrongStampPe, true));
+
+    // 2. Shared evaluator + isValidatedTargetImage() policy
+    const auto rejectedExpanded = mm::evaluateSplitTargetIdentity(
+        expandedPe, 0x7FF77D170000ull, 8u, 6u, 17u, 5u, 5u, 8u, 4u, 2u, 5u,
+        /*allowExpandedMappedImage=*/false);
+    CHECK(!rejectedExpanded.coreMatched && !mm::isValidatedTargetImage(rejectedExpanded));
+
+    const auto acceptedExpanded = mm::evaluateSplitTargetIdentity(
+        expandedPe, 0x7FF77D170000ull, 8u, 6u, 17u, 5u, 5u, 8u, 4u, 2u, 5u,
+        /*allowExpandedMappedImage=*/true, /*unlockPollVerified=*/false,
+        /*unlockPollHostHooked=*/true, /*itemDbHostHooked=*/true);
+    CHECK(acceptedExpanded.coreMatched && acceptedExpanded.cameraDetourMatched &&
+          acceptedExpanded.unlockMatched && !acceptedExpanded.unlockPollMatched &&
+          acceptedExpanded.unlockPollHookedByHost && acceptedExpanded.vehicleRegMatched &&
+          acceptedExpanded.itemDbHookedByHost && acceptedExpanded.expandedMappedImage);
+    CHECK(acceptedExpanded.sizeOfImage == 0x0B073000u);
+    CHECK(acceptedExpanded.originalImageSize == mm::kExpectedPeImageSize);
+    CHECK(mm::isValidatedTargetImage(acceptedExpanded));
+
+    // Uncorroborated expanded flag on a synthetic TargetImageMatch must be rejected by isValidatedTargetImage
+    mm::TargetImageMatch forgedExpanded = acceptedExpanded;
+    forgedExpanded.expandedMappedImage = false;
+    CHECK(!mm::isValidatedTargetImage(forgedExpanded));
+
+    // 3. Entry-jump recognition for host/VISE-owned detours (0x00B1ED80 / 0x01500390)
+    const std::array<uint8_t, 6> nearJmp = {0xE9u, 0x11u, 0x22u, 0x33u, 0x44u, 0x90u};
+    const std::array<uint8_t, 6> absJmp  = {0xFFu, 0x25u, 0x00u, 0x00u, 0x00u, 0x00u};
+    const std::array<uint8_t, 6> stock   = {0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x28u};
+    CHECK(mm::isEntryJumpBytes(nearJmp));
+    CHECK(mm::isEntryJumpBytes(absJmp));
+    CHECK(!mm::isEntryJumpBytes(stock));
+
+    // 4. Synthetic mapped HUSTLER2 `.pcdata` original-size metadata verification
+    {
+        std::vector<uint8_t> synth(0x3000u, 0u);
+        synth[0] = 'M'; synth[1] = 'Z';
+        const uint32_t peOff = 0x80u;
+        std::memcpy(synth.data() + 0x3Cu, &peOff, sizeof(peOff));
+        synth[peOff + 0] = 'P'; synth[peOff + 1] = 'E';
+        const uint16_t mach = 0x8664u;
+        const uint16_t numSec = 1u;
+        const uint16_t optSz = sizeof(IMAGE_OPTIONAL_HEADER64);
+        std::memcpy(synth.data() + peOff + 4u, &mach, sizeof(mach));
+        std::memcpy(synth.data() + peOff + 6u, &numSec, sizeof(numSec));
+        std::memcpy(synth.data() + peOff + 8u, &mm::kExpectedCoffStamp, sizeof(mm::kExpectedCoffStamp));
+        std::memcpy(synth.data() + peOff + 20u, &optSz, sizeof(optSz));
+        const uint16_t optMagic = 0x020Bu;
+        const uint32_t mappedSz = 0x0B073000u;
+        std::memcpy(synth.data() + peOff + 24u, &optMagic, sizeof(optMagic));
+        std::memcpy(synth.data() + peOff + 24u + 56u, &mappedSz, sizeof(mappedSz));
+        const std::size_t secOff = peOff + 24u + optSz;
+        IMAGE_SECTION_HEADER sec{};
+        std::memcpy(sec.Name, ".pcdata", 7u);
+        sec.VirtualAddress = 0x2000u;
+        sec.Misc.VirtualSize = 0x1000u;
+        std::memcpy(synth.data() + secOff, &sec, sizeof(sec));
+        std::memcpy(synth.data() + 0x2000u, "HUSTLER2", 8u);
+        std::memcpy(synth.data() + 0x2000u + 48u, &mm::kExpectedPeImageSize, sizeof(mm::kExpectedPeImageSize));
+
+        uint32_t origSz = 0u;
+        CHECK(mm::tryReadHustler2OriginalImageSize(
+            reinterpret_cast<uintptr_t>(synth.data()),
+            {synth.data(), 0x1000u}, mappedSz, origSz));
+        CHECK(origSz == mm::kExpectedPeImageSize);
+
+        // Corrupt HUSTLER2 magic -> fails closed
+        synth[0x2000u] = 'X';
+        origSz = 0u;
+        CHECK(!mm::tryReadHustler2OriginalImageSize(
+            reinterpret_cast<uintptr_t>(synth.data()),
+            {synth.data(), 0x1000u}, mappedSz, origSz));
+    }
+
+    // 5. MenuModel surfaces VISE-hooked Unlock Poll state separately from core Bank/Workshop Unlocks
+    {
+        kuro::FeatureView fv{};
+        fv.devMode = true;
+        fv.toolsUnlocks.unlockTraceEnabled   = true;
+        fv.toolsUnlocks.unlockEngineReady    = true;
+        fv.toolsUnlocks.unlockPollReady      = false;
+        fv.toolsUnlocks.unlockPollHostHooked = true;
+        fv.toolsUnlocks.unlockPollDetail     = "occupied by host/VISE hook";
+        kuro::MenuModel m;
+        m.page = kuro::Page::ToolsUnlocks;
+        m.rebuild(fv);
+        bool sawPollHooked = false;
+        bool sawSnapReady  = false;
+        for (const auto& r : m.rows) {
+            if (r.label == "Record Unlock Polls" && r.value == "Hooked (VISE)" && !r.enabled) {
+                sawPollHooked = true;
+            }
+            if (r.label == "Dump Unlock Snapshot" && r.enabled) {
+                sawSnapReady = true;
+            }
+        }
+        CHECK(sawPollHooked && sawSnapReady);
+    }
+
+    // 6. VISE ABI 1.11 host API target_image() forwarding
+    {
+        vise_host_api_v1 host11{};
+        host11.abi_major = VISE_ABI_MAJOR;
+        host11.abi_minor = VISE_ABI_MINOR;
+        host11.size      = static_cast<uint32_t>(sizeof(host11));
+        host11.target_image = +[](void*, vise_target_image_info_v1* out) -> vise_status_t {
+            if (!out || out->size < sizeof(vise_target_image_info_v1)) return VISE_ERR_INVALID_ARG;
+            out->coff_timestamp = mm::kExpectedCoffStamp;
+            out->base_address   = 0x7FF77D170000ull;
+            out->image_size     = 0x0B073000ull;
+            out->build          = {"1.0.2.1", 7u};
+            return VISE_OK;
+        };
+        vise::Host api11(&host11);
+        CHECK(api11.check() == VISE_OK);
+        vise_target_image_info_v1 info{};
+        CHECK(api11.target_image(&info) == VISE_OK);
+        CHECK(info.base_address == 0x7FF77D170000ull && info.image_size == 0x0B073000ull &&
+              info.coff_timestamp == mm::kExpectedCoffStamp);
+    }
+}
+
+void testStoredVehicleStateRefreshAndPersistence() {
+    using namespace kuro;
+
+    // 1. Pre-mutation detailed stored-state preflight (fail-closed on missing/truncated registry or 50/50 non-detailed cap)
+    {
+        std::string err;
+        VehicleInfoSnapshot s{};
+        CHECK(!checkDetailedStoredStatePreflight(s, err));
+        CHECK(err.find("unreadable") != std::string::npos);
+
+        s.hasStoredRegistry   = true;
+        s.storedRegistryCount = 2u;
+        s.storedEntries.resize(1u);
+        CHECK(!checkDetailedStoredStatePreflight(s, err));
+        CHECK(err.find("incomplete/truncated") != std::string::npos);
+
+        // 50/50 detailed entries, live car NOT detailed -> refuse promotion before mutating
+        s.storedRegistryCount = kMaxDetailedStoredVehicleStates;
+        s.storedEntries.assign(kMaxDetailedStoredVehicleStates, StoredVehicleEntryDiag{});
+        for (uint32_t i = 0u; i < kMaxDetailedStoredVehicleStates; ++i) {
+            s.storedEntries[i].index          = i;
+            s.storedEntries[i].stateId        = 0x1000u + i;
+            s.storedEntries[i].detailedActive = true;
+            s.storedEntries[i].entityFieldF8  = static_cast<uint16_t>(0x2000u + i);
+            s.storedEntries[i].itemKey18      = 0x8D3F20DCu;
+        }
+        s.hasCurrentVehItem        = true;
+        s.currentVehItem           = 0x8D3F20DCu;
+        s.structs.hasEntityFieldF8 = true;
+        s.structs.entityFieldF8    = 0x73F5u;  // not matched among the 50 detailed rows
+        CHECK(!checkDetailedStoredStatePreflight(s, err));
+        CHECK(err.find("50/50") != std::string::npos);
+
+        // Live car ALREADY matches a detailed entry at 50/50 -> allowed
+        s.storedEntries[0].entityFieldF8 = 0x73F5u;
+        CHECK(checkDetailedStoredStatePreflight(s, err));
+        CHECK(err.empty());
+    }
+
+    // Helper to build a clean bound post-Method_155 snapshot + tree matching a class-6/7 road vehicle
+    const EntityHandle16 kVeh{0x3C7F6BA320AB85AFull, 0x000201936B35A7CAull};
+    constexpr uint32_t kInvId    = 0xC0000003u;
+    constexpr uint32_t kInstId   = 0x1E555039u;
+    constexpr uint32_t kStateId  = 0x6EA6DAD9u;
+    constexpr uint64_t kRawLo    = 0x8000000000000000ull;
+    constexpr uint64_t kRawHi    = 0xC72EF2425A3AEB40ull;
+
+    auto makeBoundTree = [&]() {
+        PersonalVehicleSlotState t{};
+        t.inventoryLoaded = true;
+        t.personalFound   = true;
+        t.personalGuidLo  = 0x11ull;
+        t.personalGuidHi  = 0x22ull;
+        PersonalVehicleSlotEntry e{};
+        e.slotHash        = kSlotIdVehicle0;
+        e.found           = true;
+        e.itemHash        = 0xFC4E8C1Au;
+        e.guidLo          = kRawLo;
+        e.guidHi          = kRawHi;
+        e.committedByte44 = 1u;
+        e.hasVehMeta      = true;
+        e.vehMetaWords[2] = kCharHashJason;
+        e.vehMetaWords[3] = kInstId;
+        e.vehMetaWords[6] = kStateId;
+        e.childSlots      = {0x3A33415Du, 0x39F4AD64u};
+        e.childItems      = {0x4B1FCFDAu, 0xE7481C10u};
+        t.slots.push_back(e);
+        return t;
+    };
+
+    auto makeBoundSnap = [&](bool refreshed) {
+        VehicleInfoSnapshot s{};
+        s.inventoryLoaded           = true;
+        s.inventoryTruncated        = false;
+        s.currentVeh                = kVeh;
+        s.targetVeh                 = kVeh;
+        s.playerPed                 = {0xAAAAull, 0xBBBBull};
+        s.hasPlayerInvId            = true;
+        s.playerInvId               = kInvId;
+        s.hasActiveCharHash         = true;
+        s.activeCharHash            = kCharHashJason;
+        s.hasCurrentVehItem         = true;
+        s.currentVehItem            = 0x8D3F20DCu;
+        s.hasTrackerModItem         = true;
+        s.trackerModItem            = 0u;
+        s.hasIsStolen               = true;
+        s.isStolen                  = false;
+        s.entityItemBinding.probed  = true;
+        s.entityItemBinding.invId   = kInvId;
+        s.entityItemBinding.guidLo  = rotateScriptGuidHalf(kRawLo);
+        s.entityItemBinding.guidHi  = rotateScriptGuidHalf(kRawHi);
+        s.hasScriptModItems         = true;
+        s.scriptModItemCount        = 4u;
+        s.scriptModItems            = {0x1111u, 0x2222u, 0x2222u, 0x3333u};
+        s.structs.anchorsMatched    = true;
+        s.structs.hasInvComp        = true;
+        s.structs.invCompBoundKey   = 0x8D3F20DCu;
+        s.structs.invCompModCount   = 4u;
+        s.structs.invCompModItems   = {0x1111u, 0x2222u, 0x2222u, 0x3333u};
+        s.structs.invCompStorageItems = {0x9B13BCEBu, 0x164C49D1u};
+        s.hasStoredRegistry         = true;
+        s.storedRegistryCount       = 1u;
+        StoredVehicleEntryDiag sv{};
+        sv.index          = 0u;
+        sv.stateId        = kStateId;
+        sv.detailedActive = true;
+        sv.byte8          = 0xFFu;
+        sv.hasRawBytes    = true;
+        sv.hasModList     = true;
+        // Capacity legitimately stays 6 (pre-strip capacity) while refreshed count drops to 4!
+        sv.modCap         = 6u;
+        if (refreshed) {
+            sv.modCount = 4u;
+            sv.modItems = {0x3333u, 0x2222u, 0x1111u, 0x2222u};  // same multiset, different order
+        } else {
+            sv.modCount = 6u;
+            sv.modItems = {0x1111u, 0x2222u, 0x2222u, 0x3333u, kTrackerModLockedA, 0xD1DC22EFu};
+        }
+        s.storedEntries.push_back(sv);
+        InventorySnapshotNode ownNode{};
+        ownNode.slotHash        = kSlotIdVehicle0;
+        ownNode.itemHash        = 0xFC4E8C1Au;
+        ownNode.guidLo          = kRawLo;
+        ownNode.guidHi          = kRawHi;
+        ownNode.hasVehMeta      = true;
+        ownNode.vehMetaWords[6] = kStateId;
+        s.vehicleStorageNodes.push_back(ownNode);
+        return s;
+    };
+
+    // 2. evaluatePreRefreshStoredState: Ready, RetryPending (stolen / unsettled mods), and FailClosed cases
+    {
+        bool alreadyDetailed = false;
+        std::string reason;
+        auto pre = makeBoundSnap(/*refreshed=*/false);
+        auto tree = makeBoundTree();
+        CHECK(evaluatePreRefreshStoredState(pre, tree, kVeh, kInstId, kSlotIdVehicle0, kStateId,
+                                            kRawLo, kRawHi, kTrackerModLockedA, alreadyDetailed, reason) ==
+              PreRefreshVerdict::Ready);
+        CHECK(alreadyDetailed);
+
+        auto stillStolen = pre;
+        stillStolen.isStolen = true;
+        CHECK(evaluatePreRefreshStoredState(stillStolen, tree, kVeh, kInstId, kSlotIdVehicle0, kStateId,
+                                            kRawLo, kRawHi, kTrackerModLockedA, alreadyDetailed, reason) ==
+              PreRefreshVerdict::RetryPending);
+
+        auto unsettledMods = pre;
+        unsettledMods.scriptModItems.push_back(0xD1DC22EFu);
+        unsettledMods.scriptModItemCount = 5u;
+        CHECK(evaluatePreRefreshStoredState(unsettledMods, tree, kVeh, kInstId, kSlotIdVehicle0, kStateId,
+                                            kRawLo, kRawHi, kTrackerModLockedA, alreadyDetailed, reason) ==
+              PreRefreshVerdict::RetryPending);
+
+        auto dupState = pre;
+        dupState.storedEntries.push_back(dupState.storedEntries[0]);
+        dupState.storedRegistryCount = 2u;
+        CHECK(evaluatePreRefreshStoredState(dupState, tree, kVeh, kInstId, kSlotIdVehicle0, kStateId,
+                                            kRawLo, kRawHi, kTrackerModLockedA, alreadyDetailed, reason) ==
+              PreRefreshVerdict::FailClosed);
+
+        auto conflictRef = pre;
+        InventorySnapshotNode other{};
+        other.guidLo          = 0x999ull;
+        other.guidHi          = 0x888ull;
+        other.hasVehMeta      = true;
+        other.vehMetaWords[6] = kStateId;
+        conflictRef.propertyGarageNodes.push_back(other);
+        CHECK(evaluatePreRefreshStoredState(conflictRef, tree, kVeh, kInstId, kSlotIdVehicle0, kStateId,
+                                            kRawLo, kRawHi, kTrackerModLockedA, alreadyDetailed, reason) ==
+              PreRefreshVerdict::FailClosed);
+
+        auto childTrackerTree = tree;
+        childTrackerTree.slots[0].childItems.push_back(kTrackerStorageLockedA);
+        CHECK(evaluatePreRefreshStoredState(pre, childTrackerTree, kVeh, kInstId, kSlotIdVehicle0, kStateId,
+                                            kRawLo, kRawHi, kTrackerModLockedA, alreadyDetailed, reason) ==
+              PreRefreshVerdict::FailClosed);
+
+        // Undetailed state at 50/50 detailed pool -> FailClosed before calling update native
+        auto fullPool = pre;
+        fullPool.storedEntries[0].detailedActive = false;
+        for (uint32_t i = 0u; i < kMaxDetailedStoredVehicleStates; ++i) {
+            StoredVehicleEntryDiag d{};
+            d.index          = i + 1u;
+            d.stateId        = 0x5000u + i;
+            d.detailedActive = true;
+            fullPool.storedEntries.push_back(d);
+        }
+        fullPool.storedRegistryCount = static_cast<uint32_t>(fullPool.storedEntries.size());
+        CHECK(evaluatePreRefreshStoredState(fullPool, tree, kVeh, kInstId, kSlotIdVehicle0, kStateId,
+                                            kRawLo, kRawHi, kTrackerModLockedA, alreadyDetailed, reason) ==
+              PreRefreshVerdict::FailClosed);
+        CHECK(!alreadyDetailed && reason.find("50/50") != std::string::npos);
+    }
+
+    // 3. verifyStoredStatePersistence: pass + every fail-closed negative branch
+    {
+        auto post = makeBoundSnap(/*refreshed=*/true);
+        auto tree = makeBoundTree();
+        StoredStatePersistenceCheck chk{};
+        CHECK(verifyStoredStatePersistence(post, tree, kVeh, kCharHashJason, kInvId,
+                                           kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                           kTrackerModLockedA, chk));
+        CHECK(chk.ok && chk.stateFound && chk.detailedActive &&
+              chk.storedModCap == 6u && chk.storedModCount == 4u && chk.liveModCount == 4u);
+
+        // Stale stored list (tracker 0xBCD8A25F still present) -> FAIL
+        auto stale = makeBoundSnap(/*refreshed=*/false);
+        CHECK(!verifyStoredStatePersistence(stale, tree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            kTrackerModLockedA, chk));
+        CHECK(!chk.ok && chk.detail.find("tracker") != std::string::npos);
+
+        // Removed street tracker still in stored list -> FAIL
+        auto streetStale = post;
+        streetStale.storedEntries[0].modItems[0] = 0x3A402C7Eu;
+        CHECK(!verifyStoredStatePersistence(streetStale, tree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            0x3A402C7Eu, chk));
+
+        // Detailed bit 2 cleared -> FAIL
+        auto notDetailed = post;
+        notDetailed.storedEntries[0].detailedActive = false;
+        CHECK(!verifyStoredStatePersistence(notDetailed, tree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            kTrackerModLockedA, chk));
+
+        // Unreadable stored mod list -> FAIL
+        auto unreadMods = post;
+        unreadMods.storedEntries[0].hasModList = false;
+        CHECK(!verifyStoredStatePersistence(unreadMods, tree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            kTrackerModLockedA, chk));
+
+        // Same count (4) but different multiplicity ({1,1,2,3} vs {1,2,2,3}) -> FAIL
+        auto badMultiset = post;
+        badMultiset.storedEntries[0].modItems = {0x1111u, 0x1111u, 0x2222u, 0x3333u};
+        CHECK(!verifyStoredStatePersistence(badMultiset, tree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            kTrackerModLockedA, chk));
+
+        // Locked storage key still in live invCompStorageItems -> FAIL
+        auto badStorage = post;
+        badStorage.structs.invCompStorageItems.push_back(kTrackerStorageLockedA);
+        CHECK(!verifyStoredStatePersistence(badStorage, tree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            kTrackerModLockedA, chk));
+
+        // Locked storage key B still in inventory slot children -> FAIL
+        auto badChildTree = tree;
+        badChildTree.slots[0].childItems.push_back(kTrackerStorageLockedB);
+        CHECK(!verifyStoredStatePersistence(post, badChildTree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            kTrackerModLockedB, chk));
+
+        // isStolen still true after refresh -> FAIL
+        auto badStolen = post;
+        badStolen.isStolen = true;
+        CHECK(!verifyStoredStatePersistence(badStolen, tree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            kTrackerModLockedA, chk));
+
+        // Binding changed after refresh -> FAIL
+        auto badBind = post;
+        badBind.entityItemBinding.guidHi ^= 1ull;
+        CHECK(!verifyStoredStatePersistence(badBind, tree, kVeh, kCharHashJason, kInvId,
+                                            kInstId, kSlotIdVehicle0, kStateId, kRawLo, kRawHi,
+                                            kTrackerModLockedA, chk));
+    }
+
+    // 4. Toast mapping & report formatting for persistence failures
+    CHECK(shortRegRefusalToast("Registration bound but persistence unverified (stale). Do NOT save. Reload backup.", true) ==
+          "Do NOT save - reload backup");
+    {
+        pns_dev::GamePnsDevRegSession ds{};
+        ds.storedStateRefreshCalled = true;
+        ds.storedStateRefreshOk     = true;
+        ds.storedStateVerified      = true;
+        ds.storedStateDetailedAfter = true;
+        ds.storedStateModCap        = 155u;
+        ds.storedStateModCount      = 153u;
+        ds.storedStateLiveModCount  = 153u;
+        ds.storedStateDetail        = "ok";
+        const std::string rep = pns_dev::formatDevRegReport(ds);
+        CHECK(rep.find("storedStateRefresh: called=1 ok=1 verified=1 detailed=1 storedMods=153/155 liveMods=153") !=
+              std::string::npos);
+    }
+
+    // 5. Verify exact 4-cell native ABI of VEHICLE::_UPDATE_KEPT_VEHICLE_STATE (0x2D38D84FA78DE555)
+    //    and preflight refusal when VEHICLE::_UPDATE_KEPT_VEHICLE_STATE fails resolution
+    {
+        struct AbiCap {
+            bool rejectUpdateResolve = false;
+            int  updateCalls         = 0;
+            uint32_t lastArgc        = 0u;
+            uint64_t lastArgs[4]{};
+        };
+        static AbiCap g_cap{};
+        g_cap = {};
+
+        vise_host_api_v1 h{};
+        h.size      = sizeof(h);
+        h.abi_major = VISE_ABI_MAJOR;
+        h.abi_minor = VISE_ABI_MINOR;
+        h.query_capability = [](void*, vise_str_view_t cap, int32_t* out) -> vise_status_t {
+            *out = (std::string_view(cap.data ? cap.data : "", cap.len) == "natives") ? 1 : 0;
+            return VISE_OK;
+        };
+        h.resolve_native_name = [](void*, vise_str_view_t name, uint64_t* out) -> vise_status_t {
+            const std::string_view sv(name.data ? name.data : "", name.len);
+            if (sv == "VEHICLE::_UPDATE_KEPT_VEHICLE_STATE") {
+                if (g_cap.rejectUpdateResolve) {
+                    *out = 0xDEADBEEFull;  // mismatch forces resolveExact() false
+                    return VISE_OK;
+                }
+                *out = kNatVehUpdateKeptState;
+                return VISE_OK;
+            }
+            return VISE_ERR_NOT_FOUND;
+        };
+        h.invoke_native = [](void*, uint64_t nativeId, vise_native_ctx_v1* ctx) -> vise_status_t {
+            ctx->return_count = 1u;
+            ctx->returns[0]   = 0ull;
+            if (nativeId == kNatVehUpdateKeptState) {
+                ++g_cap.updateCalls;
+                g_cap.lastArgc = ctx->arg_count;
+                for (uint32_t i = 0u; i < 4u && i < ctx->arg_count; ++i) {
+                    g_cap.lastArgs[i] = ctx->args[i];
+                }
+                ctx->returns[0] = 1ull;
+            }
+            return VISE_OK;
+        };
+
+        // When VEHICLE::_UPDATE_KEPT_VEHICLE_STATE mismatches, BOTH controllers refuse pre-mutation!
+        g_cap.rejectUpdateResolve = true;
+        mm::TargetImageMatch tgt{};
+        tgt.coreMatched = tgt.matched = tgt.unlockMatched =
+            tgt.vehicleDiagMatched = tgt.vehicleRegMatched = tgt.scriptVmMatched = true;
+        auto snap = makeBoundSnap(/*refreshed=*/false);
+        auto tree = makeBoundTree();
+        tree.slots[0].found = false;
+        std::string fb;
+
+        GamePnsRegController pnsCtrl(&h);
+        CHECK(!pnsCtrl.beginRegistration(tgt, snap, &tree, false, false, 1000u, fb));
+        CHECK(fb.find("persistence natives unavailable") != std::string::npos);
+
+        pns_dev::GamePnsDevRegController devCtrl(&h);
+        CHECK(!devCtrl.beginRegistration(tgt, snap, &tree, false, false, 1000u, fb));
+        CHECK(fb.find("persistence natives unavailable") != std::string::npos);
+
+        // When resolved cleanly, callUpdateKeptVehicleState sends exact 4-cell ABI args [veh.lo, veh.hi, stateId, 1]
+        g_cap.rejectUpdateResolve = false;
+        GamePnsRegController okCtrl(&h);
+        okCtrl.ensureProbed();
+        bool updated = false;
+        CHECK(okCtrl.callUpdateKeptVehicleState(kVeh, kStateId, true, updated) && updated);
+        CHECK(g_cap.updateCalls == 1 && g_cap.lastArgc == 4u &&
+              g_cap.lastArgs[0] == kVeh.lo && g_cap.lastArgs[1] == kVeh.hi &&
+              g_cap.lastArgs[2] == static_cast<uint64_t>(kStateId) && g_cap.lastArgs[3] == 1ull);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -7832,7 +8573,8 @@ int main(int argc, char** argv) {
     testUnifiedConfigPersistenceText();
     testUnifiedConfigPersistenceFiles();
     testUnifiedConfigWatcher();
-    testCriminalLockCapture();
+    // Disabled (redundant with VISE): uncomment when restoring Criminal Profile.
+    // testCriminalLockCapture();
     testMenuTogglePersistence();
     testOverlayPolicyAndTopLeftGeometry();
     testNearRelayOnlyDetourPolicy();
@@ -7855,6 +8597,8 @@ int main(int argc, char** argv) {
     testVehicleRegV5DeepTraceParity();
     testVehicleRegGamePnsAlt();
     testPr28BindingClassifierVmGuardsAndToastFix();
+    testVise122AndLiquorWormNativeCompat();
+    testStoredVehicleStateRefreshAndPersistence();
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

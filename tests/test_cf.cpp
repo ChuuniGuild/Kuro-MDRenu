@@ -396,11 +396,18 @@ void testWrongExeIdentityFailsClosed() {
     std::memcpy(badStamp.data() + peOff + 8u, &wrongTs, sizeof(wrongTs));
     CHECK(cf::matchesExpectedPeIdentity(cf::parsePe32PlusHeader(badStamp)) == false);
 
-    // Wrong SizeOfImage fails closed
+    // Wrong SizeOfImage fails closed (stock scan), expanded size only accepted when explicitly corroborated
     auto badSize = pe;
     const uint32_t wrongSz = 0x01000000u;
     std::memcpy(badSize.data() + peOff + 24u + 56u, &wrongSz, sizeof(wrongSz));
     CHECK(cf::matchesExpectedPeIdentity(cf::parsePe32PlusHeader(badSize)) == false);
+    CHECK(cf::matchesExpectedPeIdentity(cf::parsePe32PlusHeader(badSize), true) == false);
+
+    auto expandedSize = pe;
+    const uint32_t expSz = 0x0B073000u;
+    std::memcpy(expandedSize.data() + peOff + 24u + 56u, &expSz, sizeof(expSz));
+    CHECK(cf::matchesExpectedPeIdentity(cf::parsePe32PlusHeader(expandedSize), false) == false);
+    CHECK(cf::matchesExpectedPeIdentity(cf::parsePe32PlusHeader(expandedSize), true) == true);
 
     // Corrupt magic fails closed
     auto badMagic = pe;

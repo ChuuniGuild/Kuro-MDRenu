@@ -1,6 +1,6 @@
-Kuro MDRenu v0.2.3 third-party notices
+Kuro MDRenu v0.2.4 third-party notices
 
-Kerosene v0.10.1-alpha
+Kerosene v0.10.1-alpha through v0.14.1-alpha
 Copyright (c) 2026 ACDevkit and the Kerosene contributors
 https://github.com/ACDevkit/Kerosene
 MIT License; full text in LICENSE-KEROSENE.txt.
@@ -8,6 +8,9 @@ MIT License; full text in LICENSE-KEROSENE.txt.
 Ported/derived material:
 - Criminal Profile behavior and research: Kerosene src/criminal.cpp and research directories.
 - Unlimited/Refill Focus behavior: Kerosene src/player.cpp.
+- No Restricted Areas (weapons/violence/car theft/running in restricted areas, interiors, safezones, and near friendly NPCs): Kerosene v0.14.0 src/restricted.cpp (PR #290 by artinMirzay; research credited upstream to bbc-mods/open-all-interiors under GPL-3.0 research-only with zero GPL code included, and menyoo-dx12 under MIT).
+- Saved Vehicles 1:1 garage store (vehicles_saved.ini format), vehicle/kit/slot/part data tables (data/vehicles.txt, data/vehicle_parts.txt), CVehicleModComponent reader, and kit-free part restoration: Kerosene v0.14.1 src/vehsaved.cpp, src/vehmods.cpp, src/vehpresets.cpp, and src/vehshop.cpp (vehicle/mod database research credited upstream to ViceViewerVI and OpenVI-CE under MIT).
+- CombatTrace melee-target and player restriction telemetry references: Kerosene v0.14.x src/player.cpp (Super Punch PR #227) and src/restricted.cpp.
 - Menu visual and navigation conventions: Kerosene src/ui.cpp.
 - Profile score representatives: Kerosene credits oakboat/gta6master (MIT).
 - Native research credited upstream to lixiangwuxian, Gamen0ut, and woxa99.
@@ -20,14 +23,14 @@ Kuro MDRenu additions:
 - PlayerControl 2.1.1 (pc2_core): original PlayerControl.asi by HelixSnake; integrated ragdoll/settle behavior, Gen-5 controls, Hold/Toggle mode, and vehicle physics control.
 - No Forced Cam v0.2 (cf_core, formerly CameraFix): forced vehicle slow-mo and combat headshot killcam suppression with atomic near-relay x64 detours,
   lock-free diagnostics, and two-phase teardown.
-- Saved Vehicles (saved_vehicles): separate Kuro vehicle garage store (plugins\KuroSavedVehicles\vehicles.json) and async appearance spawner via VISE::_CREATE_VEHICLE;
-  schema, batched appearance-restore flow, and isolated license-plate compatibility adapted from letilav0/VISE v0.6.2 (MIT License, Copyright (c) 2026 letilav0).
-- Tools & Unlocks: vehicle Hotwire Bypass, cleanroom Bank Account Unlock, native personal vehicle registration (Register Current Car and Register High-End Car), live goal-context Do Not Disturb (zero hooks), and opt-in DevMode diagnostics.
-- Unified VISE C ABI 1.1–1.7 integration (v0.3.2–v0.6.2), Story Lock, input guard, coexistence checks,
+- No Restricted Areas VISE port (ra_core): Kerosene v0.14.0 logic ported to VISE C ABI natives and Kuro Story Lock / safe two-phase teardown with zero ViceHook.dll dependency.
+- Saved Vehicles VISE port (saved_vehicles): Kerosene v0.14.1 1:1 garage store (plugins\KuroSavedVehicles\vehicles_saved.ini), async non-blocking VISE::_CREATE_VEHICLE spawner, Put On This Vehicle same-model applier, and isolated license-plate compatibility adapted from letilav0/VISE v0.6.2 (MIT License, Copyright (c) 2026 letilav0).
+- Tools & Unlocks: vehicle Hotwire Bypass, cleanroom Bank Account Unlock, native personal vehicle registration (Register Current Car and Register High-End Car), live goal-context Do Not Disturb (zero hooks), and opt-in DevMode diagnostics (including Combat + Weapon-Restriction Trace Finder).
+- Unified VISE C ABI 1.1–1.11 compatibility (v0.3.2–v1.2.2), liquor worm Native PC Renderer target-image support, Story Lock, input guard, coexistence checks,
   split target-image identity, strict config parser, and Win98 double-buffered overlay.
 
 VISE:
-- Public C ABI 1.7 headers and adapted Saved Vehicles / license-plate compatibility reference from letilav0/VISE v0.6.0–v0.6.2 (Copyright (c) 2026 letilav0), MIT License.
+- Public C ABI 1.11 headers from letilav0/VISE v1.2.2 and isolated license-plate compatibility reference from letilav0/VISE v0.6.2 (Copyright (c) 2026 letilav0), MIT License.
 - Full license in LICENSE-VISE.txt. VISE runtime is not bundled or modified.
 - Zero ViceHook.dll dependency.
 

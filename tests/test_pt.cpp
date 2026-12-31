@@ -660,9 +660,11 @@ void testRollingWindowAndReloadPlanner() {
               "reload active windowed + DevMode off triggers full ShutdownToDormant teardown");
         check(pt::planPhoneTraceReload(true, true, true, false, false, false, false) == A::ShutdownToDormant,
               "reload active passive-only + DevMode off triggers full ShutdownToDormant teardown");
-        // Active full trace with DevMode still ON: phoneTraceEnabled toggles window pause/resume
-        check(pt::planPhoneTraceReload(true, true, true, true, true, false, false) == A::PauseWindowKeepHooks,
-              "reload active + DevMode on + phoneTraceEnabled off pauses window");
+        // Active full trace with DevMode still ON: disabling phoneTraceEnabled with no DnD hook tears down completely
+        check(pt::planPhoneTraceReload(true, true, true, true, true, false, false) == A::ShutdownToDormant,
+              "reload active + DevMode on + phoneTraceEnabled off (no DnD hook) triggers full ShutdownToDormant");
+        check(pt::planPhoneTraceReload(true, true, true, true, true, false, true) == A::PauseWindowKeepHooks,
+              "reload active + DevMode on + phoneTraceEnabled off + DnD hook wanted pauses window");
         check(pt::planPhoneTraceReload(true, true, true, false, true, true, false) == A::ResumeWindowOnActive,
               "reload active + DevMode on + phoneTraceEnabled on resumes window");
         check(pt::planPhoneTraceReload(true, true, true, true, true, true, false) == A::NoChange,
@@ -849,6 +851,18 @@ void testBootstrapHostHooksRollbackAndTail() {
     validPe.coreMatched = true;
     validPe.coffStamp   = mm::kExpectedCoffStamp;
     validPe.sizeOfImage = mm::kExpectedPeImageSize;
+
+    // Expanded liquor worm Native PC Renderer image: fails closed uncorroborated, passes corroborated
+    {
+        mm::TargetImageMatch expPe = validPe;
+        expPe.imageBase           = 0x7FF77D170000ull;
+        expPe.sizeOfImage         = 0x0B073000u;
+        expPe.originalImageSize   = mm::kExpectedPeImageSize;
+        expPe.expandedMappedImage = false;
+        check(!pt::matchesPhoneTraceTargetPe(expPe), "uncorroborated expanded PE fails closed");
+        expPe.expandedMappedImage = true;
+        check(pt::matchesPhoneTraceTargetPe(expPe), "corroborated expanded PE passes PhoneTrace gate");
+    }
 
     // 1. Default opt-in OFF: stays 100% dormant (zero capability/anchor/hook calls).
     {
@@ -1070,6 +1084,13 @@ void testBootstrapHostHooksRollbackAndTail() {
         const auto stBefore = pt::queryPhoneTraceStatus();
         check(stBefore.active && stBefore.traceHooksArmed && stBefore.passiveEnabled && stBefore.windowEnabled,
               "active status reflects both passive and windowed tracing before DevMode OFF");
+        // Also verify phoneTraceEnabled ON->OFF while DevMode stays ON plans ShutdownToDormant
+        const auto traceOffAct = pt::planPhoneTraceReload(
+            stBefore.active, stBefore.traceHooksArmed, stBefore.dndHookArmed,
+            stBefore.windowEnabled && !stBefore.windowPaused,
+            /*nextDevMode=*/true, /*nextPhoneTraceEnabled=*/false, /*nextPhoneDnd=*/false);
+        check(traceOffAct == pt::PhoneTraceReloadAction::ShutdownToDormant,
+              "phoneTraceEnabled ON->OFF (DevMode still ON) plans ShutdownToDormant");
         const auto reloadAct = pt::planPhoneTraceReload(
             stBefore.active, stBefore.traceHooksArmed, stBefore.dndHookArmed,
             stBefore.windowEnabled && !stBefore.windowPaused,

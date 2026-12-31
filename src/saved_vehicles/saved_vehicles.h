@@ -1,13 +1,12 @@
 #pragma once
 
-// Kuro MDRenu Saved Vehicles subsystem — separate mod-side vehicle garage store and async spawner.
-// Data schema and batched appearance-restore pattern adapted from VISE v0.6.2
-// (plugins/vise-menu/src/garage_store.* and garage_menu.cpp), Copyright (c) 2026 letilav0,
-// under the MIT License (see LICENSE-VISE.txt).
+// Kuro MDRenu Saved Vehicles subsystem — upstream Kerosene v0.14.0 1:1 Saved Vehicles
+// ported cleanly onto VISE (replaces the earlier VISE garage_store adaptation).
+// Based on ACDevkit/Kerosene src/vehsaved.cpp, src/vehmods.cpp, src/vehpresets.cpp,
+// and src/vehshop.cpp (MIT License; see LICENSE-KEROSENE.txt).
 //
 // Invariant: NEVER touches game registration, stored-state registry, ownership, GUIDs, or save files.
 
-#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -21,7 +20,7 @@
 
 namespace kuro::saved_veh {
 
-// 22 verified Americas 1.0.2.1 stock native hashes (from profiles/natives.1.0.2.1.json):
+// Verified Americas 1.0.2.1 stock native hashes (from profiles/natives.1.0.2.1.json):
 inline constexpr uint64_t kNatEntGetHeading               = 0x91D0AAF83DCF226Aull;  // ENTITY::GET_ENTITY_HEADING
 inline constexpr uint64_t kNatEntSetAsMissionEntity       = 0xF7D1A79123E63D77ull;  // ENTITY::SET_ENTITY_AS_MISSION_ENTITY
 inline constexpr uint64_t kNatEntDeleteDeferred           = 0x18DF83E9A16B15F6ull;  // ENTITY::_DELETE_ENTITY_DEFERRED
@@ -33,83 +32,56 @@ inline constexpr uint64_t kNatStreamIsModelAVehicle       = 0xD21824F5CAB09D98ul
 inline constexpr uint64_t kNatStreamRequestCollisionCoord = 0x9D5FCC36F5C8DF0Eull;  // STREAMING::REQUEST_COLLISION_AT_COORD
 inline constexpr uint64_t kNatVehAddModItem               = 0xF8D9720AB9633C40ull;  // VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE
 inline constexpr uint64_t kNatVehIsModInstalled           = 0x2A3EF9B7C56C783Aull;  // VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE
+inline constexpr uint64_t kNatVehApplyPresetByHash        = 0x6641A3E95C5A9BCFull;  // VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH
+inline constexpr uint64_t kNatVehGetPossiblePresets       = 0xC16C62D9131B10A7ull;  // VEHICLE::_GET_POSSIBLE_PRESETS_FOR_VEHICLE
 inline constexpr uint64_t kNatVehGetDirtLevel             = 0x08DEC77710F86AAAull;  // VEHICLE::GET_VEHICLE_DIRT_LEVEL
 inline constexpr uint64_t kNatVehSetDirtLevel             = 0x116EA2F58A73CB9Full;  // VEHICLE::SET_VEHICLE_DIRT_LEVEL
-inline constexpr uint64_t kNatVehGetInteriorDirtLevel     = 0x5F025CB9FDEB6D7Dull;  // VEHICLE::_GET_INTERIOR_DIRT_LEVEL
-inline constexpr uint64_t kNatVehSetInteriorDirtLevel     = 0x5575CDEB38C8B5A0ull;  // VEHICLE::_SET_INTERIOR_DIRT_LEVEL
-inline constexpr uint64_t kNatVehGetPetrolTankHealth      = 0x92AF6741E1A564CAull;  // VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH
-inline constexpr uint64_t kNatVehSetPetrolTankHealth      = 0x1C4136B3954D6E71ull;  // VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH
-inline constexpr uint64_t kNatVehSetEngineHealth          = 0x74B9AB107423A466ull;  // VEHICLE::SET_VEHICLE_ENGINE_HEALTH
-inline constexpr uint64_t kNatVehSetBodyHealth            = 0x0D73985FAA33551Bull;  // VEHICLE::SET_VEHICLE_BODY_HEALTH
-inline constexpr uint64_t kNatVehGetLightsState           = 0x67AB7A0838693A63ull;  // VEHICLE::_GET_LIGHTS_STATE
-inline constexpr uint64_t kNatVehGetLightsFlag            = 0x4D649D5A69C1BD17ull;  // VEHICLE::_GET_LIGHTS_FLAG
-inline constexpr uint64_t kNatVehSetLightsState           = 0x322DBCF7D628E999ull;  // VEHICLE::_SET_LIGHTS_STATE
 
 // Dynamically registered VISE host native (resolved by name "VISE::_CREATE_VEHICLE" with expected hash):
 inline constexpr uint64_t kNatViseCreateVehicle           = 0x5649534543525631ull;
 
-// Paint slot hashes (ItemDB / shop-item paint slots):
-inline constexpr uint32_t kSlotPaintPrimary               = 0xFDB508CBu;
-inline constexpr uint32_t kSlotPaintSecondary             = 0x96853611u;
-inline constexpr uint32_t kSlotPaintPearlescent           = 0x32A87BF6u;
-inline constexpr uint32_t kSlotPaintTertiary              = 0x5A3D8325u;
-
-// Verified cosmetic light groups (brake & indicators intentionally excluded):
-inline constexpr std::array<uint32_t, 5u> kCosmeticLightGroups = {
-    0xC6A2C4F2u,  // Headlights
-    0xE3A0BAC9u,  // Fullbeam
-    0x3EDD8F5Cu,  // Aux / DRL
-    0xBD3F844Bu,  // Interior
-    0x5D24F2B3u,  // Taxi
-};
-
-inline constexpr std::size_t kMaxSavedVehicles    = 64u;
+inline constexpr int         kStartSavedSlots     = 10;
+inline constexpr int         kSlotStep            = 10;
+inline constexpr int         kMaxSavedSlots       = 200;
 inline constexpr std::size_t kMaxSavedNameLen     = 64u;
-inline constexpr std::size_t kMaxSavedMods        = 256u;
-inline constexpr std::size_t kMaxSavedLights      = 64u;
-inline constexpr std::size_t kMaxStoreFileBytes   = 2u * 1024u * 1024u;
-inline constexpr std::size_t kModsPerTickBatch    = 8u;
+inline constexpr std::size_t kMaxSavedSlotsPerCar = 512u;
+inline constexpr std::size_t kMaxSavedPartsPerCar = 1024u;
+inline constexpr std::size_t kMaxStoreFileBytes   = 4u * 1024u * 1024u;
+inline constexpr std::size_t kSlotsPerTickBatch   = 8u;
 inline constexpr uint32_t    kModkitSettleTicks   = 4u;
+inline constexpr uint32_t    kPresetSettleTicks   = 5u;
+inline constexpr uint32_t    kBodylessMaxWaitTicks = 30u;
+inline constexpr uint64_t    kSlotVerifyDelayMs   = 400u;
 inline constexpr uint64_t    kModelTimeoutMs      = 20000u;
 inline constexpr uint64_t    kModelReRequestMs    = 1000u;
 inline constexpr uint64_t    kCreateRetryMinMs    = 150u;
 inline constexpr uint64_t    kCreateRetryMaxMs    = 500u;
 inline constexpr uint64_t    kRecoverTimeoutMs    = 20000u;
 inline constexpr uint64_t    kRecoverPollMs       = 100u;
-inline constexpr uint64_t    kRemovalDeadlineMs   = 3000u;
-inline constexpr uint64_t    kVerifyDeadlineMs    = 4000u;
 inline constexpr float       kSpawnOffsetInCarM   = 9.0f;
 inline constexpr float       kSpawnOffsetOnFootM  = 6.0f;
 inline constexpr float       kSpawnOffsetZM       = 1.0f;
 inline constexpr float       kPreCheckRadiusM     = 8.0f;
-inline constexpr float       kRecoverRadiusM      = 12.0f;
 inline constexpr float       kRecoverMaxDistM     = 6.0f;
 
-struct SavedLightState {
-    uint32_t group = 0u;
-    bool     on    = false;
+struct SavedSlotPair {
+    uint32_t slot = 0u;
+    uint32_t item = 0u;  // 0 means slot is explicitly empty
 
-    bool operator==(const SavedLightState&) const = default;
+    bool operator==(const SavedSlotPair&) const = default;
 };
 
 struct SavedVehicleEntry {
-    std::string                  name{};
-    uint64_t                     modelHash        = 0u;
-    std::string                  modelName{};
-    uint32_t                     primaryPaint     = 0u;
-    uint32_t                     secondaryPaint   = 0u;
-    uint32_t                     pearlescentPaint = 0u;
-    uint32_t                     tertiaryPaint    = 0u;
-    std::string                  plateText{};
-    int32_t                      plateType        = 0;
-    uint32_t                     plateStyle       = 0u;
-    std::vector<uint32_t>        mods{};
-    std::vector<SavedLightState> lights{};
-    float                        dirt             = 0.0f;
-    float                        interiorDirt     = 0.0f;
-    float                        engineHealth     = 1.0f;
-    float                        bodyHealth       = 1.0f;
-    float                        tankHealth       = 1.0f;
+    int                        slotIndex = 0;  // 1..kMaxSavedSlots in vehicles_saved.ini
+    std::string                name{};
+    std::string                modelName{};    // e.g. "coquette4" or "0x..."
+    uint64_t                   modelHash = 0u;
+    uint32_t                   kit       = 0u;
+    uint32_t                   preset    = 0u;
+    float                      dirt      = -1.0f;  // < 0 means unknown/not set
+    std::vector<SavedSlotPair> slots{};            // every slot (including slot:0 for empty)
+    std::vector<uint32_t>      parts{};            // every fitted item definition hash (loose parts included)
+    std::string                plateText{};        // optional 9th pipe field (preserved if supported)
 };
 
 struct Vec3f {
@@ -127,7 +99,12 @@ float       clampUnitFloat(float v, float fallback) noexcept;
 bool        validateSavedVehicleEntry(const SavedVehicleEntry& entry, std::string& errorOut);
 Vec3f       computeSpawnPosition(Vec3f anchorPos, float anchorHeadingRad, bool inVehicle) noexcept;
 
-// Separate Kuro vehicle store at <pluginDir>\KuroSavedVehicles\vehicles.json.
+// Kerosene 1:1 INI line encoder/decoder:
+// slot.N = name|model|key|kit|preset|dirt|slot:part,...|part,...[|plateText]
+std::string encodeKeroseneSavedLine(const SavedVehicleEntry& entry);
+bool        decodeKeroseneSavedLine(std::string_view line, SavedVehicleEntry& outEntry, std::string& errorOut);
+
+// Separate Kuro vehicle store at <pluginDir>\KuroSavedVehicles\vehicles_saved.ini (Kerosene 1:1 format).
 class SavedVehicleStore {
 public:
     static std::filesystem::path storeFilePath(const std::filesystem::path& pluginDir);
@@ -137,6 +114,7 @@ public:
 
     bool isLoaded() const noexcept { return loaded_; }
     bool isWritable() const noexcept { return writable_; }
+    int  slotCount() const noexcept { return slotCount_; }
     const std::string& lastError() const noexcept { return lastError_; }
     const std::filesystem::path& filePath() const noexcept { return filePath_; }
     const std::vector<SavedVehicleEntry>& entries() const noexcept { return entries_; }
@@ -147,23 +125,28 @@ public:
     bool put(SavedVehicleEntry entry, bool overwrite, std::string& errorOut);
     bool rename(std::string_view oldName, std::string_view newName, std::string& errorOut);
     bool remove(std::string_view name, std::string& errorOut);
+    bool addMoreSlots(int& newCountOut, std::string& errorOut);
 
-    static bool encodeJson(const std::vector<SavedVehicleEntry>& entries, std::string& outJson);
-    static bool decodeJson(std::string_view jsonText,
-                           std::vector<SavedVehicleEntry>& outEntries,
-                           std::string& errorOut);
+    static bool encodeIni(int slotCount, const std::vector<SavedVehicleEntry>& entries, std::string& outIni);
+    static bool decodeIni(std::string_view iniText,
+                          int& outSlotCount,
+                          std::vector<SavedVehicleEntry>& outEntries,
+                          std::string& errorOut);
 
 private:
-    bool commitAtomic(const std::vector<SavedVehicleEntry>& candidate, std::string& errorOut);
+    bool commitAtomic(int candidateCount,
+                      const std::vector<SavedVehicleEntry>& candidateEntries,
+                      std::string& errorOut);
 
     std::filesystem::path          filePath_{};
-    bool                           loaded_   = false;
-    bool                           writable_ = true;
+    bool                           loaded_    = false;
+    bool                           writable_  = true;
+    int                            slotCount_ = kStartSavedSlots;
     std::string                    lastError_{};
     std::vector<SavedVehicleEntry> entries_{};
 };
 
-// Narrow mockable interface for live native / plate operations.
+// Narrow mockable interface for live native + Kerosene vmods/plate operations.
 class ISavedVehicleOps {
 public:
     virtual ~ISavedVehicleOps() = default;
@@ -171,6 +154,8 @@ public:
     virtual void ensureProbed() noexcept = 0;
     virtual bool canCapture() const noexcept = 0;
     virtual bool canSpawn() const noexcept = 0;
+    virtual bool vmodsSupported() const noexcept = 0;
+    virtual bool presetSupported() const noexcept = 0;
     virtual bool plateTextSupported() const noexcept = 0;
 
     virtual bool getPlayerPed(EntityHandle16& pedOut) = 0;
@@ -192,32 +177,23 @@ public:
     virtual int32_t createVehicleQueued(uint64_t modelHash, Vec3f pos, float headingRad) = 0;
     virtual bool    getClosestVehicle(Vec3f pos, float radius, uint64_t modelHash, int32_t flags, EntityHandle16& vehOut) = 0;
 
-    virtual bool readModItems(const EntityHandle16& veh, std::vector<uint32_t>& modsOut) = 0;
-    virtual bool getCurrentModInSlot(const EntityHandle16& veh, uint32_t slotHash, uint32_t& itemOut) = 0;
-    virtual bool getModItemSlot(uint32_t itemHash, uint32_t& slotOut) = 0;
-    virtual bool isModInstalled(const EntityHandle16& veh, uint32_t itemHash) = 0;
-    virtual bool addModItem(const EntityHandle16& veh, uint32_t itemHash) = 0;
-    virtual bool removeModItem(const EntityHandle16& veh, uint32_t itemHash) = 0;
+    // Kerosene 1:1 mod-component inspection & kit-free part addition:
+    virtual bool inspectVehicleKitAndSlots(const EntityHandle16& veh,
+                                           uint32_t& kitOut,
+                                           std::vector<uint32_t>& slotListOut) = 0;
+    // Returns >= 0 for the current item hash (0 = empty), or -1 if unknown/unreadable.
+    virtual int64_t readSlotItem(const EntityHandle16& veh, uint32_t slotHash) = 0;
+    virtual bool readFittedParts(const EntityHandle16& veh, std::vector<uint32_t>& partHashesOut) = 0;
+    virtual bool addModItemNative(const EntityHandle16& veh, uint32_t itemHash) = 0;
+    virtual bool removeModItemNative(const EntityHandle16& veh, uint32_t itemHash) = 0;
+    // Direct kit-check-free game addPart (0x03D1E560) via g_ModItemCatalog lookup.
+    virtual int  addPartsGameDirect(const EntityHandle16& veh, const std::vector<uint32_t>& itemHashes) = 0;
+    virtual bool applyPresetByHash(const EntityHandle16& veh, uint32_t presetHash) = 0;
 
-    virtual bool getPlateType(const EntityHandle16& veh, int32_t& plateTypeOut) = 0;
     virtual bool readPlateText(const EntityHandle16& veh, std::string& plateTextOut) = 0;
     virtual bool writePlateText(const EntityHandle16& veh, std::string_view plateText) = 0;
-
     virtual bool getDirtLevel(const EntityHandle16& veh, float& dirtOut) = 0;
     virtual bool setDirtLevel(const EntityHandle16& veh, float dirt) = 0;
-    virtual bool getInteriorDirtLevel(const EntityHandle16& veh, float& dirtOut) = 0;
-    virtual bool setInteriorDirtLevel(const EntityHandle16& veh, float dirt) = 0;
-    virtual bool getEngineHealth(const EntityHandle16& veh, float& healthOut) = 0;
-    virtual bool setEngineHealth(const EntityHandle16& veh, float health) = 0;
-    virtual bool getBodyHealth(const EntityHandle16& veh, float& healthOut) = 0;
-    virtual bool setBodyHealth(const EntityHandle16& veh, float health) = 0;
-    virtual bool getPetrolTankHealth(const EntityHandle16& veh, float& healthOut) = 0;
-    virtual bool setPetrolTankHealth(const EntityHandle16& veh, float health) = 0;
-
-    virtual bool getLightsState(const EntityHandle16& veh, uint32_t groupHash, bool& onOut) = 0;
-    virtual bool getLightsFlag(const EntityHandle16& veh, uint32_t groupHash, bool& flagOut) = 0;
-    virtual bool setLightsState(const EntityHandle16& veh, uint32_t groupHash, bool on) = 0;
-
     virtual bool setVehicleEngineOn(const EntityHandle16& veh, bool value, bool instantly, bool disableAutoStart) = 0;
 };
 
@@ -230,29 +206,46 @@ enum class SpawnPhase : uint8_t {
     WaitingCreate,
     RecoveringEntity,
     SettlingModkit,
-    RemovingMods,
-    AddingMods,
-    VerifyingMods,
+    ApplyingPreset,
+    WaitingBodylessPreset,
+    SettlingPreset,
+    FittingSlots,
+    VerifyingSlots,
+    AddingLooseParts,
+};
+
+struct PendingSlotFit {
+    uint32_t slot      = 0u;
+    uint32_t wantItem  = 0u;
+    uint64_t checkAtMs = 0u;
+    bool     retriedGameAdd = false;
+    bool     done      = false;
+    bool     took      = false;
 };
 
 struct SpawnRuntimeState {
-    SpawnPhase            phase               = SpawnPhase::Idle;
-    SavedVehicleEntry     saved{};
-    EntityHandle16        ownerPed{};
-    EntityHandle16        anchorVeh{};
-    EntityHandle16        preExistingSameModel{};
-    EntityHandle16        spawnedVeh{};
-    Vec3f                 spawnPos{};
-    float                 spawnHeadingRad     = 0.0f;
-    uint64_t              phaseStartedAtMs    = 0u;
-    uint64_t              lastActionAtMs      = 0u;
-    uint64_t              createBackoffMs     = kCreateRetryMinMs;
-    uint32_t              settleTicks         = 0u;
-    bool                  modelRequested      = false;
-    bool                  modelReleased       = false;
-    std::vector<uint32_t> removals{};
-    std::size_t           modCursor           = 0u;
-    bool                  partialFailure      = false;
+    SpawnPhase                  phase               = SpawnPhase::Idle;
+    bool                        applyToExisting     = false;  // true = Put On This Vehicle; false = Spawn Vehicle
+    SavedVehicleEntry           saved{};
+    EntityHandle16              ownerPed{};
+    EntityHandle16              anchorVeh{};
+    EntityHandle16              targetVeh{};
+    Vec3f                       spawnPos{};
+    float                       spawnHeadingRad     = 0.0f;
+    uint64_t                    phaseStartedAtMs    = 0u;
+    uint64_t                    lastActionAtMs      = 0u;
+    uint64_t                    createBackoffMs     = kCreateRetryMinMs;
+    uint32_t                    settleTicks         = 0u;
+    bool                        modelRequested      = false;
+    bool                        modelReleased       = false;
+    uint32_t                    appliedPreset       = 0u;
+    std::vector<uint32_t>       partsBeforePreset{};
+    std::size_t                 slotCursor          = 0u;
+    std::vector<PendingSlotFit> pendingFits{};
+    int                         slotsAttempted      = 0;
+    int                         slotsTook           = 0;
+    int                         loosePartsAdded     = 0;
+    bool                        partialFailure      = false;
 
     bool active() const noexcept { return phase != SpawnPhase::Idle; }
     void reset() noexcept { *this = {}; }
@@ -269,9 +262,11 @@ public:
     const SpawnRuntimeState& spawnState() const noexcept { return spawn_; }
     bool canCapture() const noexcept { return ops_.canCapture(); }
     bool canSpawn() const noexcept { return ops_.canSpawn(); }
+    bool vmodsSupported() const noexcept { return ops_.vmodsSupported(); }
     bool plateTextSupported() const noexcept { return ops_.plateTextSupported(); }
 
     bool isPlayerInVehicle();
+    bool currentVehicleModelHash(uint64_t& modelHashOut);
     bool captureCurrentVehicle(std::string_view name, SavedVehicleEntry& outEntry, std::string& errorOut);
     bool saveCurrentVehicleAutoNamed(std::string& savedNameOut, std::string& feedbackOut);
     bool beginCaptureForNamePrompt(std::string& suggestedNameOut, std::string& feedbackOut);
@@ -286,9 +281,13 @@ public:
                             std::string& feedbackOut);
     bool overwriteSavedVehicle(std::string_view existingName, std::string& feedbackOut);
     bool deleteSavedVehicle(std::string_view existingName, std::string& feedbackOut);
+    bool addMoreSlots(std::string& feedbackOut);
 
     bool startSpawn(std::string_view name, bool storyBlocked, uint64_t nowMs, std::string& feedbackOut);
-    // Advances async spawn state machine; returns true when a terminal completion/failure occurs.
+    // Kerosene's "Put On This Vehicle": restores 1:1 kit/slots/loose parts onto the current same-model vehicle.
+    bool startApplyToCurrent(std::string_view name, bool storyBlocked, uint64_t nowMs, std::string& feedbackOut);
+
+    // Advances async spawn / restore state machine; returns true when a terminal completion/failure occurs.
     bool tick(uint64_t nowMs, bool storyBlocked, bool& succeededOut, std::string& feedbackOut);
     void cancel(const std::string& reason, bool unloading = false);
 
@@ -298,7 +297,7 @@ private:
                                           const EntityHandle16& excludeAnchorVeh);
     void releaseModelOnce() noexcept;
     void discardUnfinishedSpawnEntity() noexcept;
-    void applyFinalExtras(const EntityHandle16& veh);
+    void finalizeAndApplyExtras(const EntityHandle16& veh);
 
     SavedVehicleStore& store_;
     ISavedVehicleOps&  ops_;

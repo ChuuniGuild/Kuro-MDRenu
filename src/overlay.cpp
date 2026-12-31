@@ -506,8 +506,8 @@ void drawPanel(HDC hdc, PaintState& st) {
     fillDitheredGradient(hdc, titleRc, kGradTitleFrom, kGradTitleTo, 2);
     drawPixelMonitorIcon(hdc, 8, 7);
     const std::string titleText = st.snap.devMode
-        ? "Kuro MDRenu - Unified VISE menu  v0.2.3  [DEV MODE]"
-        : "Kuro MDRenu - Unified VISE menu  v0.2.3";
+        ? "Kuro MDRenu - Unified VISE menu  v0.2.4  [DEV MODE]"
+        : "Kuro MDRenu - Unified VISE menu  v0.2.4";
     // Crisp 1px dark shadow for maximum readability on dithered titlebar
     drawTextUtf8(hdc, st.titleBarFont, kColWinDark, titleText,
                  {29, 5, kPanelWidth - 68, 27}, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -523,6 +523,8 @@ void drawPanel(HDC hdc, PaintState& st) {
     for (int sy = danmakuRc.top + 2; sy < danmakuRc.bottom - 1; sy += 3) {
         fillRectColor(hdc, danmakuRc.left + 1, sy, danmakuRc.right - 1, sy + 1, RGB(12, 13, 20));
     }
+    const std::string marqueeHotkeyText =
+        "press " + (st.snap.hotkeyLabel.empty() ? std::string("F11") : st.snap.hotkeyLabel) + " ~";
     struct DanmakuSeg { const char* text; COLORREF color; };
     const DanmakuSeg segs[] = {
         {" + ", kColNeonDeep},
@@ -538,7 +540,7 @@ void drawPanel(HDC hdc, PaintState& st) {
         {" + ", kColNeonDeep},
         {"best viewed 800x600 @ 16-bit", kColEyeBlue},
         {" + ", kColNeonDeep},
-        {"press F6 ~", kColNeonStrap},
+        {marqueeHotkeyText.c_str(), kColNeonStrap},
     };
     int dx = danmakuRc.left + 8;
     for (const auto& s : segs) {
@@ -740,15 +742,18 @@ void drawPanel(HDC hdc, PaintState& st) {
     // 7. Classic Win98 Tab Strip (synced with all active MenuModel pages)
     struct TabSpec { Page page; const char* title; };
     std::vector<TabSpec> tabs = {
-        {Page::Home,          "Home"},
-        {Page::Criminal,      "Criminal Profile"},
-        {Page::Focus,         "Focus"},
-        {Page::PlayerControl, "PlayerControl"},
-        {Page::CameraFix,     "No Forced Cam"},
-        {Page::ToolsUnlocks,  "Tools & Unlocks"},
+        {Page::Home,            "Home"},
+        // Disabled (redundant with VISE): uncomment to restore Profile / Restricted tabs.
+        // {Page::Criminal,        "Profile"},
+        {Page::Focus,           "Focus"},
+        {Page::PlayerControl,   "PlayerCtrl"},
+        {Page::CameraFix,       "NoCam"},
+        // {Page::RestrictedAreas, "Restricted"},
+        {Page::SavedVehicles,   "Garage"},
+        {Page::ToolsUnlocks,    "Tools"},
     };
     if (st.snap.devMode && kEnableLegacyDevDumps) {
-        tabs.push_back({Page::CyberpunkWip, "Cyberpunk (WIP)"});
+        tabs.push_back({Page::CyberpunkWip, "Cyberpunk"});
     }
 
     const int tabHeight = 22;
@@ -756,9 +761,16 @@ void drawPanel(HDC hdc, PaintState& st) {
     const RECT tabPanelRc{6, panelTop, kPanelWidth - 6, 492};
     drawBevelOut(hdc, tabPanelRc, kColWinFace, false);
 
+    const Page activeTabPage =
+        (st.snap.page == Page::SavedVehicleDetail ||
+         st.snap.page == Page::SavedVehicleNamePrompt ||
+         st.snap.page == Page::SavedVehicleDeleteConfirm)
+            ? Page::SavedVehicles
+            : st.snap.page;
+
     int tx = 12;
     for (const auto& t : tabs) {
-        const bool isActive = (t.page == st.snap.page);
+        const bool isActive = (t.page == activeTabPage);
         const std::wstring wt = widen(t.title);
         HFONT tf = isActive ? st.uiBoldFont : st.uiFont;
         const int tw = measureTextWidth(hdc, tf, wt) + (isActive ? 28 : 18);
@@ -1018,11 +1030,11 @@ void drawPanel(HDC hdc, PaintState& st) {
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         kx += dw;
     };
-    addHint(st.snap.hotkeyLabel.empty() ? "F6" : st.snap.hotkeyLabel, "menu");
+    addHint(st.snap.hotkeyLabel.empty() ? "F11" : st.snap.hotkeyLabel, "menu");
     addHint("Up/Dn", "move");
     addHint("Lt/Rt", "change");
     addHint("Enter", "select");
-    addHint("Esc", "back");
+    addHint("Esc/Bksp", "back");
 
     // Heterochromia Focus LEDs (pink eye + blue eye)
     drawSquareLed(hdc, sbEyeRc.left + 8,  sbEyeRc.top + 8, true, kColEyePink);

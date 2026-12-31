@@ -1452,6 +1452,9 @@ bool findPersonalVehicleSlotNode(void* rootItem,
                                 if (part.slotHash != 0u) {
                                     entry.childSlots.push_back(part.slotHash);
                                 }
+                                if (part.itemHash != 0u) {
+                                    entry.childItems.push_back(part.itemHash);
+                                }
                             }
                         }
 

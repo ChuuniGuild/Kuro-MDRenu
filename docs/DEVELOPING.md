@@ -1,13 +1,13 @@
-# Kuro MDRenu Developer Guide (v0.2.3)
+# Kuro MDRenu Developer Guide (v0.2.4)
 
-Kuro MDRenu is the **single-ASI VISE v0.6.0 (C ABI 1.7, backward-compatible with v0.5.2 ABI 1.6, v0.5.0 ABI 1.5, and v0.3.2 / v0.4.0 ABI 1.1) base** for all future Americas / Sun VIulcan mods. New features should be added as static modules linked into `KuroMDRenu.asi` rather than shipping separate ASIs with competing ticks, hotkeys, overlays, or hooks.
+Kuro MDRenu is the **single-ASI VISE v1.2.2 (C ABI 1.11, backward-compatible with v0.3.2–v1.2.2 ABI 1.1–1.11) base** for all future Americas / Sun VIulcan mods. New features should be added as static modules linked into `KuroMDRenu.asi` rather than shipping separate ASIs with competing ticks, hotkeys, overlays, or hooks.
 
 ---
 
 ## 1. Architecture & Module Boundaries
 
 ```text
-KuroMDRenu.asi (single VISE v0.6.0/v0.5.2/v0.5.0/v0.4.0/v0.3.2 DLL, zero ViceHook or vise_core.dll static import)
+KuroMDRenu.asi (single VISE v0.3.2–v1.2.2 DLL, zero ViceHook or vise_core.dll static import)
 ├── src/main.cpp          Single VISE_PLUGIN_ENTRY / SHUTDOWN / onScriptTick
 ├── src/overlay.cpp       Double-buffered Win32/GDI overlay + bottom-center toast pill
 ├── kuro_core (STATIC)
@@ -15,11 +15,11 @@ KuroMDRenu.asi (single VISE v0.6.0/v0.5.2/v0.5.0/v0.4.0/v0.3.2 DLL, zero ViceHoo
 │   ├── target_image.*    9-tier split target identity (core, CameraFix, Unlock/Bank/Poll, CameraDiag, VehDiag, VehReg, PaynSprayObs, ScriptVM, PlateCompat)
 │   ├── coexistence.*     Kuro slot + legacy PCV2 v2 / CFX1 v1 slots + module checks
 │   ├── config.*          Unified KuroMDRenu.ini strict parser, surgical toggle saver + 1 Hz watcher, .vise-hot plugin dir resolver
-│   ├── menu_model.*      UI state machine (Home, Criminal, Focus, PC2, No Forced Cam, Tools/Unlocks, DevMode Saved Vehicles + subpages, DevMode Cyberpunk WIP)
+│   ├── menu_model.*      UI state machine (Home, Focus, PC2, No Forced Cam, Saved Vehicles + subpages, Tools/Unlocks, DevMode Cyberpunk WIP; Criminal & Restricted Areas commented out while redundant with VISE)
 │   ├── game_bridge.*     FeatureService + Story Lock + DevMode gating + IIntegratedSubmodules
 │   ├── vise_game.cpp     Lazy-probed VISE bridge for Story/Criminal/Focus/Hotwire
 │   ├── unlocks.*         Cleanroom g_unlock_mgr + 4-tier BuckMe direct CInventory tx + poll table
-│   ├── saved_vehicles/*  Separate Kuro vehicle store (plugins\KuroSavedVehicles\vehicles.json), async VISE::_CREATE_VEHICLE spawner, isolated 5-anchor plate_compat
+│   ├── saved_vehicles/*  Kerosene v0.14.1 1:1 garage store (plugins\KuroSavedVehicles\vehicles_saved.ini), embedded vehicle/kit/slot tables, CVehicleModComponent reader + kit-free addPart, async VISE::_CREATE_VEHICLE spawner + Put On This Vehicle applier, isolated 5-anchor plate_compat
 │   ├── vehicle_diag.*    Read-only DevMode vehicle/storage/mods/KeysObj snapshot dumper
 │   ├── vehicle_reg.*     Shared vehicle-registration helpers (ItemDB, eligibility, slot/stored-state helpers) for active Method_155 paths (Forced button/runtime retired)
 │   ├── vehicle_reg_pns.* Live Register Current Car path (script VM 0x03DE1F10 -> gamemodes.story000::func_3B079C)
@@ -27,13 +27,15 @@ KuroMDRenu.asi (single VISE v0.6.0/v0.5.2/v0.5.0/v0.4.0/v0.3.2 DLL, zero ViceHoo
 │   ├── paynspray_diag.*  Read-only DevMode Pay 'n' Spray 65k surgical ring + 96B def sample formatter
 │   ├── camera_diag.*     DevMode camera state dumper + -10s..+10s auto-grabbing rolling call/window diff tracer
 │   ├── integration.*     PlayerControlHost + CameraFix status/scope adapters
-│   ├── input.*           Foreground-gated menu, hotwire (L), camera dump (O), and observer (F8) edge poller
-│   ├── input_guard.*     Host GetAsyncKeyState IAT guard + Esc latch + VISE XInput mask
+│   ├── input.*           Foreground-gated menu (Esc/Backspace back), hotwire (L), main active combat trace (O), and optional trace hotkeys (default NONE) edge poller
+│   ├── input_guard.*     Host GetAsyncKeyState IAT guard + Esc/Backspace latch + PAD Pause suppression + VISE XInput mask
 │   ├── loader_guard.*    Process-scoped Kuro single-instance slot
 │   └── overlay_policy.*  Pure testable top-left geometry + toast geometry + generation/invalidation policy
 ├── pc2_core (STATIC)     PlayerControl V2.1 (ragdoll, vehicle, Hold/Toggle activate, KVP1 priority, handoff, 24 natives)
 ├── cf_core (STATIC)      CameraFix v0.1 (policy, lock-free ring, x64 atomic detour, 10 camera/cutscene natives)
-└── pt_core (STATIC)      PhoneTrace V3 (DevMode-only opt-in 3-hook host-managed VISE tracer H01/H06/H13, exact-arity stubs, observe-only KuroPhoneTail.txt; skipped completely when DevMode = false); live Goal-Context Do Not Disturb (zero hooks, official MISC goal context 0x61C1B6BF, auto-persisted `[General] phoneDnd`) lives in kuro_core (`src/dnd/`)
+├── pt_core (STATIC)      PhoneTrace V3 (DevMode + phoneTraceEnabled INI-only opt-in 3-hook host-managed VISE tracer H01/H06/H13, exact-arity stubs, observe-only KuroPhoneTail.txt; skipped completely when DevMode = false or phoneTraceEnabled = false, and tears down to full dormancy on live reload); live Goal-Context Do Not Disturb (zero hooks, official MISC goal context 0x61C1B6BF, auto-persisted `[General] phoneDnd`) lives in kuro_core (`src/dnd/`)
+├── ct_core (STATIC)      Combat Trace Finder V2 (DevMode-only opt-in 10-hook host-managed VISE forced-melee tracer C01..C10, exact-arity stubs, 4096-slot ring + 250 ms transition throttle, 4 Hz script snapshots with gun/melee/unarmed + ped/veh tagging & Kerosene player restriction telemetry, `-5s..+5s` auto-grab KuroCombatAuto_*_<wpn>_<tgt>.txt + `-10s..+15s` manual KuroCombatTrace_*.txt + KuroCombatTail.txt; tears down to full dormancy on live `DevMode = false` or `combatTraceEnabled = false` reload)
+└── ra_core (STATIC)      No Restricted Areas (upstream Kerosene v0.14.0 ported to VISE C ABI natives, 15 sig-resolved called routines + 35 x64 detours + 12 IsFriendly call-site patches, 0 collisions vs Kuro/VISE/ct_core/pt_core, dormant until enabled, Story Lock pass-through, safe two-phase teardown with DLL pin fallback)
 ```
 
 Design rule: keep business logic, state machines, config parsing, and policy pure inside static libraries (`kuro_core`, `pc2_core`, `cf_core`) behind narrow interfaces (`IGameBridge`, `pc2::IGameApi`, `cf::IGameBridge`, `IIntegratedSubmodules`) so every feature has fast offline unit + integration tests.
@@ -45,7 +47,7 @@ Design rule: keep business logic, state machines, config parsing, and policy pur
 1. **`VISE_PLUGIN_ENTRY`**:
    - Validate VISE ABI (`api.check()`), `unregister_tick`, and `script_tick` capability; fill plugin info.
    - Load `KuroMDRenu.ini` with strict parsing (falls back to compiled defaults (PlayerControl ON, CameraFix OFF) on missing/malformed file).
-   - Run `mm::locateAmericasImage()` (split target identity).
+   - Run `mm::locateAmericasImage(host)` (prefers VISE `host->target_image()` so liquor worm Native PC Renderer expanded mapped PE images resolve cleanly, with HUSTLER2 `.pcdata` and exact-stock `VirtualQuery` fallback).
    - Claim Kuro + legacy slots via `CoexistenceGuard::claimAtInit`. If another `KuroMDRenu` owns the process, stand down immediately with zero ticks and zero hooks.
    - Construct bridges **without probing natives** and register the single `onScriptTick` callback. **Never install detours in `VISE_PLUGIN_ENTRY`.**
 2. **First `onScriptTick`**:
@@ -70,16 +72,18 @@ Design rule: keep business logic, state machines, config parsing, and policy pur
 
 No C++ exception may ever cross `VISE_PLUGIN_ENTRY`, `onScriptTick`, or `VISE_PLUGIN_SHUTDOWN`.
 
-### VISE v0.6.0 Compatibility & Hot-Reload Notes
-- **C ABI 1.7 (`sdk/vise/vise.h`, `sdk/vise/vise.hpp`)** synced from VISE v0.6.0 (`read_log` / `"log_read"` capability). `VISE_PLUGIN_ENTRY` clamps `info->abi_minor = std::min(host->abi_minor, VISE_ABI_MINOR)` so the same binary negotiates ABI 1.7 on VISE v0.6.0, ABI 1.6 on VISE v0.5.2, ABI 1.5 on VISE v0.5.0, and ABI 1.1 on VISE v0.4.0 / v0.3.2.
-- **Dynamic Native Tracer bridge**: `src/paynspray_diag.cpp` resolves `vise_core_get_native_tracer_bridge` dynamically via `GetModuleHandleW(L"vise_core.dll")` + `GetProcAddress`, keeping **zero** static import of `vise_core.dll` so older hosts and `vise-sdk-host.exe` load cleanly (`native_tracer.hpp` ABI unchanged in v0.6.0).
-- **Hook-collision check (v0.6.0/v0.6.2)**: **0/61 RVA patch collisions** between VISE v0.6.x code-range detours and all 61 Kuro anchors (shared RVAs `0x03E95DE0`, `0x02EDE700`, `0x03338D40`, `0x03DE1F10`, and the 5 `plate_compat` RVAs are read/call-only in both VISE and Kuro). Never use VISE's `NearHook` helper for Kuro detours (clobbers `rdx`); Kuro currently uses its register-preserving `X64Detour` atomic near-relay (VISE ABI 1.6+ also adds host-managed `register_hook`/`unregister_hook` for future Windows x64 hooks).
-- **Native tracer restore note**: VISE v0.5.x's `ViseNativeTracerApiV1` exposes `is_enabled`/`set_enabled` without a filter/flag getter, and in live testing `trace_mods=1, dedup_ms=0` caused severe overhead with `game_hook_active=0`. The Pay 'n' Spray Observer therefore leaves the VISE native tracer **OFF** by default.
+### VISE v1.2.2 & liquor worm Native Compatibility Notes
+- **C ABI 1.11 (`sdk/vise/vise.h`, `sdk/vise/vise.hpp`)** synced from VISE v1.2.2. `VISE_PLUGIN_ENTRY` clamps `info->abi_minor = std::min(host->abi_minor, VISE_ABI_MINOR)` so the same binary negotiates ABI 1.11 on VISE v1.2.2 while remaining backward-compatible down to ABI 1.1.
+- **liquor worm Native PC Renderer expanded mapped PE images**: When VISE is loaded under liquor worm Native PC Renderer, liquor worm appends sections (`.pcdata` / `.pctext`) and leaves mapped `SizeOfImage > 0x0B06D000`, passing `(base, mapped_size)` via `vise_core_set_game_image`. Kuro queries `host->target_image()` first (falling back to HUSTLER2 `.pcdata` metadata verification during `VirtualQuery` scans), keeps `originalImageSize = 0x0B06D000` separate from `sizeOfImage`, and validates all six target-image consumers (`target_image`, `cf`, `ct_trace`, `pt_trace`, `ra_engine`, `kerosene_vmods`) against the shared corroborated identity while keeping strict `== 0x0B06D000` for uncorroborated scans.
+- **Dynamic Native Tracer bridge**: `src/paynspray_diag.cpp` resolves `vise_core_get_native_tracer_bridge` dynamically via `GetModuleHandleW(L"vise_core.dll")` + `GetProcAddress`, keeping **zero** static import of `vise_core.dll` so older hosts and `vise-sdk-host.exe` load cleanly.
+- **VISE v1.2.2 hook-collision hardening**: VISE v1.2.2 `native_items` can conditionally detour `0x00B1ED80` (`ItemDbFind`) and `0x01500390` (`UNLOCK_IS_UNLOCKED`). Kuro decouples the optional DevMode `UNLOCK_IS_UNLOCKED` poll observer (`unlockPollMatched`) from the 17 core Unlock/BankTx anchors (refusing fail-closed with a clear toast/log if `0x01500390` is occupied by a host/VISE jump) and verifies `0x00B1ED80` either by full 32B prologue or by recognized entry jump + intact `+16..+31` tail (Kuro never calls or detours `0x00B1ED80`). Zero other RVA detour collisions exist across all 61 anchors, 10 CombatTrace sites, 3 PhoneTrace sites, and 62 RA sites.
+- **Native tracer restore note**: VISE's `ViseNativeTracerApiV1` exposes `is_enabled`/`set_enabled` without a filter/flag getter, and in live testing `trace_mods=1, dedup_ms=0` caused severe overhead with `game_hook_active=0`. The Pay 'n' Spray Observer therefore leaves the VISE native tracer **OFF** by default.
 
 ### Live Diagnostic Capture Safety
 - Keep the VISE native tracer **OFF by default**; exceptional use requires verified `game_hook_active=1`, `trace_mods=0`, targeted allowlists, non-zero dedup, and a direct stop hotkey.
 - Filter noisy query hooks to positive/targeted matches (or drop them entirely) and isolate critical mutation hooks in a dedicated, generously sized lock-free ring (`65,536` events).
-- Provide a direct in-game arm/stop hotkey (`paynSprayObsKey = F8`, menu closed) and always report capture duration, retained event count, and dropped event count.
+- Gate every diagnostic trace behind both `DevMode = true` AND its own individual INI-only enable toggle (`combatTraceEnabled`, `cameraTraceEnabled`, `paynSprayTraceEnabled`, `phoneTraceEnabled`, `unlockTraceEnabled`, `vehicleDiagEnabled`, all default `false`) so disabled traces stay 100% hidden and run zero hooks, zero writer threads, and zero per-tick polling.
+- Assign `O` as the manual capture key for whichever trace is the current main active trace (`combatTraceKey = O`), and default all other non-active traces to `NONE` (`cameraDumpKey`, `paynSprayObsKey`, `phoneTraceKey`) so they never conflict with wrapper `F`-key debug controls; always report capture duration, retained event count, and dropped event count.
 - Any capture with non-zero drops or zero intended target calls is incomplete and must not be used to support absence or ordering-completeness claims.
 - Keep the smallest surgical hook set and preserve safe two-phase teardown; install once per DevMode session and flip an atomic `recording` gate on Start/Stop instead of installing/removing hooks on hot threads.
 - **Blind-RE / runtime gotchas**:
@@ -179,12 +183,12 @@ Run the full offline pipeline with:
 
 It executes in order:
 1. CMake configure + Release x64 build (`/W4 /WX /utf-8`, static CRT `/MT`).
-2. `kuro_tests.exe`, `pc2_tests.exe`, `cf_tests.exe`, `saved_vehicles_tests.exe`, `pt_tests.exe`, `dnd_tests.exe`, `kuro_tests.exe --check-ini KuroMDRenu.ini` (the shipped INI must strict-parse), and `ctest --output-on-failure` (6/6).
-3. `python tools\verify_native_map.py` (132 unique native IDs + `VISE::_SHOW_HINT` + `VISE::_CREATE_VEHICLE`, 61 unique anchors against target exe, PE identity, forbidden pattern scan; honors `KURO_NATIVE_MAP` and `KURO_TARGET_EXE`).
-4. `kuro_preview.exe` (renders all 7 menu page PNGs under `assets\`).
+2. `kuro_tests.exe`, `pc2_tests.exe`, `cf_tests.exe`, `saved_vehicles_tests.exe`, `pt_tests.exe`, `ct_tests.exe`, `dnd_tests.exe`, `ra_tests.exe`, `kuro_tests.exe --check-ini KuroMDRenu.ini` (the shipped INI must strict-parse), and `ctest --output-on-failure` (8/8).
+3. `python tools\verify_native_map.py` (147 unique native IDs + `VISE::_SHOW_HINT` + `VISE::_CREATE_VEHICLE`, 61 unique anchors + 10 CT V2 + 62 RA + Kerosene vmods sig against target exe, PE identity, forbidden pattern scan; honors `KURO_NATIVE_MAP` and `KURO_TARGET_EXE`).
+4. `kuro_preview.exe` (renders all 8 menu page PNGs under `assets\`).
 5. `vise-sdk-host.exe` smoke test (load, init, ticks, clean unload; honored via `VISE_SDK_HOST`).
 6. PE export/import verification (`vise_plugin_init`, `vise_plugin_shutdown`, zero `ViceHook` or `vise_core.dll` static import).
-7. Staging into `dist\KuroMDRenu-v0.2.3\` and packaging `dist\KuroMDRenu-v0.2.3.zip` with SHA-256 hashes in `BUILD-REPORT.md`.
+7. Staging into `dist\KuroMDRenu-v0.2.4\` and packaging `dist\KuroMDRenu-v0.2.4.zip` with SHA-256 hashes in `BUILD-REPORT.md`.
 
 ---
 
@@ -230,12 +234,16 @@ active Method_155 registration paths.
 
 Both actions are standard Tools & Unlocks rows. They share
 `checkGamePnsDestinationPreflight` (including [stale slot detection](DEV-PERSONAL-SLOT.md)),
-Story Lock, mutual exclusion, cross-path handle checks and the VM fault latch.
+`checkDetailedStoredStatePreflight`, Story Lock, mutual exclusion, cross-path
+handle checks, the VM fault latch, and post-commit `StoredVehicleState`
+refresh via `VEHICLE::_UPDATE_KEPT_VEHICLE_STATE` (`0x2D38D84FA78DE555`) with
+mandatory stored mod-array readback (`verifyStoredStatePersistence`).
 The locked-tracker path also requires empty slot 0 before removal and after
 [strip verification](DEV-TRACKER-REG.md). Both paths check the resulting
-inventory item and entity binding. Keep the legacy `NativeDev` diagnostic
-prefix. `shouldWriteGamePnsRegReport` requires DevMode and a before snapshot
-even for refused attempts. Changing DevMode must not cancel registration.
+inventory item, entity binding, and refreshed stored state. Keep the legacy
+`NativeDev` diagnostic prefix. `shouldWriteGamePnsRegReport` requires DevMode
+and a before snapshot even for refused attempts. Changing DevMode must not
+cancel registration.
 
 Live acceptance for `Register Current Car` and `Register High-End Car`
 requires a green personal-vehicle icon, personal garage treatment, and respawn

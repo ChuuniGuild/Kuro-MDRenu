@@ -7,9 +7,9 @@
 namespace mm {
 
 inline constexpr const char* kPluginName    = "Kuro MDRenu";
-inline constexpr const char* kPluginVersion = "0.2.3";
+inline constexpr const char* kPluginVersion = "0.2.4";
 inline constexpr const char* kPluginAuthor  = "Chuuni";
-inline constexpr const char* kBanner        = "Kuro MDRenu 0.2.3 (VISE)";
+inline constexpr const char* kBanner        = "Kuro MDRenu 0.2.4 (VISE)";
 
 // Target binary identity: Americas / Sun VIulcan 1.0.2.1 (Helios 4.2)
 inline constexpr const char* kExpectedExeSha256 =
@@ -21,9 +21,10 @@ inline constexpr uint64_t kPreferredImageBase  = 0x140000000ull;
 // Byte-verified 1.0.2.1 RVAs (VA - 0x140000000)
 // Core tier read-only globals:
 inline constexpr uint32_t kRvaTempManagerPtr    = 0x0A94B7A8u;  // StoryCharacterManager* global
-inline constexpr uint32_t kRvaActivePlayerPed   = 0x0AB56E38u;  // Active CPed* (0x140BF0840 & PLAYER_PED_ID)
-inline constexpr uint32_t kRvaPedPoolPtr        = 0x0ABB6918u;  // Ped pool descriptor (0x1451CCAF0)
-inline constexpr uint32_t kRvaMissionFlagByte   = 0x09E40E38u;  // uint8_t mission flag
+inline constexpr uint32_t kRvaActivePlayerPed      = 0x0AB56E38u;  // Active CPed* (0x140BF0840 & PLAYER_PED_ID)
+inline constexpr uint32_t kRvaPedPoolPtr           = 0x0ABB6918u;  // Ped pool descriptor (0x1451CCAF0)
+inline constexpr uint32_t kRvaMissionFlagByte      = 0x09E40E38u;  // uint8_t mission flag
+inline constexpr uint32_t kRvaActionCategoriesByte = 0x09E24F51u;  // uint8_t global _DISABLE/_REENABLE_PLAYER_ACTION_CATEGORIES byte (read-only)
 
 // Core tier code anchors (8 anchors):
 inline constexpr uint32_t kRvaTempResolver      = 0x01B36C20u;  // Read-only SwissTable lookup(key)
@@ -175,9 +176,17 @@ inline constexpr uint32_t kPedHandleIndexMask   = 0x1FFFFu;
 inline constexpr uint32_t kPedHandleGenMask     = 0xFFFE0000u;
 inline constexpr uint32_t kPedFlagGenMask       = 0x07FE0000u;
 
-// Verified VISE 1.0.2.1 native hashes (core subset)
-inline constexpr uint64_t kNatGetTempValue      = 0xDBC5FD94E329B1B7ull;
-inline constexpr uint64_t kNatSetTempValue      = 0x4FA3A918D3A62600ull;
+// Verified VISE 1.0.2.1 native hashes (core subset + DevMode Combat/Weapon snapshot subset)
+inline constexpr uint64_t kNatGetTempValue             = 0xDBC5FD94E329B1B7ull;
+inline constexpr uint64_t kNatSetTempValue             = 0x4FA3A918D3A62600ull;
+inline constexpr uint64_t kNatGetCurrentPedWeapon      = 0x465FE2ABC5781BB4ull;
+inline constexpr uint64_t kNatIsWeaponAGun             = 0x114246A28FA41D68ull;
+inline constexpr uint64_t kNatIsWeaponMeleeWeapon      = 0x2BDFBF256A6C7C23ull;
+inline constexpr uint64_t kNatGetWeaponTypeGroup       = 0xAE6600DA1235EB35ull;
+inline constexpr uint64_t kNatIsWeaponSelectionDis     = 0x1DCC2C16FEAFF6BFull;
+inline constexpr uint64_t kNatIsPlayerFreeAiming       = 0xB41E31626C906982ull;
+inline constexpr uint64_t kNatIsPedInMeleeCombat       = 0xE152AEA6B1DF64D3ull;
+inline constexpr uint64_t kNatGetInteriorFromEntity    = 0xA89B909E4BE89767ull;
 inline constexpr uint64_t kNatGetTempLevel      = 0x6FD083FFCF8D1155ull;
 inline constexpr uint64_t kNatGetTempCondition  = 0x8E7E5529D775CC9Full;
 inline constexpr uint64_t kNatIsTempLow         = 0x4C95611645602345ull;

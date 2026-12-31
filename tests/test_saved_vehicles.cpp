@@ -1,946 +1,582 @@
-#include "game_bridge.h"
-#include "menu_model.h"
-#include "saved_vehicles/plate_compat.h"
-#include "saved_vehicles/saved_vehicles.h"
-#include "target_image.h"
-
-#include <windows.h>
+#include "../src/saved_vehicles/kerosene_veh_data.h"
+#include "../src/saved_vehicles/kerosene_vmods.h"
+#include "../src/saved_vehicles/plate_compat.h"
+#include "../src/saved_vehicles/saved_vehicles.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
+#include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
 
-int g_passed = 0;
-int g_failed = 0;
+int g_checks   = 0;
+int g_failures = 0;
 
-#define CHECK(cond)                                                                                \
-    do {                                                                                           \
-        if (cond) {                                                                                \
-            ++g_passed;                                                                            \
-        } else {                                                                                   \
-            ++g_failed;                                                                            \
-            std::cerr << "FAIL [" << __FILE__ << ":" << __LINE__ << "] " << #cond << "\n";         \
-        }                                                                                          \
-    } while (false)
+#define CHECK(cond)                                                                      \
+    do {                                                                                 \
+        ++g_checks;                                                                      \
+        if (!(cond)) {                                                                   \
+            ++g_failures;                                                                \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
+        }                                                                                \
+    } while (0)
 
-std::filesystem::path makeTempDir(const std::wstring& suffix) {
-    wchar_t tmp[MAX_PATH]{};
-    GetTempPathW(MAX_PATH, tmp);
-    std::filesystem::path dir =
-        std::filesystem::path(tmp) / (L"kuro_saved_veh_test_" + suffix + L"_" + std::to_wstring(GetCurrentProcessId()));
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-    std::filesystem::create_directories(dir, ec);
-    return dir;
-}
+using kuro::EntityHandle16;
+using namespace kuro::saved_veh;
 
-class MockSavedVehicleOps final : public kuro::saved_veh::ISavedVehicleOps {
+// Deterministic mock implementing ISavedVehicleOps to verify Kerosene 1:1 capture,
+// kit/bodyless-preset restore, slot fitting + kit-free gameAdd fallback, loose parts,
+// dirt/plate restore, Spawn Vehicle, and Put On This Vehicle offline.
+class FakeSavedVehicleOps final : public ISavedVehicleOps {
 public:
-    bool captureCap      = true;
-    bool spawnCap        = true;
-    bool plateSupported  = true;
+    struct VehState {
+        uint64_t                   modelHash = 0u;
+        Vec3f                      pos{};
+        float                      heading   = 0.0f;
+        uint32_t                   kit       = 0u;
+        std::vector<uint32_t>      slotOrder{};
+        std::map<uint32_t, uint32_t> slotItems{};
+        std::vector<uint32_t>      fittedParts{};
+        float                      dirt      = 0.0f;
+        std::string                plateText{};
+        bool                       engineOn  = false;
+        bool                       mission   = false;
+    };
 
-    kuro::EntityHandle16 playerPed{0x1001u, 0x1u};
-    kuro::EntityHandle16 currentVeh{0x2001u, 0x2u};
-    kuro::EntityHandle16 preExistingVeh{};
-    kuro::EntityHandle16 spawnedVeh{0x3001u, 0x3u};
+    bool captureCap    = true;
+    bool spawnCap      = true;
+    bool vmodsCap      = true;
+    bool presetCap          = true;
+    bool plateCap           = true;
+    bool failNextPlateWrite = false;
 
-    uint64_t currentVehModel = 0xD5E6F7A812345678ull;
-    kuro::saved_veh::Vec3f anchorPos{100.0f, 200.0f, 10.0f};
-    float anchorHeading = 0.0f;
+    EntityHandle16 playerPed{1u, 1u};
+    EntityHandle16 playerVeh{};
+    std::map<uint64_t, VehState> vehicles;  // keyed by lo
+    std::unordered_map<uint64_t, bool> loadedModels;
 
-    std::vector<uint32_t> currentMods{0x11111111u, 0x22222222u, 0x33333333u};
-    uint32_t paintPrimary     = 0x11111111u;
-    uint32_t paintSecondary   = 0x22222222u;
-    uint32_t paintPearlescent = 0x99999999u;  // Not in currentMods -> must be zeroed!
-    uint32_t paintTertiary    = 0u;
-    int32_t  currentPlateType = 2;
-    std::string currentPlateText = " ku-ro 99 ";
-    float currentDirt         = 0.25f;
-    float currentInteriorDirt = 0.10f;
-    float currentEngineHealth = 0.85f;
-    float currentBodyHealth   = 0.90f;
-    float currentTankHealth   = 0.95f;
+    // Items refused by _ADD_MOD_ITEM_TO_VEHICLE (forces Kerosene gameAdd fallback!)
+    std::vector<uint32_t> nativeRefusedItems;
+    // Map item -> slot so mock addModItemNative / addPartsGameDirect updates slotItems too
+    std::unordered_map<uint32_t, uint32_t> itemToSlot;
 
-    // Spawn simulation controls
-    int  modelLoadAfterPolls    = 2;
-    int  modelPolls             = 0;
-    int  createBusyCount        = 1;
-    int  createCalls            = 0;
-    int32_t createRefuseCode    = 1;  // 1=ok, -1=refuse
-    bool spawnEntityAppears     = true;
-    bool recoverReturnsPreExist = false;
-    bool spawnedExists          = false;
-    kuro::saved_veh::Vec3f spawnedPos{};
-    std::vector<uint32_t> spawnedMods{0xAAAA0001u, 0xAAAA0002u, 0xAAAA0003u, 0xAAAA0004u,
-                                      0xAAAA0005u, 0xAAAA0006u, 0xAAAA0007u, 0xAAAA0008u,
-                                      0xAAAA0009u, 0xAAAA000Au};
-    int32_t spawnedPlateType    = 2;
-    uint32_t invalidSlotMod     = 0u;
-    bool failSetDirt            = false;
-    bool failSetEngineHealth    = false;
-    bool failSetLight           = false;
-    bool preExistingArrivesLate = false;
-    kuro::EntityHandle16 secondPreExistingVeh{};
-    bool dropAddMod             = false;
+    int createCalls       = 0;
+    int presetApplyCalls  = 0;
+    int nativeFitCalls    = 0;
+    int nativeRemoveCalls = 0;
+    int gameAddCalls      = 0;
+    uint32_t lastAppliedPreset = 0u;
+    uint64_t nextSpawnId  = 500u;
 
-    // Call counters & logs
-    int totalNativeCalls        = 0;
-    int requestModelCalls       = 0;
-    int releaseModelCalls       = 0;
-    int deleteEntityCalls       = 0;
-    kuro::EntityHandle16 lastDeleted{};
-    int removeCallsThisTick     = 0;
-    int addCallsThisTick        = 0;
-    int maxRemoveInOneTick      = 0;
-    int maxAddInOneTick         = 0;
-    int totalRemoveCalls        = 0;
-    int totalAddCalls           = 0;
-    int writePlateCalls         = 0;
-    std::string lastWrittenPlate{};
-    int engineOnCalls           = 0;
-    int setLightsCalls          = 0;
-
-    void resetPerTickCounters() noexcept {
-        removeCallsThisTick = 0;
-        addCallsThisTick    = 0;
-    }
+    void addVeh(EntityHandle16 h, VehState st) { vehicles[h.lo] = std::move(st); }
 
     void ensureProbed() noexcept override {}
     bool canCapture() const noexcept override { return captureCap; }
     bool canSpawn() const noexcept override { return spawnCap; }
-    bool plateTextSupported() const noexcept override { return plateSupported; }
+    bool vmodsSupported() const noexcept override { return vmodsCap; }
+    bool presetSupported() const noexcept override { return presetCap; }
+    bool plateTextSupported() const noexcept override { return plateCap; }
 
-    bool getPlayerPed(kuro::EntityHandle16& pedOut) override {
-        ++totalNativeCalls;
-        pedOut = playerPed;
-        return pedOut.valid();
-    }
-    bool getPedVehicle(const kuro::EntityHandle16& ped, kuro::EntityHandle16& vehOut) override {
-        ++totalNativeCalls;
+    bool getPlayerPed(EntityHandle16& pedOut) override { pedOut = playerPed; return pedOut.valid(); }
+    bool getPedVehicle(const EntityHandle16& ped, EntityHandle16& vehOut) override {
         if (ped != playerPed) return false;
-        vehOut = currentVeh;
+        vehOut = playerVeh;
         return vehOut.valid();
     }
-    bool doesEntityExist(const kuro::EntityHandle16& ent) override {
-        ++totalNativeCalls;
+    bool doesEntityExist(const EntityHandle16& ent) override {
         if (!ent.valid()) return false;
         if (ent == playerPed) return true;
-        if (ent == currentVeh) return true;
-        if (preExistingVeh.valid() && ent == preExistingVeh) return true;
-        if (secondPreExistingVeh.valid() && ent == secondPreExistingVeh) return true;
-        if (spawnedExists && ent == spawnedVeh) return true;
-        return false;
+        return vehicles.count(ent.lo) > 0u;
     }
-    bool getEntityModel(const kuro::EntityHandle16& ent, uint64_t& modelOut) override {
-        ++totalNativeCalls;
-        if (ent == currentVeh ||
-            (preExistingVeh.valid() && ent == preExistingVeh) ||
-            (secondPreExistingVeh.valid() && ent == secondPreExistingVeh) ||
-            (spawnedExists && ent == spawnedVeh)) {
-            modelOut = currentVehModel;
-            return true;
-        }
-        return false;
-    }
-    bool getEntityCoords(const kuro::EntityHandle16& ent, kuro::saved_veh::Vec3f& coordsOut) override {
-        ++totalNativeCalls;
-        if (ent == playerPed || ent == currentVeh) {
-            coordsOut = anchorPos;
-            return true;
-        }
-        if (preExistingVeh.valid() && ent == preExistingVeh) {
-            coordsOut = spawnedPos;
-            return true;
-        }
-        if (secondPreExistingVeh.valid() && ent == secondPreExistingVeh) {
-            coordsOut = spawnedPos;
-            return true;
-        }
-        if (spawnedExists && ent == spawnedVeh) {
-            coordsOut = spawnedPos;
-            return true;
-        }
-        return false;
-    }
-    bool getEntityHeading(const kuro::EntityHandle16&, float& headingRadOut) override {
-        ++totalNativeCalls;
-        headingRadOut = anchorHeading;
+    bool getEntityModel(const EntityHandle16& ent, uint64_t& modelOut) override {
+        auto it = vehicles.find(ent.lo);
+        if (it == vehicles.end()) return false;
+        modelOut = it->second.modelHash;
         return true;
     }
-    bool setEntityAsMissionEntity(const kuro::EntityHandle16&, bool, bool) override {
-        ++totalNativeCalls;
+    bool getEntityCoords(const EntityHandle16& ent, Vec3f& coordsOut) override {
+        if (ent == playerPed) { coordsOut = {10.0f, 20.0f, 5.0f}; return true; }
+        auto it = vehicles.find(ent.lo);
+        if (it == vehicles.end()) return false;
+        coordsOut = it->second.pos;
         return true;
     }
-    bool deleteEntityDeferred(const kuro::EntityHandle16& ent) override {
-        ++totalNativeCalls;
-        ++deleteEntityCalls;
-        lastDeleted = ent;
-        if (ent == spawnedVeh) spawnedExists = false;
+    bool getEntityHeading(const EntityHandle16& ent, float& headingRadOut) override {
+        if (ent == playerPed) { headingRadOut = 0.0f; return true; }
+        auto it = vehicles.find(ent.lo);
+        if (it == vehicles.end()) return false;
+        headingRadOut = it->second.heading;
         return true;
+    }
+    bool setEntityAsMissionEntity(const EntityHandle16& ent, bool, bool) override {
+        auto it = vehicles.find(ent.lo);
+        if (it == vehicles.end()) return false;
+        it->second.mission = true;
+        return true;
+    }
+    bool deleteEntityDeferred(const EntityHandle16& ent) override {
+        return vehicles.erase(ent.lo) > 0u;
     }
 
-    bool isModelValidVehicle(uint64_t modelHash) override {
-        ++totalNativeCalls;
-        return modelHash != 0u;
-    }
-    bool requestModel(uint64_t) override {
-        ++totalNativeCalls;
-        ++requestModelCalls;
-        return true;
-    }
-    bool hasModelLoaded(uint64_t) override {
-        ++totalNativeCalls;
-        ++modelPolls;
-        return modelPolls >= modelLoadAfterPolls;
-    }
-    bool setModelAsNoLongerNeeded(uint64_t) override {
-        ++totalNativeCalls;
-        ++releaseModelCalls;
-        return true;
-    }
-    bool requestCollisionAtCoord(kuro::saved_veh::Vec3f) override {
-        ++totalNativeCalls;
-        return true;
-    }
+    bool isModelValidVehicle(uint64_t modelHash) override { return modelHash != 0u; }
+    bool requestModel(uint64_t modelHash) override { loadedModels[modelHash] = true; return true; }
+    bool hasModelLoaded(uint64_t modelHash) override { return loadedModels[modelHash]; }
+    bool setModelAsNoLongerNeeded(uint64_t) override { return true; }
+    bool requestCollisionAtCoord(Vec3f) override { return true; }
 
-    int32_t createVehicleQueued(uint64_t, kuro::saved_veh::Vec3f pos, float) override {
-        ++totalNativeCalls;
+    int32_t createVehicleQueued(uint64_t modelHash, Vec3f pos, float headingRad) override {
         ++createCalls;
-        spawnedPos = pos;
-        if (createRefuseCode < 0) return -1;
-        if (createCalls <= createBusyCount) return 0;
-        if (spawnEntityAppears) spawnedExists = true;
+        EntityHandle16 h{nextSpawnId++, 1u};
+        VehState st{};
+        st.modelHash = modelHash;
+        st.pos       = pos;
+        st.heading   = headingRad;
+        st.kit       = 0xDE7B4163u;  // plain kit initially
+        st.slotOrder = {0xFDB508CBu, 0x96853611u, 0x975AC445u};
+        st.slotItems[0xFDB508CBu] = 0xAAAAAAAAu;  // default factory paint
+        st.slotItems[0x96853611u] = 0xBBBBBBBBu;  // factory secondary
+        st.slotItems[0x975AC445u] = 0xCCCCCCCCu;  // factory spoiler/rims to be stripped when saved as 0
+        st.fittedParts = {0xD4F4F125u, 0xAAAAAAAAu, 0xBBBBBBBBu, 0xCCCCCCCCu};
+        vehicles[h.lo] = std::move(st);
         return 1;
     }
 
-    bool getClosestVehicle(kuro::saved_veh::Vec3f pos, float, uint64_t, int32_t, kuro::EntityHandle16& vehOut) override {
-        ++totalNativeCalls;
-        if (recoverReturnsPreExist && preExistingVeh.valid()) {
-            spawnedPos = pos;
-            vehOut = preExistingVeh;
-            return true;
+    bool getClosestVehicle(Vec3f pos, float radius, uint64_t modelHash, int32_t, EntityHandle16& vehOut) override {
+        vehOut = {};
+        float best = radius + 1.0f;
+        for (const auto& [id, st] : vehicles) {
+            if (modelHash != 0u && st.modelHash != modelHash) continue;
+            const float dx = st.pos.x - pos.x;
+            const float dy = st.pos.y - pos.y;
+            const float dz = st.pos.z - pos.z;
+            const float d  = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (d <= radius && d < best) {
+                best   = d;
+                vehOut = {id, 1u};
+            }
         }
-        if (preExistingArrivesLate && modelPolls >= modelLoadAfterPolls && secondPreExistingVeh.valid()) {
-            spawnedPos = pos;
-            vehOut = secondPreExistingVeh;
-            return true;
-        }
-        if (spawnedExists) {
-            vehOut = spawnedVeh;
-            return true;
-        }
-        if (preExistingVeh.valid()) {
-            spawnedPos = pos;
-            vehOut = preExistingVeh;
-            return true;
-        }
-        return false;
+        return vehOut.valid();
     }
 
-    bool readModItems(const kuro::EntityHandle16& veh, std::vector<uint32_t>& modsOut) override {
-        ++totalNativeCalls;
-        if (veh == currentVeh) {
-            modsOut = currentMods;
-            return true;
-        }
-        if (spawnedExists && veh == spawnedVeh) {
-            modsOut = spawnedMods;
-            return true;
-        }
-        return false;
-    }
-    bool getCurrentModInSlot(const kuro::EntityHandle16&, uint32_t slotHash, uint32_t& itemOut) override {
-        ++totalNativeCalls;
-        if (slotHash == kuro::saved_veh::kSlotPaintPrimary)     { itemOut = paintPrimary; return true; }
-        if (slotHash == kuro::saved_veh::kSlotPaintSecondary)   { itemOut = paintSecondary; return true; }
-        if (slotHash == kuro::saved_veh::kSlotPaintPearlescent) { itemOut = paintPearlescent; return true; }
-        if (slotHash == kuro::saved_veh::kSlotPaintTertiary)    { itemOut = paintTertiary; return true; }
-        itemOut = 0u;
+    bool inspectVehicleKitAndSlots(const EntityHandle16& veh,
+                                   uint32_t& kitOut,
+                                   std::vector<uint32_t>& slotListOut) override {
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end() || !vmodsCap) return false;
+        kitOut      = it->second.kit;
+        slotListOut = it->second.slotOrder;
         return true;
     }
-    bool getModItemSlot(uint32_t itemHash, uint32_t& slotOut) override {
-        ++totalNativeCalls;
-        if (invalidSlotMod != 0u && itemHash == invalidSlotMod) {
-            slotOut = 0xFFFFFFFFu;
+
+    int64_t readSlotItem(const EntityHandle16& veh, uint32_t slotHash) override {
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return -1;
+        auto sit = it->second.slotItems.find(slotHash);
+        return (sit == it->second.slotItems.end()) ? 0 : static_cast<int64_t>(sit->second);
+    }
+
+    bool readFittedParts(const EntityHandle16& veh, std::vector<uint32_t>& partHashesOut) override {
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end() || !vmodsCap) return false;
+        partHashesOut = it->second.fittedParts;
+        return true;
+    }
+
+    bool addModItemNative(const EntityHandle16& veh, uint32_t itemHash) override {
+        ++nativeFitCalls;
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return false;
+        if (std::find(nativeRefusedItems.begin(), nativeRefusedItems.end(), itemHash) != nativeRefusedItems.end()) {
+            // Native runs cleanly but game ignores non-kit item!
             return true;
         }
-        slotOut = 0x12345678u;
-        return true;
-    }
-    bool isModInstalled(const kuro::EntityHandle16& veh, uint32_t itemHash) override {
-        ++totalNativeCalls;
-        const auto& vec = (veh == spawnedVeh) ? spawnedMods : currentMods;
-        return std::find(vec.begin(), vec.end(), itemHash) != vec.end();
-    }
-    bool addModItem(const kuro::EntityHandle16& veh, uint32_t itemHash) override {
-        ++totalNativeCalls;
-        ++totalAddCalls;
-        ++addCallsThisTick;
-        maxAddInOneTick = std::max(maxAddInOneTick, addCallsThisTick);
-        if (dropAddMod) return true;
-        if (veh == spawnedVeh && std::find(spawnedMods.begin(), spawnedMods.end(), itemHash) == spawnedMods.end()) {
-            spawnedMods.push_back(itemHash);
+        if (auto sl = itemToSlot.find(itemHash); sl != itemToSlot.end()) {
+            it->second.slotItems[sl->second] = itemHash;
         }
-        return true;
-    }
-    bool removeModItem(const kuro::EntityHandle16& veh, uint32_t itemHash) override {
-        ++totalNativeCalls;
-        ++totalRemoveCalls;
-        ++removeCallsThisTick;
-        maxRemoveInOneTick = std::max(maxRemoveInOneTick, removeCallsThisTick);
-        if (veh == spawnedVeh) {
-            spawnedMods.erase(std::remove(spawnedMods.begin(), spawnedMods.end(), itemHash), spawnedMods.end());
+        if (std::find(it->second.fittedParts.begin(), it->second.fittedParts.end(), itemHash) ==
+            it->second.fittedParts.end()) {
+            it->second.fittedParts.push_back(itemHash);
         }
         return true;
     }
 
-    bool getPlateType(const kuro::EntityHandle16& veh, int32_t& plateTypeOut) override {
-        ++totalNativeCalls;
-        plateTypeOut = (veh == spawnedVeh) ? spawnedPlateType : currentPlateType;
-        return true;
-    }
-    bool readPlateText(const kuro::EntityHandle16&, std::string& plateTextOut) override {
-        ++totalNativeCalls;
-        plateTextOut = currentPlateText;
-        return true;
-    }
-    bool writePlateText(const kuro::EntityHandle16&, std::string_view plateText) override {
-        ++totalNativeCalls;
-        ++writePlateCalls;
-        lastWrittenPlate = std::string(plateText);
+    bool removeModItemNative(const EntityHandle16& veh, uint32_t itemHash) override {
+        ++nativeRemoveCalls;
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return false;
+        for (auto& [sl, cur] : it->second.slotItems) {
+            if (cur == itemHash) cur = 0u;
+        }
+        auto& fp = it->second.fittedParts;
+        fp.erase(std::remove(fp.begin(), fp.end(), itemHash), fp.end());
         return true;
     }
 
-    bool getDirtLevel(const kuro::EntityHandle16&, float& out) override { ++totalNativeCalls; out = currentDirt; return true; }
-    bool setDirtLevel(const kuro::EntityHandle16&, float) override { ++totalNativeCalls; return !failSetDirt; }
-    bool getInteriorDirtLevel(const kuro::EntityHandle16&, float& out) override { ++totalNativeCalls; out = currentInteriorDirt; return true; }
-    bool setInteriorDirtLevel(const kuro::EntityHandle16&, float) override { ++totalNativeCalls; return true; }
-    bool getEngineHealth(const kuro::EntityHandle16&, float& out) override { ++totalNativeCalls; out = currentEngineHealth; return true; }
-    bool setEngineHealth(const kuro::EntityHandle16&, float) override { ++totalNativeCalls; return !failSetEngineHealth; }
-    bool getBodyHealth(const kuro::EntityHandle16&, float& out) override { ++totalNativeCalls; out = currentBodyHealth; return true; }
-    bool setBodyHealth(const kuro::EntityHandle16&, float) override { ++totalNativeCalls; return true; }
-    bool getPetrolTankHealth(const kuro::EntityHandle16&, float& out) override { ++totalNativeCalls; out = currentTankHealth; return true; }
-    bool setPetrolTankHealth(const kuro::EntityHandle16&, float) override { ++totalNativeCalls; return true; }
-
-    bool getLightsState(const kuro::EntityHandle16&, uint32_t groupHash, bool& onOut) override {
-        ++totalNativeCalls;
-        onOut = (groupHash == 0xC6A2C4F2u);
-        return true;
-    }
-    bool getLightsFlag(const kuro::EntityHandle16&, uint32_t, bool& flagOut) override {
-        ++totalNativeCalls;
-        flagOut = false;
-        return true;
-    }
-    bool setLightsState(const kuro::EntityHandle16&, uint32_t, bool) override {
-        ++totalNativeCalls;
-        ++setLightsCalls;
-        return !failSetLight;
+    int addPartsGameDirect(const EntityHandle16& veh, const std::vector<uint32_t>& itemHashes) override {
+        ++gameAddCalls;
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return 0;
+        int added = 0;
+        for (uint32_t h : itemHashes) {
+            if (auto sl = itemToSlot.find(h); sl != itemToSlot.end()) {
+                it->second.slotItems[sl->second] = h;
+            }
+            if (std::find(it->second.fittedParts.begin(), it->second.fittedParts.end(), h) ==
+                it->second.fittedParts.end()) {
+                it->second.fittedParts.push_back(h);
+            }
+            ++added;
+        }
+        return added;
     }
 
-    bool setVehicleEngineOn(const kuro::EntityHandle16&, bool, bool, bool) override {
-        ++totalNativeCalls;
-        ++engineOnCalls;
+    bool applyPresetByHash(const EntityHandle16& veh, uint32_t presetHash) override {
+        ++presetApplyCalls;
+        lastAppliedPreset = presetHash;
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return false;
+        // Simulate bodyless Stockade preset 0x526BC3A0 stripping body 0xD4F4F125!
+        if (presetHash == 0x526BC3A0u) {
+            it->second.kit = 0x9E5792E8u;
+            auto& fp = it->second.fittedParts;
+            fp.erase(std::remove(fp.begin(), fp.end(), 0xD4F4F125u), fp.end());
+            fp.push_back(0xA47C7007u);
+        }
+        return true;
+    }
+
+    bool readPlateText(const EntityHandle16& veh, std::string& plateTextOut) override {
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return false;
+        plateTextOut = it->second.plateText;
+        return true;
+    }
+    bool writePlateText(const EntityHandle16& veh, std::string_view plateText) override {
+        if (failNextPlateWrite) {
+            failNextPlateWrite = false;
+            return false;
+        }
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return false;
+        it->second.plateText = std::string(plateText);
+        return true;
+    }
+    bool getDirtLevel(const EntityHandle16& veh, float& dirtOut) override {
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return false;
+        dirtOut = it->second.dirt;
+        return true;
+    }
+    bool setDirtLevel(const EntityHandle16& veh, float dirt) override {
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return false;
+        it->second.dirt = dirt;
+        return true;
+    }
+    bool setVehicleEngineOn(const EntityHandle16& veh, bool value, bool, bool) override {
+        auto it = vehicles.find(veh.lo);
+        if (it == vehicles.end()) return false;
+        it->second.engineOn = value;
         return true;
     }
 };
 
-void testPureHelpersAndPlateSanitize() {
-    using namespace kuro::saved_veh;
-    CHECK(sanitizeSavedName("  My/Car\\Name:\"1\" \t\n ") == "MyCarName1");
-    CHECK(sanitizeSavedName("///\\\\\"") == "");
-    CHECK(sanitizeSavedName(std::string(100, 'A')).size() == kMaxSavedNameLen);
+void testEmbeddedDataAndPresets() {
+    CHECK(kVehicleModels.size() == 327u);
+    CHECK(kKnownModSlots.size() == 196u);
+    CHECK(kVehicleKitPresets.size() > 300u);
 
-    CHECK(sanitizePlateText("  ab-12 c!d?e  ") == "AB12 CDE");
-    CHECK(sanitizePlateText("1234567890") == "12345678");
-    CHECK(sanitizePlateText("   ---   ") == "");
+    const VehicleModelInfo* coq = findVehicleModelInfo(0x96F79E5E3405B7E9ull);
+    CHECK(coq != nullptr);
+    CHECK(std::string(coq->model) == "coquette4");
+    CHECK(std::string(coq->displayName) == "Coquette D10");
 
-    // Lossless 64-bit model hash with high bit set (precision > 53-bit double!)
-    const uint64_t highHash = 0xF123456789ABCDEFuLL;
-    const std::string formatted = formatModelHash64(highHash);
-    CHECK(formatted == "0xF123456789ABCDEF");
-    uint64_t parsed = 0u;
-    CHECK(parseModelHash64Hex(formatted, parsed) && parsed == highHash);
-    CHECK(!parseModelHash64Hex("0x0000000000000000", parsed));
-    CHECK(!parseModelHash64Hex("0x1234", parsed));
-    CHECK(!parseModelHash64Hex("1234567890ABCDEF", parsed));
-
-    // Placement matches VISE non-clone forward vector: (-sin(h)*dist, +cos(h)*dist, +1.0)
-    const Vec3f pCar = computeSpawnPosition({10.0f, 20.0f, 5.0f}, 0.0f, true);
-    CHECK(std::fabs(pCar.x - 10.0f) < 1e-4f);
-    CHECK(std::fabs(pCar.y - 29.0f) < 1e-4f);
-    CHECK(std::fabs(pCar.z - 6.0f) < 1e-4f);
-    const Vec3f pFoot = computeSpawnPosition({10.0f, 20.0f, 5.0f}, 0.0f, false);
-    CHECK(std::fabs(pFoot.y - 26.0f) < 1e-4f);
-
-    // Hot-reload path strips .vise-hot and stays separate from VISE's vise-menu-garage.json
-    const auto pHot = SavedVehicleStore::storeFilePath(L"C:\\Game\\plugins\\.vise-hot");
-    CHECK(pHot == std::filesystem::path(L"C:\\Game\\plugins\\KuroSavedVehicles\\vehicles.json"));
+    // Bodyless police presets (Stockade & Tempesta)
+    CHECK(isBodylessPreset(0x526BC3A0u));
+    CHECK(isBodylessPreset(0x6459677Bu));
+    CHECK(isBodylessPreset(0x691E2C3Bu));
+    CHECK(!isBodylessPreset(0x12345678u));
+    CHECK(shouldKeepBodyPart(0x526BC3A0u, 0xD4F4F125u));
+    CHECK(!shouldKeepBodyPart(0x526BC3A0u, 0xD7D5E0F2u));
+    CHECK(shouldKeepBodyPart(0x691E2C3Bu, 0x5CB36189u));
 }
 
-void testStoreJsonAndAtomicSafety() {
-    using namespace kuro::saved_veh;
-    const auto dir = makeTempDir(L"store");
-    const auto filePath = SavedVehicleStore::storeFilePath(dir);
+void testStoreIniRoundTripAndErrors() {
+    const auto tmpDir = std::filesystem::temp_directory_path() / L"kuro_sv_kerosene_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
 
     SavedVehicleStore store;
     std::string err;
-    CHECK(store.loadFromPluginDir(dir, err));
-    CHECK(store.isLoaded() && store.isWritable() && store.entries().empty());
+    CHECK(store.loadFromPluginDir(tmpDir, err));
+    CHECK(store.isLoaded() && store.isWritable());
+    CHECK(store.slotCount() == kStartSavedSlots);
+    CHECK(store.entries().empty());
 
     SavedVehicleEntry e{};
-    e.name             = "Drift Queen";
-    e.modelHash        = 0xFEDCBA9876543211ull;
-    e.modelName        = "0xFEDCBA9876543211";
-    e.primaryPaint     = 0x11111111u;
-    e.secondaryPaint   = 0x22222222u;
-    e.plateText        = "KURO 01";
-    e.plateType        = 3;
-    e.mods             = {0x11111111u, 0x22222222u, 0x33333333u};
-    e.lights           = {{0xC6A2C4F2u, true}, {0xE3A0BAC9u, false}};
-    e.dirt             = 0.125f;
-    e.interiorDirt     = 0.05f;
-    e.engineHealth     = 0.9f;
-    e.bodyHealth       = 0.8f;
-    e.tankHealth       = 1.0f;
+    e.name      = "Pink Coquette";
+    e.modelName = "coquette4";
+    e.modelHash = 0x96F79E5E3405B7E9ull;
+    e.kit       = 0xA547B790u;
+    e.preset    = 0x5D4BA9DEu;
+    e.dirt      = 0.25f;
+    e.slots     = {{0xFDB508CBu, 0x11223344u}, {0x975AC445u, 0u}};  // includes empty slot:0!
+    e.parts     = {0x11223344u, 0x778899AAu};
+    e.plateText = "KURO01";
 
     CHECK(store.put(e, false, err));
     CHECK(store.entries().size() == 1u);
-    CHECK(std::filesystem::exists(filePath));
+    CHECK(store.entries()[0].slotIndex == 1);
 
-    // Duplicate case-insensitive rejected without overwrite
-    SavedVehicleEntry dup = e;
-    dup.name = "drift queen";
-    CHECK(!store.put(dup, false, err));
-    CHECK(store.entries().size() == 1u);
-    // Allowed with overwrite=true
-    CHECK(store.put(dup, true, err));
-    CHECK(store.entries().size() == 1u && store.entries()[0].name == "drift queen");
+    // Duplicate name rejected when overwrite=false
+    CHECK(!store.put(e, false, err));
 
-    // Reload verifies exact 64-bit hash and fields
+    // Reload from disk and verify 1:1 round-trip
     SavedVehicleStore store2;
-    CHECK(store2.loadFromPluginDir(dir, err));
+    CHECK(store2.loadFromPluginDir(tmpDir, err));
     CHECK(store2.entries().size() == 1u);
-    CHECK(store2.entries()[0].modelHash == 0xFEDCBA9876543211ull);
-    CHECK(store2.entries()[0].plateText == "KURO 01");
-    CHECK(store2.entries()[0].mods.size() == 3u);
-    CHECK(store2.entries()[0].lights.size() == 2u);
+    const auto& got = store2.entries()[0];
+    CHECK(got.name == "Pink Coquette");
+    CHECK(got.modelName == "coquette4");
+    CHECK(got.modelHash == 0x96F79E5E3405B7E9ull);
+    CHECK(got.kit == 0xA547B790u && got.preset == 0x5D4BA9DEu);
+    CHECK(got.slots.size() == 2u && got.slots[0].item == 0x11223344u && got.slots[1].item == 0u);
+    CHECK(got.parts.size() == 2u && got.parts[1] == 0x778899AAu);
+    CHECK(got.plateText == "KURO01");
 
-    // Rename case-insensitive collision check
-    SavedVehicleEntry e2 = e;
-    e2.name = "Night Runner";
-    CHECK(store2.put(e2, false, err));
-    CHECK(!store2.rename("Night Runner", "DRIFT QUEEN", err));
-    CHECK(store2.rename("Night Runner", "Midnight Runner", err));
-    CHECK(store2.findByNameInsensitive("midnight runner") != nullptr);
-    // Backup file created on second commit
-    CHECK(std::filesystem::exists(filePath.wstring() + L".bak"));
+    // Kerosene 8-field line (no plateText field) also parses cleanly
+    SavedVehicleEntry k8{};
+    CHECK(decodeKeroseneSavedLine(
+        "My Lowline|lowline|0123456789ABCDEF|5542604E|00000000|-1.00|FDB508CB:1234,975AC445:0|1234,9999",
+        k8, err));
+    CHECK(k8.name == "My Lowline" && k8.kit == 0x5542604Eu && k8.dirt < 0.0f);
+    CHECK(k8.slots.size() == 2u && k8.slots[1].item == 0u);
+    CHECK(k8.parts.size() == 2u && k8.plateText.empty());
 
-    // Cap checks: >256 mods rejected, >64 lights rejected, >64 vehicles rejected
-    SavedVehicleEntry tooManyMods = e;
-    tooManyMods.name = "OverMod";
-    tooManyMods.mods.clear();
-    for (uint32_t i = 1u; i <= kMaxSavedMods + 1u; ++i) tooManyMods.mods.push_back(i);
-    CHECK(!store2.put(tooManyMods, false, err));
+    // Add More Slots +10 up to 200
+    int newCap = 0;
+    CHECK(store2.addMoreSlots(newCap, err) && newCap == 20);
+    CHECK(store2.rename("Pink Coquette", "Hot Pink Coquette", err));
+    CHECK(store2.findByNameInsensitive("hot pink coquette") != nullptr);
+    CHECK(store2.remove("hot pink coquette", err));
+    CHECK(store2.entries().empty());
 
-    SavedVehicleEntry tooManyLights = e;
-    tooManyLights.name = "OverLight";
-    tooManyLights.lights.clear();
-    for (uint32_t i = 1u; i <= kMaxSavedLights + 1u; ++i) tooManyLights.lights.push_back({i, true});
-    CHECK(!store2.put(tooManyLights, false, err));
-
-    // Parser limits & rejection tests
-    std::vector<SavedVehicleEntry> out;
-    CHECK(!SavedVehicleStore::decodeJson("{\"version\":2,\"vehicles\":[]}", out, err));
-    CHECK(!SavedVehicleStore::decodeJson("{\"version\":1,\"version\":1,\"vehicles\":[]}", out, err));  // dup key
-    CHECK(!SavedVehicleStore::decodeJson("[[[[[[[[[1]]]]]]]]]", out, err));                            // depth > 8
-    CHECK(!SavedVehicleStore::decodeJson("{\"version\":1,\"vehicles\":[]} trailing", out, err));       // trailing
-    // Unknown forward-compat field allowed
-    CHECK(SavedVehicleStore::decodeJson("{\"version\":1,\"future_flag\":true,\"vehicles\":[]}", out, err));
-
-    // Corrupt file on disk: preserved untouched and writable=false!
-    const std::string corruptPayload = "{ broken json ::: NOT TOUCHED";
+    // Malformed file fails closed and preserves existing bytes
+    const auto badPath = store2.filePath();
     {
-        std::ofstream ofs(filePath, std::ios::binary | std::ios::trunc);
-        ofs << corruptPayload;
+        std::ofstream f(badPath, std::ios::binary | std::ios::trunc);
+        f << "slot.1 = broken_no_pipes\n";
     }
-    SavedVehicleStore corruptStore;
-    CHECK(!corruptStore.loadFromPluginDir(dir, err));
-    CHECK(!corruptStore.isLoaded() && !corruptStore.isWritable());
-    CHECK(!corruptStore.put(e, true, err));
-    CHECK(!corruptStore.remove("drift queen", err));
-    // Verify original corrupt bytes still intact on disk
-    {
-        std::ifstream ifs(filePath, std::ios::binary);
-        std::string onDisk((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-        CHECK(onDisk == corruptPayload);
-    }
+    SavedVehicleStore badStore;
+    CHECK(!badStore.loadFromPluginDir(tmpDir, err));
+    CHECK(!badStore.isWritable());
+    CHECK(!badStore.put(e, false, err));
 
-    // 64-entry store limit
-    const auto capDir = makeTempDir(L"cap64");
-    SavedVehicleStore capStore;
-    CHECK(capStore.loadFromPluginDir(capDir, err));
-    for (std::size_t i = 0u; i < kMaxSavedVehicles; ++i) {
-        SavedVehicleEntry item = e;
-        item.name = "Slot " + std::to_string(i + 1u);
-        CHECK(capStore.put(item, false, err));
-    }
-    SavedVehicleEntry extra = e;
-    extra.name = "Slot 65";
-    CHECK(!capStore.put(extra, false, err));
-    CHECK(capStore.entries().size() == kMaxSavedVehicles);
-
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-    std::filesystem::remove_all(capDir, ec);
+    std::filesystem::remove_all(tmpDir, ec);
 }
 
-void testControllerCaptureSpawnAndSafety() {
-    using namespace kuro::saved_veh;
-    const auto dir = makeTempDir(L"ctrl");
+void testSpawnAndApplyToCurrentKerosenePipeline() {
+    const auto tmpDir = std::filesystem::temp_directory_path() / L"kuro_sv_pipeline_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
     SavedVehicleStore store;
     std::string err;
-    CHECK(store.loadFromPluginDir(dir, err));
+    CHECK(store.loadFromPluginDir(tmpDir, err));
 
-    MockSavedVehicleOps ops;
-    // Give current vehicle 10 mods to verify <=8-per-tick batching on BOTH removal (10) and add (10)!
-    ops.currentMods.clear();
-    for (uint32_t i = 0u; i < 10u; ++i) ops.currentMods.push_back(0x50000001u + i);
-    ops.paintPrimary     = 0x50000001u;
-    ops.paintSecondary   = 0x50000002u;
-    ops.paintPearlescent = 0xDEADBEEFu;  // Not in mods -> must become 0!
+    FakeSavedVehicleOps ops;
+    // Item -> slot map
+    ops.itemToSlot[0x11111111u] = 0xFDB508CBu;  // Primary paint (will be REFUSED by native -> tests gameAdd fallback!)
+    ops.itemToSlot[0x22222222u] = 0x96853611u;  // Secondary paint (accepted by native)
+    ops.nativeRefusedItems.push_back(0x11111111u);
+
+    // Put player in a custom Stockade with police kit + custom paint + empty slot + loose lightbar!
+    const uint64_t stockadeKey = 0x96F79E5E3405B7E9ull;  // reuse valid key
+    EntityHandle16 curVeh{100u, 1u};
+    FakeSavedVehicleOps::VehState src{};
+    src.modelHash = stockadeKey;
+    src.pos       = {0.0f, 0.0f, 0.0f};
+    src.kit       = 0x9E5792E8u;
+    src.slotOrder = {0xFDB508CBu, 0x96853611u, 0x975AC445u};
+    src.slotItems[0xFDB508CBu] = 0x11111111u;  // custom primary paint
+    src.slotItems[0x96853611u] = 0x22222222u;  // custom secondary paint
+    src.slotItems[0x975AC445u] = 0u;           // explicitly EMPTY slot
+    src.fittedParts = {0x11111111u, 0x22222222u, 0x77777777u};  // 0x77777777 = loose lightbar outside slots!
+    src.dirt        = 0.40f;
+    src.plateText   = "POLICE1";
+    ops.addVeh(curVeh, src);
+    ops.playerVeh = curVeh;
 
     SavedVehicleController ctrl(store, ops);
 
-    // Save current vehicle auto-named
-    std::string savedName, fb;
-    CHECK(ctrl.saveCurrentVehicleAutoNamed(savedName, fb));
-    CHECK(!savedName.empty() && fb.find("Saved vehicle: ") == 0u);
-    const auto* saved = store.findByNameInsensitive(savedName);
+    // 1. Capture -> Name prompt -> Commit
+    std::string suggested, fb, savedName;
+    CHECK(ctrl.beginCaptureForNamePrompt(suggested, fb));
+    CHECK(suggested == "Coquette D10");
+    CHECK(ctrl.commitPendingCaptureWithName("Custom Police", savedName, fb));
+    CHECK(savedName == "Custom Police");
+
+    // Verify captured 1:1 data
+    const auto* saved = store.findByNameInsensitive("Custom Police");
     CHECK(saved != nullptr);
-    if (saved) {
-        CHECK(saved->modelHash == ops.currentVehModel);
-        CHECK(saved->primaryPaint == 0x50000001u);
-        CHECK(saved->secondaryPaint == 0x50000002u);
-        CHECK(saved->pearlescentPaint == 0u);
-        CHECK(saved->plateText == "KURO 99");
-        CHECK(saved->mods.size() == 10u);
-        CHECK(saved->lights.size() == kCosmeticLightGroups.size());
-    }
+    CHECK(saved->kit == 0x9E5792E8u);
+    CHECK(saved->slots.size() == 3u && saved->slots[2].item == 0u);
+    CHECK(saved->parts.size() == 3u);
+    CHECK(saved->plateText == "POLICE1");
 
-    // Story Lock blocks spawn
-    CHECK(!ctrl.startSpawn(savedName, /*storyBlocked=*/true, 1000u, fb));
+    // Patch saved preset to bodyless Stockade preset 0x526BC3A0 to exercise applyKeepingBody too!
+    SavedVehicleEntry withPreset = *saved;
+    withPreset.preset = 0x526BC3A0u;
+    CHECK(store.put(withPreset, true, err));
+
+    // Move player on foot away from curVeh so spawn area is clear
+    ops.playerVeh = {};
+
+    // 2. Spawn Vehicle -> run state machine to completion
+    uint64_t t = 1000u;
+    CHECK(ctrl.startSpawn("Custom Police", /*storyBlocked=*/false, t, fb));
+    CHECK(ctrl.isBusy());
+
+    bool done = false, ok = false;
+    for (int step = 0; step < 80 && !done; ++step) {
+        t += 150u;
+        done = ctrl.tick(t, /*storyBlocked=*/false, ok, fb);
+    }
+    CHECK(done && ok);
     CHECK(!ctrl.isBusy());
+    CHECK(ops.createCalls == 1);
+    CHECK(ops.presetApplyCalls == 1 && ops.lastAppliedPreset == 0x526BC3A0u);
+    CHECK(ops.gameAddCalls >= 3);  // body keep + refused primary paint fallback + loose lightbar!
 
-    // Start happy-path spawn
-    CHECK(ctrl.startSpawn(savedName, /*storyBlocked=*/false, 1000u, fb));
-    CHECK(ctrl.isBusy() && ctrl.phase() == SpawnPhase::WaitingModel);
+    // Inspect the spawned vehicle (id 500)
+    const auto spawnedIt = ops.vehicles.find(500u);
+    CHECK(spawnedIt != ops.vehicles.end());
+    const auto& sp = spawnedIt->second;
+    CHECK(sp.slotItems.at(0xFDB508CBu) == 0x11111111u);  // paint restored via gameAdd fallback!
+    CHECK(sp.slotItems.at(0x96853611u) == 0x22222222u);  // secondary restored via native!
+    CHECK(sp.slotItems.at(0x975AC445u) == 0u);           // factory item stripped!
+    CHECK(std::find(sp.fittedParts.begin(), sp.fittedParts.end(), 0xD4F4F125u) != sp.fittedParts.end());  // body preserved!
+    CHECK(std::find(sp.fittedParts.begin(), sp.fittedParts.end(), 0x77777777u) != sp.fittedParts.end());  // loose part added!
+    CHECK(sp.plateText == "POLICE1");
+    CHECK(sp.engineOn);
 
-    bool ok = false;
-    bool done = false;
-    uint64_t nowMs = 1000u;
-    int settleChecks = 0;
-    for (int step = 0; step < 60 && !done; ++step) {
-        nowMs += 200u;
-        ops.resetPerTickCounters();
-        if (ctrl.phase() == SpawnPhase::SettlingModkit) {
-            CHECK(ops.totalRemoveCalls == 0);
-            ++settleChecks;
-        }
-        done = ctrl.tick(nowMs, false, ok, fb);
-    }
-    CHECK(done && ok);
-    CHECK(fb == "Spawned " + savedName);
-    CHECK(settleChecks == static_cast<int>(kModkitSettleTicks));  // 4-tick settle guard!
-    CHECK(ops.maxRemoveInOneTick <= static_cast<int>(kModsPerTickBatch));
-    CHECK(ops.maxAddInOneTick <= static_cast<int>(kModsPerTickBatch));
-    CHECK(ops.totalRemoveCalls == 10);
-    CHECK(ops.totalAddCalls == 10);
-    CHECK(ops.writePlateCalls == 1 && ops.lastWrittenPlate == "KURO 99");
-    CHECK(ops.engineOnCalls == 1);
-    {
-        kuro::EntityHandle16 afterVeh{};
-        CHECK(ops.getPedVehicle(ops.playerPed, afterVeh) && afterVeh == ops.currentVeh);  // No forced warp into spawned car!
-    }
-    CHECK(ops.setLightsCalls == static_cast<int>(kCosmeticLightGroups.size()));
-    CHECK(ops.releaseModelCalls == 1);
-    CHECK(ops.deleteEntityCalls == 0);
+    // 3. Put On This Vehicle (same model vs wrong model)
+    EntityHandle16 otherModelVeh{200u, 1u};
+    FakeSavedVehicleOps::VehState wrongSt{};
+    wrongSt.modelHash = 0x1234567890ABCDEFu;
+    ops.addVeh(otherModelVeh, wrongSt);
+    ops.playerVeh = otherModelVeh;
+    CHECK(!ctrl.startApplyToCurrent("Custom Police", false, t, fb));
+    CHECK(fb.find("another model") != std::string::npos);
 
-    // Multi-same-model pre-existing ambiguity test:
-    // Even with TWO pre-existing same-model vehicles near spawnPos, startSpawn fails closed
-    // IMMEDIATELY before requesting model, creating, mutating, or deleting either vehicle!
-    MockSavedVehicleOps ambOps;
-    ambOps.preExistingVeh         = {0x9999u, 0x9u};
-    ambOps.secondPreExistingVeh   = {0x999Au, 0x9u};
-    ambOps.recoverReturnsPreExist = true;
-    ambOps.spawnEntityAppears     = false;
-    SavedVehicleController ambCtrl(store, ambOps);
-    CHECK(!ambCtrl.startSpawn(savedName, false, 10000u, fb));
-    CHECK(!ambCtrl.isBusy());
-    CHECK(fb.find("ambiguous") != std::string::npos);
-    CHECK(ambOps.createCalls == 0);
-    CHECK(ambOps.deleteEntityCalls == 0);
-    CHECK(ambOps.totalRemoveCalls == 0 && ambOps.totalAddCalls == 0);
+    // Same model car -> Put On This Vehicle succeeds without spawning!
+    EntityHandle16 sameCar{201u, 1u};
+    FakeSavedVehicleOps::VehState plainSt{};
+    plainSt.modelHash = stockadeKey;
+    plainSt.kit       = 0xDE7B4163u;
+    plainSt.slotOrder = {0xFDB508CBu, 0x96853611u, 0x975AC445u};
+    plainSt.slotItems[0xFDB508CBu] = 0x99999999u;
+    plainSt.slotItems[0x96853611u] = 0x88888888u;
+    plainSt.slotItems[0x975AC445u] = 0x66666666u;
+    plainSt.fittedParts = {0xD4F4F125u, 0x99999999u, 0x88888888u, 0x66666666u};
+    ops.addVeh(sameCar, plainSt);
+    ops.playerVeh = sameCar;
 
-    // Late-arriving same-model vehicle during WaitingModel ALSO fails closed BEFORE createVehicleQueued!
-    MockSavedVehicleOps lateAmbOps;
-    lateAmbOps.secondPreExistingVeh   = {0x999Bu, 0x9u};
-    lateAmbOps.preExistingArrivesLate = true;
-    lateAmbOps.modelLoadAfterPolls    = 1;
-    SavedVehicleController lateAmbCtrl(store, lateAmbOps);
-    CHECK(lateAmbCtrl.startSpawn(savedName, false, 12000u, fb));
+    const int createsBefore = ops.createCalls;
+    CHECK(ctrl.startApplyToCurrent("Custom Police", false, t, fb));
     done = false;
     ok   = false;
-    nowMs = 12000u;
-    for (int step = 0; step < 20 && !done; ++step) {
-        nowMs += 150u;
-        done = lateAmbCtrl.tick(nowMs, false, ok, fb);
-    }
-    CHECK(done && !ok);
-    CHECK(fb.find("ambiguous") != std::string::npos);
-    CHECK(lateAmbOps.createCalls == 0);
-    CHECK(lateAmbOps.deleteEntityCalls == 0);
-    CHECK(lateAmbOps.releaseModelCalls == 1);
-
-    // Dirt / health / light setter failures trigger partialFailure:
-    for (int failKind = 0; failKind < 3; ++failKind) {
-        MockSavedVehicleOps setterOps;
-        setterOps.modelLoadAfterPolls = 1;
-        setterOps.createBusyCount     = 0;
-        if (failKind == 0) setterOps.failSetDirt         = true;
-        if (failKind == 1) setterOps.failSetEngineHealth = true;
-        if (failKind == 2) setterOps.failSetLight        = true;
-        SavedVehicleController setterCtrl(store, setterOps);
-        CHECK(setterCtrl.startSpawn(savedName, false, 15000u + static_cast<uint64_t>(failKind) * 1000u, fb));
-        done = false;
-        ok   = false;
-        nowMs = 15000u + static_cast<uint64_t>(failKind) * 1000u;
-        for (int step = 0; step < 80 && !done; ++step) {
-            nowMs += 200u;
-            done = setterCtrl.tick(nowMs, false, ok, fb);
-        }
-        CHECK(done && ok);
-        CHECK(fb.find("some customization could not be restored") != std::string::npos);
-        CHECK(setterOps.releaseModelCalls == 1);
-    }
-
-    // Capture-before-name-prompt + Rename collision test:
-    // Capture snapshot while in car, exit car BEFORE confirming name, verify saved snapshot intact!
-    MockSavedVehicleOps capOps;
-    capOps.currentPlateText = "SNAP 1";
-    SavedVehicleController capCtrl(store, capOps);
-    std::string suggested;
-    CHECK(capCtrl.beginCaptureForNamePrompt(suggested, fb));
-    CHECK(capCtrl.hasPendingCapture() && !suggested.empty());
-    // Simulate player exiting vehicle before pressing Confirm Save
-    capOps.currentVeh = {};
-    // Duplicate name rejected case-insensitively while keeping pendingCapture intact!
-    std::string dupOut;
-    CHECK(!capCtrl.commitPendingCaptureWithName(savedName, dupOut, fb));
-    CHECK(capCtrl.hasPendingCapture());
-    // Valid custom name commits the pre-captured snapshot even though player is now on foot!
-    std::string committedName;
-    CHECK(capCtrl.commitPendingCaptureWithName("My Custom Ride", committedName, fb));
-    CHECK(!capCtrl.hasPendingCapture() && committedName == "My Custom Ride");
-    const auto* customSaved = store.findByNameInsensitive("my custom ride");
-    CHECK(customSaved != nullptr && customSaved->plateText == "SNAP 1");
-    // Rename rejects case-insensitive collision and succeeds on valid new name
-    std::string renamedOut;
-    CHECK(!capCtrl.renameSavedVehicle("My Custom Ride", savedName, renamedOut, fb));
-    CHECK(capCtrl.renameSavedVehicle("My Custom Ride", "Street Beast", renamedOut, fb));
-    CHECK(renamedOut == "Street Beast" && store.findByNameInsensitive("street beast") != nullptr);
-    CHECK(store.findByNameInsensitive("My Custom Ride") == nullptr);
-
-    // Partial customization mismatch reports honestly instead of claiming exact restoration
-    MockSavedVehicleOps partOps;
-    partOps.modelLoadAfterPolls = 1;
-    partOps.createBusyCount     = 0;
-    partOps.dropAddMod          = true;  // Adds never stick -> verify fails after 4s
-    SavedVehicleController partCtrl(store, partOps);
-    CHECK(partCtrl.startSpawn(savedName, false, 20000u, fb));
-    done = false;
-    ok   = false;
-    nowMs = 20000u;
-    for (int step = 0; step < 200 && !done; ++step) {
-        nowMs += 200u;
-        done = partCtrl.tick(nowMs, false, ok, fb);
+    for (int step = 0; step < 80 && !done; ++step) {
+        t += 150u;
+        done = ctrl.tick(t, false, ok, fb);
     }
     CHECK(done && ok);
-    CHECK(fb.find("some customization could not be restored") != std::string::npos);
-    CHECK(partOps.releaseModelCalls == 1);
+    CHECK(ops.createCalls == createsBefore);  // zero spawns!
+    const auto& applied = ops.vehicles.at(201u);
+    CHECK(applied.slotItems.at(0xFDB508CBu) == 0x11111111u);
+    CHECK(applied.slotItems.at(0x96853611u) == 0x22222222u);
+    CHECK(applied.slotItems.at(0x975AC445u) == 0u);
+    CHECK(std::find(applied.fittedParts.begin(), applied.fittedParts.end(), 0x77777777u) != applied.fittedParts.end());
+    CHECK(applied.plateText == "POLICE1");
 
-    // Live cancel (ped changed) deletes verified newly-spawned vehicle & releases model once
-    MockSavedVehicleOps cancelOps;
-    cancelOps.modelLoadAfterPolls = 1;
-    cancelOps.createBusyCount     = 0;
-    SavedVehicleController cancelCtrl(store, cancelOps);
-    CHECK(cancelCtrl.startSpawn(savedName, false, 30000u, fb));
-    // Advance until RecoveringEntity recovers spawnedVeh
-    nowMs = 30000u;
-    for (int step = 0; step < 10 && cancelCtrl.phase() != SpawnPhase::SettlingModkit; ++step) {
-        nowMs += 150u;
-        (void)cancelCtrl.tick(nowMs, false, ok, fb);
+    // Story Lock blocks both spawn and apply
+    CHECK(!ctrl.startSpawn("Custom Police", /*storyBlocked=*/true, t, fb));
+    CHECK(!ctrl.startApplyToCurrent("Custom Police", /*storyBlocked=*/true, t, fb));
+
+    // Partial restoration warning MUST appear even when slots succeed (e.g., plate write fails)
+    ops.vehicles[201u].slotItems[0x96853611u] = 0x88888888u;  // force a real slot diff so attempted > 0
+    ops.plateCap = true;
+    ops.failNextPlateWrite = true;
+    CHECK(ctrl.startApplyToCurrent("Custom Police", /*storyBlocked=*/false, t, fb));
+    done = false;
+    ok   = false;
+    for (int step = 0; step < 80 && !done; ++step) {
+        t += 150u;
+        done = ctrl.tick(t, false, ok, fb);
     }
-    CHECK(cancelCtrl.phase() == SpawnPhase::SettlingModkit);
-    // Change player ped -> must cancel, delete newly-spawned car, release model once!
-    cancelOps.playerPed = {0x9001u, 0x1u};
-    nowMs += 150u;
-    CHECK(cancelCtrl.tick(nowMs, false, ok, fb) && !ok);
-    CHECK(cancelOps.deleteEntityCalls == 1 && cancelOps.lastDeleted == cancelOps.spawnedVeh);
-    CHECK(cancelOps.releaseModelCalls == 1);
+    CHECK(done && ok);
+    CHECK(fb.find("slots") != std::string::npos);
+    CHECK(fb.find("partial restore") != std::string::npos);
 
-    // Unload cancel invokes ZERO natives (safe inside VISE_PLUGIN_SHUTDOWN)
-    MockSavedVehicleOps unloadOps;
-    SavedVehicleController unloadCtrl(store, unloadOps);
-    CHECK(unloadCtrl.startSpawn(savedName, false, 40000u, fb));
-    const int beforeUnloadCalls = unloadOps.totalNativeCalls;
-    unloadCtrl.cancel("Plugin unloading", /*unloading=*/true);
-    CHECK(!unloadCtrl.isBusy());
-    CHECK(unloadOps.totalNativeCalls == beforeUnloadCalls);
+    std::filesystem::remove_all(tmpDir, ec);
+}
 
+void testStoreFilesystemErrorsFailClosed() {
+    const auto tmpDir = std::filesystem::temp_directory_path() / "kuro_sv_fserr_test";
     std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-}
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
 
-void testMenuPaginationAndStoryLockPolicy() {
-    struct DummyBridge final : kuro::IGameBridge {
-        kuro::StoryState story{true, false, false};
-        bool readStory(kuro::StoryState& out) override { out = story; return true; }
-        bool readCharacter(int, kuro::CharacterView&) override { return false; }
-        bool writeCharacter(int, int, float, bool, bool, int) override { return false; }
-        bool readFocus(bool&, float&) override { return false; }
-        bool chargeFocus(bool) override { return false; }
-    };
-    struct DummySubs final : kuro::IIntegratedSubmodules {
-        bool devMode = true;
-        kuro::SavedVehiclesView sv{};
-        int saveCalls = 0, commitCalls = 0, cancelCalls = 0, renameCalls = 0, spawnCalls = 0, overwriteCalls = 0, deleteCalls = 0;
-        std::string lastCommitName, lastRenameOld, lastRenameNew;
-        bool queryDevMode() const noexcept override { return devMode; }
-        kuro::PlayerControlView queryPlayerControlView() override { return {}; }
-        bool togglePlayerControl(std::string&) override { return false; }
-        bool togglePlayerControlVehicle(std::string&) override { return false; }
-        bool togglePlayerControlReleaseMode(std::string&) override { return false; }
-        kuro::CameraFixView queryCameraFixView(bool, bool) override { return {}; }
-        bool toggleCameraFix(std::string&) override { return false; }
-        bool toggleCameraFixSuppressVehicle(std::string&) override { return false; }
-        bool toggleCameraFixExitCinematics(std::string&) override { return false; }
-        bool toggleCameraFixDiagnostics(std::string&) override { return false; }
-        void onStoryLockChanged(bool) override {}
-        bool reloadUnifiedConfig(std::string&) override { return false; }
-        kuro::SavedVehiclesView querySavedVehiclesView() override { return sv; }
-        bool beginSaveVehicleCapture(std::string& sug, std::string& fb) override { ++saveCalls; sug = "Car #11"; fb = "Captured"; return true; }
-        bool commitSaveVehicleCapture(const std::string& chosen, std::string& out, std::string& fb) override {
-            ++commitCalls;
-            lastCommitName = chosen;
-            out = chosen;
-            fb = "Saved " + chosen;
-            return true;
-        }
-        void cancelSaveVehicleCapture() override { ++cancelCalls; }
-        bool renameSavedVehicle(const std::string& oldN, const std::string& newN, std::string& out, std::string& fb) override {
-            ++renameCalls;
-            lastRenameOld = oldN;
-            lastRenameNew = newN;
-            out = newN;
-            for (auto& e : sv.entries) {
-                if (e.name == oldN) e.name = newN;
-            }
-            fb = "Renamed to " + newN;
-            return true;
-        }
-        bool saveCurrentVehicle(std::string& n, std::string& fb) override { ++saveCalls; n = "Car #1"; fb = "Saved"; return true; }
-        bool spawnSavedVehicle(const std::string&, bool, std::string& fb) override { ++spawnCalls; fb = "Spawning"; return true; }
-        bool overwriteSavedVehicle(const std::string&, std::string& fb) override { ++overwriteCalls; fb = "Overwrote"; return true; }
-        bool deleteSavedVehicle(const std::string&, std::string& fb) override { ++deleteCalls; fb = "Deleted"; return true; }
-    };
+    // 1. Non-absence Win32 path error (ERROR_INVALID_NAME from illegal '?' char) must fail closed
+    {
+        SavedVehicleStore store;
+        std::string err;
+        int newCount = 0;
+        const auto badPath = tmpDir / "bad?name.ini";
+        CHECK(!store.loadFromFile(badPath, err));
+        CHECK(!store.isLoaded());
+        CHECK(!store.isWritable());
+        CHECK(!err.empty());
 
-    DummyBridge bridge;
-    DummySubs subs;
-    subs.sv.loaded = true;
-    subs.sv.writable = true;
-    subs.sv.captureReady = true;
-    subs.sv.spawnReady = true;
-    subs.sv.inVehicle = true;
-    for (int i = 1; i <= 10; ++i) {
-        subs.sv.entries.push_back({"Car #" + std::to_string(i), "0x1", "PLT" + std::to_string(i), 5u, 2u});
+        SavedVehicleEntry e{};
+        e.name      = "Should Fail";
+        e.modelName = "banshee";
+        e.modelHash = 0x1122334455667788ull;
+        CHECK(!store.put(e, true, err));
+        CHECK(!store.addMoreSlots(newCount, err));
     }
 
-    kuro::FeatureService svc(bridge, &subs);
-    kuro::MenuModel model;
-    model.open = true;
-
-    // DevMode OFF: Home hides Saved Vehicles, SavedVehicles* pages bounce back to Home,
-    // and mutating Saved Vehicles actions fail closed with a DevMode message.
-    subs.devMode = false;
-    model.page = kuro::Page::Home;
-    model.rebuild(svc.snapshot());
-    for (const auto& r : model.rows) {
-        CHECK(r.label != "Saved Vehicles");
+    // 2. Directory at target INI path must fail closed and refuse writes
+    {
+        const auto dirAsFile = tmpDir / "vehicles_saved.ini";
+        std::filesystem::create_directories(dirAsFile, ec);
+        SavedVehicleStore store;
+        std::string err;
+        int newCount = 0;
+        CHECK(!store.loadFromFile(dirAsFile, err));
+        CHECK(!store.isLoaded());
+        CHECK(!store.isWritable());
+        CHECK(!store.addMoreSlots(newCount, err));
     }
-    for (const kuro::Page p : {kuro::Page::SavedVehicles, kuro::Page::SavedVehicleDetail,
-                               kuro::Page::SavedVehicleNamePrompt, kuro::Page::SavedVehicleDeleteConfirm}) {
-        model.page = p;
-        model.namePromptMode = kuro::NamePromptMode::SaveNew;
-        model.rebuild(svc.snapshot());
-        CHECK(model.page == kuro::Page::Home);
-        CHECK(model.namePromptMode == kuro::NamePromptMode::None);
-    }
-    svc.apply({kuro::ActionType::SaveCurrentVehicle, 0, -1, 0, 0.0f, {}}, model);
-    CHECK(subs.saveCalls == 0 && model.feedback.find("DevMode") != std::string::npos);
-    svc.apply({kuro::ActionType::CommitSavedVehicleName, 0, -1, 0, 0.0f, "Street Racer"}, model);
-    CHECK(subs.commitCalls == 0 && subs.renameCalls == 0 && model.feedback.find("DevMode") != std::string::npos);
-    svc.apply({kuro::ActionType::SpawnSavedVehicle, 0, -1, 0, 0.0f, "Car #1"}, model);
-    CHECK(subs.spawnCalls == 0 && model.feedback.find("DevMode") != std::string::npos);
-    svc.apply({kuro::ActionType::OverwriteSavedVehicle, 0, -1, 0, 0.0f, "Car #1"}, model);
-    CHECK(subs.overwriteCalls == 0 && model.feedback.find("DevMode") != std::string::npos);
-    svc.apply({kuro::ActionType::ConfirmDeleteSavedVehicle, 0, -1, 0, 0.0f, "Car #1"}, model);
-    CHECK(subs.deleteCalls == 0 && model.feedback.find("DevMode") != std::string::npos);
-    // Cancel cleanup remains permitted even when DevMode is OFF.
-    model.namePromptMode = kuro::NamePromptMode::SaveNew;
-    svc.apply({kuro::ActionType::CancelSavedVehicleName, 0, -1, 0, 0.0f, {}}, model);
-    CHECK(subs.cancelCalls == 1 && model.namePromptMode == kuro::NamePromptMode::None);
 
-    // DevMode ON: Home shows Saved Vehicles with DevMode warning and pages work normally.
-    subs.devMode = true;
-    model.page = kuro::Page::Home;
-    model.rebuild(svc.snapshot());
-    bool foundSavedRow = false;
-    for (const auto& r : model.rows) {
-        if (r.label == "Saved Vehicles") {
-            foundSavedRow = true;
-            CHECK(r.detail.find(kuro::kDevModeWarning) != std::string::npos);
-        }
-    }
-    CHECK(foundSavedRow);
-
-    model.page = kuro::Page::SavedVehicles;
-    model.rebuild(svc.snapshot());
-    // Page 0: Save + 8 entries + Next Page = 10 rows (<= kMaxRows=12)
-    CHECK(model.rows.size() == 10u && model.rows.size() <= static_cast<std::size_t>(kuro::kMaxRows));
-    CHECK(model.rows[0].label == "Save Current Vehicle");
-    CHECK(model.rows[9].label == "Next Page >");
-
-    // Flip to Page 1 -> Save + 2 entries + Prev Page = 4 rows
-    model.selected = 9;
-    (void)model.handle({false, false, false, false, false, false, true});
-    model.rebuild(svc.snapshot());
-    CHECK(model.savedVehiclesPage == 1 && model.rows.size() == 4u);
-    CHECK(model.rows[3].label == "< Previous Page");
-
-    // Open detail page for Car #9 while Story Lock blocks (mission=true)
-    bridge.story.mission = true;
-    model.selected = 1;  // Car #9
-    (void)model.handle({false, false, false, false, false, false, true});
-    CHECK(model.page == kuro::Page::SavedVehicleDetail && model.selectedSavedVehicleName == "Car #9");
-    model.rebuild(svc.snapshot());
-    CHECK(model.rows.size() == 6u);
-    CHECK(model.rows[1].label == "Spawn Vehicle" && !model.rows[1].enabled);
-    CHECK(model.rows[2].label == "Overwrite With Current" && model.rows[2].enabled);
-    CHECK(model.rows[3].label == "Rename" && model.rows[3].enabled);
-    CHECK(model.rows[4].label == "Delete" && model.rows[4].enabled);
-
-    // FeatureService enforces Story Lock on SpawnSavedVehicle ONLY
-    svc.apply({kuro::ActionType::SpawnSavedVehicle, 0, -1, 0, 0.0f, "Car #9"}, model);
-    CHECK(subs.spawnCalls == 0);
-    // SaveCurrentVehicle captures and opens Page::SavedVehicleNamePrompt
-    svc.apply({kuro::ActionType::SaveCurrentVehicle, 0, -1, 0, 0.0f, {}}, model);
-    CHECK(subs.saveCalls == 1 && model.page == kuro::Page::SavedVehicleNamePrompt);
-    CHECK(model.namePromptMode == kuro::NamePromptMode::SaveNew && model.namePromptDraft == "Car #11");
-    model.rebuild(svc.snapshot());
-    CHECK(model.rows.size() == 7u && model.rows[1].label == "Confirm Save" && model.rows[1].enabled);
-    // Pick preset ("Street Racer") and confirm save
-    model.selected = 2;  // Preset Label
-    (void)model.handle({false, false, false, false, false, true, false});  // Right -> Street Racer
-    (void)model.handle({false, false, false, false, false, false, true});  // Enter -> apply preset
-    CHECK(model.namePromptDraft == "Street Racer");
-    model.rebuild(svc.snapshot());
-    model.selected = 1;  // Confirm Save
-    const auto commitAct = model.handle({false, false, false, false, false, false, true});
-    CHECK(commitAct.type == kuro::ActionType::CommitSavedVehicleName && commitAct.targetName == "Street Racer");
-    svc.apply(commitAct, model);
-    CHECK(subs.commitCalls == 1 && subs.lastCommitName == "Street Racer" && model.page == kuro::Page::SavedVehicles);
-
-    // Rename UX with case-insensitive collision check on Detail page
-    model.selectedSavedVehicleName = "Car #9";
-    model.page = kuro::Page::SavedVehicleDetail;
-    model.rebuild(svc.snapshot());
-    model.selected = 3;  // Rename
-    (void)model.handle({false, false, false, false, false, false, true});
-    CHECK(model.page == kuro::Page::SavedVehicleNamePrompt && model.namePromptMode == kuro::NamePromptMode::RenameExisting);
-    // Typing colliding name "car #1" disables Confirm Rename!
-    model.namePromptDraft = "car #1";
-    model.rebuild(svc.snapshot());
-    CHECK(model.rows[1].label == "Confirm Rename" && !model.rows[1].enabled);
-    // Non-colliding name enables Confirm Rename and applies rename
-    model.namePromptDraft = "Night Hawk";
-    model.rebuild(svc.snapshot());
-    CHECK(model.rows[1].enabled);
-    model.selected = 1;
-    const auto renAct = model.handle({false, false, false, false, false, false, true});
-    CHECK(renAct.type == kuro::ActionType::CommitSavedVehicleName && renAct.targetName == "Night Hawk");
-    svc.apply(renAct, model);
-    CHECK(subs.renameCalls == 1 && subs.lastRenameOld == "Car #9" && subs.lastRenameNew == "Night Hawk");
-    CHECK(model.page == kuro::Page::SavedVehicleDetail && model.selectedSavedVehicleName == "Night Hawk");
-
-    svc.apply({kuro::ActionType::OverwriteSavedVehicle, 0, -1, 0, 0.0f, "Night Hawk"}, model);
-    CHECK(subs.overwriteCalls == 1);
-
-    // Free roam allows SpawnSavedVehicle
-    bridge.story.mission = false;
-    svc.apply({kuro::ActionType::SpawnSavedVehicle, 0, -1, 0, 0.0f, "Night Hawk"}, model);
-    CHECK(subs.spawnCalls == 1);
-
-    // Delete confirm flow
-    model.rebuild(svc.snapshot());
-    model.selected = 4;  // Delete
-    (void)model.handle({false, false, false, false, false, false, true});
-    CHECK(model.page == kuro::Page::SavedVehicleDeleteConfirm);
-    model.rebuild(svc.snapshot());
-    CHECK(model.rows.size() == 3u && model.rows[1].label == "Confirm Delete");
-    model.selected = 1;
-    const auto delAct = model.handle({false, false, false, false, false, false, true});
-    CHECK(delAct.type == kuro::ActionType::ConfirmDeleteSavedVehicle && delAct.targetName == "Night Hawk");
-    svc.apply(delAct, model);
-    CHECK(subs.deleteCalls == 1 && model.page == kuro::Page::SavedVehicles);
-}
-
-void testPlateCompatSplitTargetTier() {
-    mm::PeIdentity goodPe{};
-    goodPe.valid       = true;
-    goodPe.machine     = 0x8664u;
-    goodPe.coffStamp   = mm::kExpectedCoffStamp;
-    goodPe.sizeOfImage = mm::kExpectedPeImageSize;
-
-    const auto missPlate = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 8u, 4u, 2u, 4u);
-    CHECK(missPlate.coreMatched && !missPlate.plateCompatMatched);
-    CHECK(missPlate.plateCompatVa(mm::kRvaPlateSetText) == 0u);
-    CHECK(!kuro::saved_veh::plateCompatAvailable(missPlate));
-
-    const auto fullPlate = mm::evaluateSplitTargetIdentity(goodPe, 0x140000000ull, 8u, 6u, 18u, 5u, 5u, 8u, 4u, 2u, 5u);
-    CHECK(fullPlate.coreMatched && fullPlate.plateCompatMatched);
-    CHECK(fullPlate.plateCompatVa(mm::kRvaPlateSetText) == 0x140000000ull + mm::kRvaPlateSetText);
-    // Synthetic unmapped imageBase must still be rejected by VirtualQuery executable-page guard.
-    CHECK(!kuro::saved_veh::plateCompatAvailable(fullPlate));
+    std::filesystem::remove_all(tmpDir, ec);
 }
 
 }  // namespace
 
 int main() {
-    testPureHelpersAndPlateSanitize();
-    testStoreJsonAndAtomicSafety();
-    testControllerCaptureSpawnAndSafety();
-    testMenuPaginationAndStoryLockPolicy();
-    testPlateCompatSplitTargetTier();
-
-    std::cout << "saved_vehicles_tests: " << g_passed << " passed, " << g_failed << " failed\n";
-    return g_failed == 0 ? 0 : 1;
+    testEmbeddedDataAndPresets();
+    testStoreIniRoundTripAndErrors();
+    testSpawnAndApplyToCurrentKerosenePipeline();
+    testStoreFilesystemErrorsFailClosed();
+    std::printf("saved_vehicles_tests: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
 }

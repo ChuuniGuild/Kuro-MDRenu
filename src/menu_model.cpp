@@ -78,6 +78,7 @@ const char* MenuModel::pageName(Page page) {
     case Page::Focus:                     return "Focus";
     case Page::PlayerControl:             return "PlayerControl";
     case Page::CameraFix:                 return "No Forced Cam";
+    case Page::RestrictedAreas:           return "Restricted Areas";
     case Page::SavedVehicles:             return "Saved Vehicles";
     case Page::SavedVehicleDetail:        return "Saved Vehicle";
     case Page::SavedVehicleNamePrompt:    return "Name Vehicle";
@@ -117,21 +118,19 @@ void MenuModel::rebuild(const FeatureView& view) {
     unlimitedFocus = view.unlimitedFocus;
 
     // Bounce back to Home if DevMode is off while viewing DevMode-only pages.
-    const bool onSavedVehPage =
-        page == Page::SavedVehicles || page == Page::SavedVehicleDetail ||
-        page == Page::SavedVehicleNamePrompt || page == Page::SavedVehicleDeleteConfirm;
-    if ((!view.devMode && onSavedVehPage) ||
-        ((!view.devMode || !kEnableLegacyDevDumps) && page == Page::CyberpunkWip)) {
-        if (onSavedVehPage) {
-            namePromptMode = NamePromptMode::None;
-            namePromptDraft.clear();
-            namePromptOriginalName.clear();
-        }
+    if ((!view.devMode || !kEnableLegacyDevDumps) && page == Page::CyberpunkWip) {
+        page = Page::Home;
+        selected = 0;
+    }
+    // Disabled (redundant with VISE): remove bounce below when uncommenting Criminal Profile / Restricted Areas.
+    if (page == Page::Criminal || page == Page::RestrictedAreas) {
         page = Page::Home;
         selected = 0;
     }
 
     if (page == Page::Home) {
+        // Disabled (redundant with VISE): uncomment to restore Criminal Profile.
+        /*
         std::string criminalValue = view.criminalAvailable ? "Available" : "Unavailable";
         std::string criminalDetail =
             "View or set each character's profile, exact score (-100..+10), and profile lock. Gated by Story Lock.";
@@ -148,6 +147,7 @@ void MenuModel::rebuild(const FeatureView& view) {
         rows.push_back({RowKind::Link, "Criminal Profile", criminalValue,
                         criminalDetail,
                         view.criminalAvailable, 0, ActionType::OpenPage, static_cast<int>(Page::Criminal)});
+        */
         rows.push_back({RowKind::Link, "Focus",
                         view.focusAvailable ? (view.unlimitedFocus ? "Unlimited: ON" : "Unlimited: OFF") : "Unavailable",
                         "Keep Focus topped up or refill now. Independent of Story Lock; respects story Focus unlock.",
@@ -162,19 +162,27 @@ void MenuModel::rebuild(const FeatureView& view) {
                             ? "Block forced vehicle slow-mo and combat killcams (default OFF). Gated by Story Lock."
                             : view.cameraFix.detail,
                         true, -1, ActionType::OpenPage, static_cast<int>(Page::CameraFix)});
-        if (view.devMode) {
+        // Disabled (redundant with VISE): uncomment to restore No Restricted Areas.
+        /*
+        {
+            const auto& ra = view.restrictedAreas;
+            rows.push_back({RowKind::Link, "Restricted Areas", ra.status,
+                            "Upstream Kerosene 0.14 No Restricted Areas (47 checks: Use Weapons, Attack Anyone, Spare Story Characters, Steal Cars). Default OFF; gated by Story Lock.",
+                            true, -1, ActionType::OpenPage, static_cast<int>(Page::RestrictedAreas)});
+        }
+        */
+        {
             const auto& sv = view.savedVehicles;
             std::string svVal;
             if (!sv.writable) {
                 svVal = "File Error";
             } else if (sv.spawnBusy) {
-                svVal = "Spawning...";
+                svVal = "Restoring...";
             } else {
-                svVal = std::to_string(sv.entries.size()) + " saved";
+                svVal = std::to_string(sv.entries.size()) + " / " + std::to_string(sv.slotCapacity);
             }
             rows.push_back({RowKind::Link, "Saved Vehicles", svVal,
-                            std::string("DevMode (WIP — paint jobs not yet reliably saved): save & respawn vehicles in Kuro's separate garage (plugins\\KuroSavedVehicles\\vehicles.json) without teleporting you in. Never touches game saves. Spawn is gated by Story Lock. ") +
-                                kDevModeWarning,
+                            "Kerosene 0.14 1:1 Saved Vehicles (plugins\\KuroSavedVehicles\\vehicles_saved.ini): saves model, kit, every mod/paint/wheel slot, loose parts & plate. Spawn or Put On This Vehicle. Never touches game saves.",
                             true, -1, ActionType::OpenPage, static_cast<int>(Page::SavedVehicles)});
         }
         {
@@ -197,7 +205,7 @@ void MenuModel::rebuild(const FeatureView& view) {
                             true, -1, ActionType::OpenPage, static_cast<int>(Page::CyberpunkWip)});
         }
         rows.push_back({RowKind::Toggle, "Story Lock", view.storyLock ? "ON" : "OFF",
-                        "ON (default, session-only): blocks No Forced Cam, Criminal Profile & Unlock writes during missions/cutscenes/unknown state. PlayerControl and Focus stay independent.",
+                        "ON (default, session-only): blocks No Forced Cam, Do Not Disturb, Saved Vehicle spawns/applies & Unlock writes during missions/cutscenes/unknown state. PlayerControl and Focus stay independent.",
                         true, -1, ActionType::ToggleStoryLock, 0});
         rows.push_back({RowKind::Action, "Reload Config", "KuroMDRenu.ini",
                         "Reload unified settings from KuroMDRenu.ini. Malformed files fail closed and never silently enable features.",
@@ -342,7 +350,7 @@ void MenuModel::rebuild(const FeatureView& view) {
             } else if (isRename) {
                 draftDet += "Press Enter on Confirm Rename to rename '" + namePromptOriginalName + "' atomically.";
             } else {
-                draftDet += "Vehicle snapshot is already captured; press Enter on Confirm Save to write to KuroSavedVehicles\\vehicles.json.";
+                draftDet += "Vehicle snapshot is already captured 1:1; press Enter on Confirm Save to write to KuroSavedVehicles\\vehicles_saved.ini.";
             }
             rows.push_back({RowKind::Info, "Vehicle Name", draftVal, draftDet,
                             true, -1, ActionType::None, 0});
@@ -358,8 +366,8 @@ void MenuModel::rebuild(const FeatureView& view) {
                             collides
                                 ? "A saved vehicle with that name already exists (case-insensitive)."
                                 : (isRename
-                                       ? "Renames the entry in plugins\\KuroSavedVehicles\\vehicles.json."
-                                       : "Saves the captured vehicle snapshot under this name."),
+                                       ? "Renames the entry in plugins\\KuroSavedVehicles\\vehicles_saved.ini."
+                                       : "Saves the captured 1:1 vehicle snapshot under this name."),
                             canConfirm, -1, ActionType::CommitSavedVehicleName, 0});
 
             rows.push_back({RowKind::Choice, "Preset Label",
@@ -404,13 +412,17 @@ void MenuModel::rebuild(const FeatureView& view) {
             page = Page::SavedVehicles;
             selected = 0;
         } else if (page == Page::SavedVehicleDetail) {
-            std::string infoVal = std::to_string(found->modCount) + " mods";
-            std::string infoDet = "Model: " + found->modelLabel;
+            std::string infoVal = std::to_string(found->slotCount) + " slots / " + std::to_string(found->partCount) + " parts";
+            std::string infoDet = "Slot #" + std::to_string(found->slotIndex) + " | Model: " + found->modelLabel;
+            if (found->kitHash != 0u) {
+                char kbuf[24]{};
+                std::snprintf(kbuf, sizeof(kbuf), " | Kit: 0x%08X", found->kitHash);
+                infoDet += kbuf;
+            }
             if (!found->plateText.empty()) {
                 infoDet += " | Plate: " + found->plateText;
             }
-            infoDet += " | Lights: " + std::to_string(found->lightCount) +
-                       ". Appearance, plate, dirt, health & cosmetic lights are restored; handling is not saved.";
+            infoDet += ". Kerosene 1:1 restore: mod kit, every paint/body/wheel/perf slot (with kit-free addPart fallback), loose parts & dirt.";
             rows.push_back({RowKind::Info, found->name, infoVal, infoDet,
                             true, -1, ActionType::None, 0});
 
@@ -418,7 +430,7 @@ void MenuModel::rebuild(const FeatureView& view) {
             if (view.storyBlocked) {
                 spawnVal = "Blocked";
             } else if (sv.spawnBusy) {
-                spawnVal = "Spawning...";
+                spawnVal = "Restoring...";
             } else if (!sv.spawnReady) {
                 spawnVal = "Unavailable";
             } else {
@@ -430,13 +442,28 @@ void MenuModel::rebuild(const FeatureView& view) {
                                 ? "Blocked by Story Lock (mission/cutscene/unknown). Toggle Story Lock OFF or enter free roam."
                                 : (!sv.spawnReady
                                        ? "VISE vehicle creator unavailable (requires VISE 0.6+ with vehicle creator active)."
-                                       : "Spawns a temporary mission copy ahead of you via VISE::_CREATE_VEHICLE (without warping you inside), restores mods/plate/dirt/health/lights, and leaves you in place. Never touches game saves."),
+                                       : "Spawns a temporary mission copy ahead of you via VISE::_CREATE_VEHICLE and restores its kit, every slot (paint, livery, wheels, body, performance), loose parts, dirt & plate 1:1. Never touches game saves."),
                             canSpawn, -1, ActionType::SpawnSavedVehicle, 0});
+
+            const bool sameModel = sv.inVehicle && sv.currentVehicleModelHash != 0u &&
+                                   sv.currentVehicleModelHash == found->modelHash;
+            std::string applyVal;
+            if (view.storyBlocked) applyVal = "Blocked";
+            else if (sv.spawnBusy) applyVal = "Restoring...";
+            else if (!sv.inVehicle) applyVal = "Enter car";
+            else if (!sameModel) applyVal = "Other model";
+            else applyVal = "Apply 1:1";
+            const bool canApply = !view.storyBlocked && !sv.spawnBusy && sameModel;
+            rows.push_back({RowKind::Action, "Put On This Vehicle", applyVal,
+                            sameModel
+                                ? "Applies this saved vehicle's 1:1 kit, paint, slots, loose parts, dirt & plate directly onto the car you are currently sitting in."
+                                : "Sit in a vehicle of the same model to apply these saved parts directly onto it without spawning a new car.",
+                            canApply, -1, ActionType::ApplySavedVehicleToCurrent, 0});
 
             const bool canOverwrite = sv.writable && sv.captureReady && !sv.spawnBusy;
             rows.push_back({RowKind::Action, "Overwrite With Current",
                             sv.writable ? (sv.inVehicle ? "Replace" : "Enter car") : "Locked",
-                            "Replaces this saved entry with the vehicle you are currently sitting in (writes Kuro's JSON only).",
+                            "Replaces this saved slot with the vehicle you are currently sitting in (writes KuroSavedVehicles\\vehicles_saved.ini only).",
                             canOverwrite, -1, ActionType::OverwriteSavedVehicle, 0});
 
             const bool canRename = sv.writable && !sv.spawnBusy;
@@ -448,7 +475,7 @@ void MenuModel::rebuild(const FeatureView& view) {
             const bool canDelete = sv.writable && !sv.spawnBusy;
             rows.push_back({RowKind::Action, "Delete",
                             sv.writable ? "Confirm..." : "Locked",
-                            "Remove this vehicle from plugins\\KuroSavedVehicles\\vehicles.json (asks confirmation first).",
+                            "Remove this vehicle from plugins\\KuroSavedVehicles\\vehicles_saved.ini (asks confirmation first).",
                             canDelete, -1, ActionType::OpenSavedVehicleDeleteConfirm, 0});
 
             rows.push_back({RowKind::Link, "Back to Saved Vehicles", "List",
@@ -461,7 +488,7 @@ void MenuModel::rebuild(const FeatureView& view) {
                             "Removes '" + found->name + "' from Kuro's separate saved vehicle file. Does not affect game saves.",
                             true, -1, ActionType::None, 0});
             rows.push_back({RowKind::Action, "Confirm Delete", "Remove",
-                            "Permanently delete '" + found->name + "' from plugins\\KuroSavedVehicles\\vehicles.json.",
+                            "Permanently delete '" + found->name + "' from plugins\\KuroSavedVehicles\\vehicles_saved.ini.",
                             sv.writable && !sv.spawnBusy, -1, ActionType::ConfirmDeleteSavedVehicle, 0});
             rows.push_back({RowKind::Link, "Cancel", "Keep car",
                             "Return to vehicle details without deleting.",
@@ -477,18 +504,18 @@ void MenuModel::rebuild(const FeatureView& view) {
         if (!sv.writable) {
             saveVal = "Unreadable";
         } else if (sv.spawnBusy) {
-            saveVal = "Spawning...";
+            saveVal = "Restoring...";
         } else if (!sv.captureReady) {
             saveVal = "Unavailable";
         } else if (!sv.inVehicle) {
             saveVal = "Enter vehicle";
         } else {
-            saveVal = "Save (" + std::to_string(sv.entries.size()) + "/64)";
+            saveVal = "Save (" + std::to_string(sv.entries.size()) + "/" + std::to_string(sv.slotCapacity) + ")";
         }
         const bool canSave = sv.writable && sv.captureReady && !sv.spawnBusy;
         rows.push_back({RowKind::Action, "Save Current Vehicle", saveVal,
                         sv.writable
-                            ? "Captures your current vehicle's model, mods, paints, plate, dirt, health & cosmetic lights, then opens the name prompt before saving to plugins\\KuroSavedVehicles\\vehicles.json. Handling is not saved."
+                            ? "Captures your current vehicle 1:1 (model, mod kit, every game slot including paint/premix/wheels/body/engine/lights, loose parts, dirt & plate), then opens the name prompt before saving to plugins\\KuroSavedVehicles\\vehicles_saved.ini."
                             : (sv.errorDetail.empty()
                                    ? "Saved vehicle file is unreadable; existing file preserved."
                                    : sv.errorDetail),
@@ -497,15 +524,15 @@ void MenuModel::rebuild(const FeatureView& view) {
         if (!sv.writable) {
             rows.push_back({RowKind::Info, "Garage File Error", "Preserved",
                             sv.errorDetail.empty()
-                                ? "Saved vehicle file is unreadable; existing file preserved. Repair or remove plugins\\KuroSavedVehicles\\vehicles.json."
+                                ? "Saved vehicle file is unreadable; existing file preserved. Repair or remove plugins\\KuroSavedVehicles\\vehicles_saved.ini."
                                 : sv.errorDetail,
                             true, -1, ActionType::None, 0});
         } else if (sv.entries.empty()) {
-            rows.push_back({RowKind::Info, "No Saved Vehicles", "0 / 64",
-                            "Sit in a vehicle and press Enter on Save Current Vehicle. Stored separately from VISE and game saves.",
+            rows.push_back({RowKind::Info, "No Saved Vehicles", "0 / " + std::to_string(sv.slotCapacity),
+                            "Sit in a vehicle and press Enter on Save Current Vehicle: everything on it is saved 1:1 in plugins\\KuroSavedVehicles\\vehicles_saved.ini.",
                             true, -1, ActionType::None, 0});
         } else {
-            constexpr int kPerPage = 8;
+            constexpr int kPerPage = 7;
             const int totalEntries = static_cast<int>(sv.entries.size());
             const int totalPages   = (totalEntries + kPerPage - 1) / kPerPage;
             savedVehiclesPage = std::clamp(savedVehiclesPage, 0, std::max(0, totalPages - 1));
@@ -513,11 +540,10 @@ void MenuModel::rebuild(const FeatureView& view) {
             const int endIdx   = std::min(totalEntries, startIdx + kPerPage);
             for (int idx = startIdx; idx < endIdx; ++idx) {
                 const auto& e = sv.entries[static_cast<std::size_t>(idx)];
-                const std::string val = e.plateText.empty()
-                    ? (std::to_string(e.modCount) + " mods")
-                    : (e.plateText + " | " + std::to_string(e.modCount) + " mods");
+                const std::string val = std::to_string(e.slotCount) + "s/" + std::to_string(e.partCount) + "p";
                 rows.push_back({RowKind::Action, e.name, val,
-                                "Model: " + e.modelLabel + " | Enter to Spawn, Overwrite, Rename, or Delete.",
+                                "Slot #" + std::to_string(e.slotIndex) + " | Model: " + e.modelLabel +
+                                    " | Enter to Spawn, Put On This Vehicle, Overwrite, Rename, or Delete.",
                                 true, idx, ActionType::OpenSavedVehicleDetail, 0});
             }
             if (totalPages > 1) {
@@ -535,6 +561,46 @@ void MenuModel::rebuild(const FeatureView& view) {
                 }
             }
         }
+        if (sv.writable && sv.slotCapacity < 200) {
+            rows.push_back({RowKind::Action, "Add More Slots",
+                            std::to_string(sv.slotCapacity) + " -> " + std::to_string(std::min(200, sv.slotCapacity + 10)),
+                            "Adds 10 more Saved Vehicle slots (up to 200 max), matching Kerosene's vehicles_saved.ini format.",
+                            !sv.spawnBusy, -1, ActionType::AddMoreSavedVehicleSlots, 0});
+        }
+        selected = std::min(selected, static_cast<int>(rows.size()) - 1);
+        return;
+    }
+
+    if (page == Page::RestrictedAreas) {
+        const auto& ra = view.restrictedAreas;
+        const bool canToggleRa = !ra.unavailable;
+        rows.push_back({RowKind::Toggle, "No Restricted Areas", ra.enabled ? "ON" : "OFF",
+                        canToggleRa
+                            ? "Lifts neighbourhood/interior limits on the player (47 checks from Kerosene 0.14): guns stay usable, no X crosshair, fight/shoot anyone, throw, steal cars nearby. Zero hooks until enabled; paused automatically by Story Lock."
+                            : ("Unavailable: " + (ra.why.empty() ? std::string("Americas 1.0.2.1 only") : ra.why)),
+                        canToggleRa, -1, ActionType::ToggleRestrictedAreas, 0});
+        rows.push_back({RowKind::Toggle, "Use Weapons", ra.useWeapons ? "ON" : "OFF",
+                        "Draw, aim, fire, and throw where the game normally holsters weapons (no forced holster, no X crosshair, quick equip & full-auto work).",
+                        canToggleRa, -1, ActionType::ToggleRestrictedUseWeapons, 0});
+        rows.push_back({RowKind::Toggle, "Attack Anyone", ra.attackAnyone ? "ON" : "OFF",
+                        "Allows shooting, fighting, and killing protected/friendly targets and mutes hurt friendly-scene peds. Off keeps game target protections.",
+                        canToggleRa, -1, ActionType::ToggleRestrictedAttackAnyone, 0});
+        rows.push_back({RowKind::Toggle, "Spare Story Characters", ra.spareStoryCharacters ? "ON" : "OFF",
+                        "Keeps the other protagonist (Jason/Lucia) and your player group protected so the story cannot end in Wasted.",
+                        canToggleRa, -1, ActionType::ToggleRestrictedSpareStory, 0});
+        rows.push_back({RowKind::Toggle, "Steal Cars", ra.stealCars ? "ON" : "OFF",
+                        "Lifts vehicle theft area bans (area bits 0x12 and 0x13) near story neighbourhoods.",
+                        canToggleRa, -1, ActionType::ToggleRestrictedStealCars, 0});
+        std::string stDetail = ra.unavailable
+            ? ("Unavailable: " + ra.why)
+            : (ra.blockedByStory
+                   ? "Paused by Story Lock (mission/cutscene/unknown); hooks stay pass-through until free roam or Story Lock OFF."
+                   : (ra.installed
+                          ? ("Hooks in place: " + std::to_string(ra.inPlace) + "/" + std::to_string(ra.total) +
+                             " checks, " + std::to_string(ra.lifts) + " answers lifted this session.")
+                          : "Dormant (0 hooks installed until No Restricted Areas is turned ON in free roam)."));
+        rows.push_back({RowKind::Info, "Status", ra.status, stDetail,
+                        true, -1, ActionType::None, 0});
         selected = std::min(selected, static_cast<int>(rows.size()) - 1);
         return;
     }
@@ -581,7 +647,7 @@ void MenuModel::rebuild(const FeatureView& view) {
             tu.unlockEngineReady && tu.unlockTableLoaded && tu.workshopsConfigured > 0u && !view.storyBlocked;
         rows.push_back({RowKind::Action, "Unlock Workshops", workshopVal,
                         tu.workshopsConfigured == 0u
-                            ? ((view.devMode && kEnableLegacyDevDumps)
+                            ? ((view.devMode && tu.unlockTraceEnabled)
                                    ? "Add captured workshop IDs to [Unlocks] workshopIds in KuroMDRenu.ini (use Record Unlock Polls below). Gated by Story Lock."
                                    : "Add captured workshop IDs to [Unlocks] workshopIds in KuroMDRenu.ini. Gated by Story Lock.")
                             : (view.storyBlocked
@@ -662,19 +728,24 @@ void MenuModel::rebuild(const FeatureView& view) {
                         tu.phoneDndArmed, -1, ActionType::TogglePhoneDnd, 0});
 
         if (view.devMode) {
-            if (kEnableLegacyDevDumps) {
+            if (tu.unlockTraceEnabled) {
+                const bool pollReady = tu.unlockPollReady || (!tu.unlockPollHostHooked && tu.unlockPollDetail.empty() && tu.unlockEngineReady);
                 std::string pollVal;
-                if (!tu.unlockEngineReady) {
-                    pollVal = "Unavailable";
-                } else if (tu.pollRecording) {
+                if (tu.pollRecording) {
                     pollVal = "Recording (" + std::to_string(tu.pollRemainingSec) + "s)";
+                } else if (tu.unlockPollHostHooked) {
+                    pollVal = "Hooked (VISE)";
+                } else if (!pollReady) {
+                    pollVal = "Unavailable";
                 } else {
                     pollVal = "Start 15s";
                 }
+                std::string pollDesc = tu.unlockPollHostHooked
+                    ? std::string("DevMode: UNLOCK_IS_UNLOCKED (0x01500390) is currently hooked by VISE/host; poll observer stays disabled fail-closed while Bank/Workshop unlocks stay active. ")
+                    : std::string("DevMode: opt-in read-only observer on UNLOCK_IS_UNLOCKED (0x01500390) for 15s; saves KuroUnlockPolls_*.txt next to INI and unhooks cleanly. ");
                 rows.push_back({RowKind::Action, "Record Unlock Polls", pollVal,
-                                std::string("DevMode: opt-in read-only observer on UNLOCK_IS_UNLOCKED (0x01500390) for 15s; saves KuroUnlockPolls_*.txt next to INI and unhooks cleanly. ") +
-                                    kDevModeWarning,
-                                tu.unlockEngineReady, -1, ActionType::ToggleUnlockPollRecord, 0});
+                                pollDesc + kDevModeWarning,
+                                pollReady, -1, ActionType::ToggleUnlockPollRecord, 0});
 
                 rows.push_back({RowKind::Action, "Dump Unlock Snapshot",
                                 tu.unlockEngineReady ? "Write .txt" : "Unavailable",
@@ -683,61 +754,108 @@ void MenuModel::rebuild(const FeatureView& view) {
                                 tu.unlockEngineReady, -1, ActionType::DumpUnlockSnapshot, 0});
             }
 
-            rows.push_back({RowKind::Action, "Dump Vehicle Info",
-                            "Write .txt",
-                            std::string("DevMode: read-only Dump v5 (property garages 0x7802A00F, vehicle_storage, entity item binding, owner, transport flag 77, item+0x44, StoredVehicleState refs & twin candidates) into KuroVehicleInfo_*.txt. ") +
-                                kDevModeWarning,
-                            true, -1, ActionType::DumpVehicleInfo, 0});
-
-            std::string pnsVal;
-            const std::string pnsKeyTag = tu.paynSprayObsKeyLabel.empty() ? "" : (" [" + tu.paynSprayObsKeyLabel + "]");
-            if (!tu.paynSprayObsReady) {
-                pnsVal = "Unavailable";
-            } else if (tu.paynSprayObsActive) {
-                pnsVal = "Stop" + pnsKeyTag + " (" + std::to_string(tu.paynSprayObsElapsedS) + "s / " +
-                         std::to_string(tu.paynSprayObsEvents) + " ev)";
-            } else {
-                pnsVal = "Start" + pnsKeyTag;
+            if (tu.vehicleDiagEnabled) {
+                rows.push_back({RowKind::Action, "Dump Vehicle Info",
+                                "Write .txt",
+                                std::string("DevMode: read-only Dump v5 (property garages 0x7802A00F, vehicle_storage, entity item binding, owner, transport flag 77, item+0x44, StoredVehicleState refs & twin candidates) into KuroVehicleInfo_*.txt. ") +
+                                    kDevModeWarning,
+                                true, -1, ActionType::DumpVehicleInfo, 0});
             }
-            const bool canPns = tu.paynSprayObsReady;
-            rows.push_back({RowKind::Action, "Pay 'n' Spray Observer",
-                            pnsVal,
-                            std::string("DevMode: 100% read-only surgical observer (zero writes, zero lag; VISE native tracer OFF). Press ") +
-                                (tu.paynSprayObsKeyLabel.empty() ? "Enter" : tu.paynSprayObsKeyLabel) +
-                                " once parked at Pay 'n' Spray to arm 5 tree-add/remove hooks (65k ring + loaded def dump), then press again to save KuroPaynSprayTrace_*.txt. " +
-                                kDevModeWarning,
-                            canPns, -1, ActionType::TogglePaynSprayObserver, 0});
 
-            const std::string ptKeyTag = tu.phoneTraceKeyLabel.empty() ? "" : (" [" + tu.phoneTraceKeyLabel + "]");
-            std::string ptGrabVal;
-            if (!tu.phoneTraceActive) {
-                ptGrabVal = (!tu.phoneTraceOptIn && tu.phoneTraceError.empty()) ? "Off (INI opt-in)" : "Unavailable";
-            } else if (tu.phoneTraceCapturing) {
-                ptGrabVal = "Capturing (" + std::to_string(tu.phoneTraceRemSec) + "s)";
-            } else {
-                ptGrabVal = "Grab" + ptKeyTag + " (" + std::to_string(tu.phoneTraceSitesOk) + "/" +
-                            std::to_string(tu.phoneTraceSitesTotal) + ")";
+            if (tu.paynSprayTraceEnabled) {
+                std::string pnsVal;
+                const std::string pnsKeyTag = tu.paynSprayObsKeyLabel.empty() ? "" : (" [" + tu.paynSprayObsKeyLabel + "]");
+                if (!tu.paynSprayObsReady) {
+                    pnsVal = "Unavailable";
+                } else if (tu.paynSprayObsActive) {
+                    pnsVal = "Stop" + pnsKeyTag + " (" + std::to_string(tu.paynSprayObsElapsedS) + "s / " +
+                             std::to_string(tu.paynSprayObsEvents) + " ev)";
+                } else {
+                    pnsVal = "Start" + pnsKeyTag;
+                }
+                const bool canPns = tu.paynSprayObsReady;
+                rows.push_back({RowKind::Action, "Pay 'n' Spray Observer",
+                                pnsVal,
+                                std::string("DevMode: 100% read-only surgical observer (zero writes, zero lag; VISE native tracer OFF). Press ") +
+                                    (tu.paynSprayObsKeyLabel.empty() ? "Enter" : tu.paynSprayObsKeyLabel) +
+                                    " once parked at Pay 'n' Spray to arm 5 tree-add/remove hooks (65k ring + loaded def dump), then press again to save KuroPaynSprayTrace_*.txt. " +
+                                    kDevModeWarning,
+                                canPns, -1, ActionType::TogglePaynSprayObserver, 0});
             }
-            const std::string ptDesc =
-                !tu.phoneTraceActive && !tu.phoneTraceError.empty()
-                    ? std::string("PhoneTrace V3 failed closed: ") + tu.phoneTraceError + ". " + kDevModeWarning
-                    : (!tu.phoneTraceActive && !tu.phoneTraceOptIn
-                           ? std::string("DevMode: PhoneTrace V3 is dormant (zero hooks installed). Set phoneTraceEnabled = true under [General] in KuroMDRenu.ini and restart to arm 3 host-managed VISE hooks (H01/H06/H13). ") +
-                                 kDevModeWarning
-                           : std::string("DevMode: PhoneTrace V3 (-10s..+15s rolling window, auto-extended to 45s + crash-surviving KuroPhoneTail.txt across 3 host-managed VISE hooks: H01/H06/H13). Press ") +
-                                 (tu.phoneTraceKeyLabel.empty() ? "Enter" : tu.phoneTraceKeyLabel) +
-                                 " in-game (menu closed) during a call to save KuroPhoneTrace_*.txt next to KuroMDRenu.ini. " +
-                                 kDevModeWarning);
-            rows.push_back({RowKind::Action, "Grab Phone Trace",
-                            ptGrabVal,
-                            ptDesc,
-                            tu.phoneTraceActive, -1, ActionType::TriggerPhoneTraceGrab, 0});
 
-            rows.push_back({RowKind::Toggle, "Phone Auto-Grab",
-                            tu.phoneTraceAutoGrab ? (tu.phoneTraceActive ? "ON (Armed)" : "ON") : "OFF",
-                            std::string("DevMode: auto-captures -10s..+15s KuroPhoneAuto_*.txt on player incoming ring (CREATE 15 / SET 15) or DnD block (observational only). ") +
-                                kDevModeWarning,
-                            true, -1, ActionType::TogglePhoneAutoGrab, 0});
+            if (tu.phoneTraceOptIn) {
+                const std::string ptKeyTag = tu.phoneTraceKeyLabel.empty() ? "" : (" [" + tu.phoneTraceKeyLabel + "]");
+                std::string ptGrabVal;
+                if (!tu.phoneTraceActive) {
+                    ptGrabVal = !tu.phoneTraceError.empty() ? "Unavailable" : "Restart required";
+                } else if (tu.phoneTraceCapturing) {
+                    ptGrabVal = "Capturing (" + std::to_string(tu.phoneTraceRemSec) + "s)";
+                } else {
+                    ptGrabVal = "Grab" + ptKeyTag + " (" + std::to_string(tu.phoneTraceSitesOk) + "/" +
+                                std::to_string(tu.phoneTraceSitesTotal) + ")";
+                }
+                const std::string ptDesc =
+                    !tu.phoneTraceActive && !tu.phoneTraceError.empty()
+                        ? std::string("PhoneTrace V3 failed closed: ") + tu.phoneTraceError + ". " + kDevModeWarning
+                        : (!tu.phoneTraceActive
+                               ? std::string("DevMode: PhoneTrace V3 is enabled in KuroMDRenu.ini (zero hooks armed yet). Restart the game to arm 3 host-managed VISE hooks (H01/H06/H13). ") +
+                                     kDevModeWarning
+                               : std::string("DevMode: PhoneTrace V3 (-10s..+15s rolling window, auto-extended to 45s + crash-surviving KuroPhoneTail.txt across 3 host-managed VISE hooks: H01/H06/H13). Press ") +
+                                     (tu.phoneTraceKeyLabel.empty() ? "Enter" : tu.phoneTraceKeyLabel) +
+                                     " in-game (menu closed) during a call to save KuroPhoneTrace_*.txt next to KuroMDRenu.ini. " +
+                                     kDevModeWarning);
+                rows.push_back({RowKind::Action, "Grab Phone Trace",
+                                ptGrabVal,
+                                ptDesc,
+                                tu.phoneTraceActive, -1, ActionType::TriggerPhoneTraceGrab, 0});
+
+                rows.push_back({RowKind::Toggle, "Phone Auto-Grab",
+                                !tu.phoneTraceActive
+                                    ? (!tu.phoneTraceError.empty() ? "Unavailable" : "Restart required")
+                                    : (tu.phoneTraceAutoGrab ? "ON (Armed)" : "OFF"),
+                                std::string("DevMode: auto-captures -10s..+15s KuroPhoneAuto_*.txt on player incoming ring (CREATE 15 / SET 15) or DnD block (observational only). ") +
+                                    kDevModeWarning,
+                                tu.phoneTraceActive, -1, ActionType::TogglePhoneAutoGrab, 0});
+            }
+
+            if (tu.combatTraceOptIn) {
+                const std::string ctKeyTag = tu.combatTraceKeyLabel.empty() ? "" : (" [" + tu.combatTraceKeyLabel + "]");
+                std::string ctGrabVal;
+                if (!tu.combatTraceActive) {
+                    ctGrabVal = !tu.combatTraceError.empty() ? "Unavailable" : "Restart required";
+                } else if (tu.combatTraceCapturing) {
+                    ctGrabVal = "Capturing (" + std::to_string(tu.combatTraceRemSec) + "s)";
+                } else {
+                    ctGrabVal = "Grab" + ctKeyTag + " (" + std::to_string(tu.combatTraceSitesOk) + "/" +
+                                std::to_string(tu.combatTraceSitesTotal) + ")";
+                }
+                const std::string ctDesc =
+                    !tu.combatTraceActive && !tu.combatTraceError.empty()
+                        ? std::string("Combat Trace V2 failed closed: ") + tu.combatTraceError + ". " + kDevModeWarning
+                        : (!tu.combatTraceActive
+                               ? std::string("DevMode: Combat Trace Finder V2 is enabled in KuroMDRenu.ini (zero hooks armed yet). Restart the game to arm 10 host-managed forced-melee VISE hooks (C01..C10). ") +
+                                     kDevModeWarning
+                               : std::string("DevMode: Combat Trace Finder V2 (-10s..+15s manual + -5s..+5s auto-grab across 10 forced-melee VISE hooks C01..C10 with gun/melee/unarmed/other + ped/veh/obj/unk tagging). Press ") +
+                                     (tu.combatTraceKeyLabel.empty() ? "Enter" : tu.combatTraceKeyLabel) +
+                                     " in-game (menu closed) to grab (press again to flush early) into KuroCombatTrace_*.txt. " +
+                                     kDevModeWarning);
+                rows.push_back({RowKind::Action, "Grab Combat Trace V2",
+                                ctGrabVal,
+                                ctDesc,
+                                tu.combatTraceActive, -1, ActionType::TriggerCombatTraceGrab, 0});
+
+                std::string ctAutoVal = !tu.combatTraceActive
+                    ? (!tu.combatTraceError.empty() ? "Unavailable" : "Restart required")
+                    : (tu.combatTraceAutoGrab ? "ON (Armed)" : "OFF");
+                if (tu.combatTraceActive && tu.combatTraceAutoSaved > 0u) {
+                    ctAutoVal += " [" + std::to_string(tu.combatTraceAutoSaved) + "]";
+                }
+                rows.push_back({RowKind::Toggle, "Combat Auto-Grab",
+                                ctAutoVal,
+                                std::string("DevMode: automatically captures -5s..+5s KuroCombatAuto_*_<gun|melee|unarmed|other>_<ped|veh|obj|unk>.txt whenever your player triggers forced melee (C06 divert, C02 start, C04 strike, or C10 strike queue). ") +
+                                    kDevModeWarning,
+                                tu.combatTraceActive, -1, ActionType::ToggleCombatAutoGrab, 0});
+            }
         }
 
         rows.push_back({RowKind::Info, "Unlock Engine",
@@ -791,12 +909,14 @@ void MenuModel::rebuild(const FeatureView& view) {
     rows.push_back({RowKind::Toggle, "Diagnostics", cf.diagnostics ? "ON" : "OFF",
                     "Logs hook events, director state changes, and read-only time-scale transitions.",
                     canToggleCf, -1, ActionType::ToggleCameraFixDiagnostics, 0});
-    if (view.devMode && kEnableDevCameraGrab) {
+    if (view.devMode && cf.cameraTraceEnabled) {
         const std::string dumpKeyVal = cf.cameraDumpKeyLabel.empty() ? "Write .txt" : ("Key: " + cf.cameraDumpKeyLabel);
         rows.push_back({RowKind::Action, "Dump Camera State", dumpKeyVal,
-                        std::string("DevMode: writes KuroCameraState_*.txt (camera natives, FOV, CameraManager +0x230..+0x43F, director vtable, time-scale, recent hooks). Hotkey ") +
-                            (cf.cameraDumpKeyLabel.empty() ? std::string("OFF") : cf.cameraDumpKeyLabel) +
-                            " also triggers -10s..+10s trace. " + kDevModeWarning,
+                        std::string("DevMode: writes KuroCameraState_*.txt (camera natives, FOV, CameraManager +0x230..+0x43F, director vtable, time-scale, recent hooks). ") +
+                            (cf.cameraDumpKeyLabel.empty()
+                                 ? std::string("Manual hotkey OFF (set cameraDumpKey in KuroMDRenu.ini to bind).")
+                                 : ("Hotkey " + cf.cameraDumpKeyLabel + " also triggers -10s..+10s trace.")) +
+                            " " + kDevModeWarning,
                         true, -1, ActionType::DumpCameraSnapshot, 0});
         rows.push_back({RowKind::Toggle, "Camera Auto-Grab",
                         cf.cameraAutoGrab ? (cf.cameraRollingArmed ? "ON (Armed)" : "ON") : "OFF",
@@ -955,6 +1075,7 @@ MenuAction MenuModel::handle(const MenuInput& input) {
         } else if (row.kind == RowKind::Toggle || row.kind == RowKind::Action) {
             std::string targetName;
             if (row.action == ActionType::SpawnSavedVehicle ||
+                row.action == ActionType::ApplySavedVehicleToCurrent ||
                 row.action == ActionType::OverwriteSavedVehicle ||
                 row.action == ActionType::ConfirmDeleteSavedVehicle) {
                 targetName = selectedSavedVehicleName;

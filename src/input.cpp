@@ -32,6 +32,7 @@ MenuInput MenuInputPoller::poll(int hotkeyVk, bool menuOpen) noexcept {
     if (!isProcessWindowForeground()) {
         prevToggle_ = false;
         prevEsc_    = false;
+        prevBack_   = false;
         prevUp_     = false;
         prevDown_   = false;
         prevLeft_   = false;
@@ -43,6 +44,7 @@ MenuInput MenuInputPoller::poll(int hotkeyVk, bool menuOpen) noexcept {
     out.toggleOpen = edgeDown(hotkeyVk, prevToggle_);
     if (!menuOpen) {
         prevEsc_   = false;
+        prevBack_  = false;
         prevUp_    = false;
         prevDown_  = false;
         prevLeft_  = false;
@@ -51,7 +53,9 @@ MenuInput MenuInputPoller::poll(int hotkeyVk, bool menuOpen) noexcept {
         return out;
     }
 
-    out.closeEsc = edgeDown(VK_ESCAPE, prevEsc_);
+    const bool escPressed  = edgeDown(VK_ESCAPE, prevEsc_);
+    const bool backPressed = edgeDown(VK_BACK,   prevBack_);
+    out.closeEsc = escPressed || backPressed;
     out.navUp    = edgeDown(VK_UP,     prevUp_);
     out.navDown  = edgeDown(VK_DOWN,   prevDown_);
     out.navLeft  = edgeDown(VK_LEFT,   prevLeft_);
@@ -90,6 +94,14 @@ bool MenuInputPoller::pollPhoneTraceKey(int phoneTraceVk, bool menuOpen) noexcep
         return false;
     }
     return edgeDown(phoneTraceVk, prevPhoneTrace_);
+}
+
+bool MenuInputPoller::pollCombatTraceKey(int combatTraceVk, bool menuOpen) noexcept {
+    if (menuOpen || combatTraceVk <= 0 || combatTraceVk > 0xFE || !isProcessWindowForeground()) {
+        prevCombatTrace_ = false;
+        return false;
+    }
+    return edgeDown(combatTraceVk, prevCombatTrace_);
 }
 
 }  // namespace mm

@@ -264,17 +264,22 @@ struct SameSlotSiblingAnomaly {
 };
 
 struct StoredVehicleEntryDiag {
-    uint32_t index          = 0u;
-    uintptr_t entryPtr      = 0u;
-    uint64_t qword0         = 0u;
-    bool     bit32          = false;
-    uint8_t  byte8          = 0u;
-    bool     detailedActive = false;
-    uint32_t stateId        = 0u;
-    uint16_t entityFieldF8  = 0u;  // +0x14: [CEntity+0xF8]
-    uint32_t itemKey18      = 0u;  // +0x18: [CVehicleInventoryComponent+0x2E0]
-    uint32_t variantKey1C   = 0u;  // +0x1C: [CVehicleInventoryComponent+0x350]
-    bool     hasRawBytes    = false;
+    uint32_t              index          = 0u;
+    uintptr_t             entryPtr       = 0u;
+    uint64_t              qword0         = 0u;
+    bool                  bit32          = false;
+    uint8_t               byte8          = 0u;
+    bool                  detailedActive = false;
+    uint32_t              stateId        = 0u;
+    uint16_t              entityFieldF8  = 0u;  // +0x14: [CEntity+0xF8]
+    uint32_t              itemKey18      = 0u;  // +0x18: [CVehicleInventoryComponent+0x2E0]
+    uint32_t              variantKey1C   = 0u;  // +0x1C: [CVehicleInventoryComponent+0x350]
+    uint32_t              modCap         = 0u;  // +0x20: StoredVehicleState mod array capacity
+    uint32_t              modCount       = 0u;  // +0x24: StoredVehicleState mod array count
+    uintptr_t             modDataPtr     = 0u;  // +0x28: StoredVehicleState uint32_t[modCount] pointer
+    bool                  hasModList     = false;  // true only when +0x20..+0x2F and all modCount u32s read cleanly
+    std::vector<uint32_t> modItems{};
+    bool                  hasRawBytes    = false;
     std::array<uint8_t, kStoredVehRawSize> rawBytes{};
 };
 

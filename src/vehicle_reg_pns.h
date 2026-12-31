@@ -17,6 +17,11 @@ namespace kuro {
 inline constexpr uint64_t kNatMiscIsSaveInProgress       = 0xF5B05E48C919637Eull;  // MISC::_IS_SAVE_IN_PROGRESS (RVA 0x044600C0)
 inline constexpr uint64_t kNatScriptGetIdOfThisThread    = 0x9410969FAAADA3CBull;  // SCRIPT::GET_ID_OF_THIS_THREAD (RVA 0x04468FF0 -> owner+0x348)
 inline constexpr uint64_t kNatScriptGetHashOfThisScript  = 0xA3D9B69F43D36D80ull;  // SCRIPT::GET_HASH_OF_THIS_SCRIPT_NAME (RVA 0x0445E0B0 -> owner+0x2B8)
+inline constexpr uint64_t kNatVehUpdateKeptState         = 0x2D38D84FA78DE555ull;  // VEHICLE::_UPDATE_KEPT_VEHICLE_STATE (RVA 0x04A96C00 -> 0x04A98D00 -> 0x05CAE8F0)
+
+inline constexpr uint32_t kTrackerStorageLockedA          = 0x2650B00Fu;  // ItemDB storage counterpart of kTrackerModLockedA (0xBCD8A25F)
+inline constexpr uint32_t kTrackerStorageLockedB          = 0xAC17B5F3u;  // ItemDB storage counterpart of kTrackerModLockedB (0x6CFDDD3E)
+inline constexpr uint32_t kMaxDetailedStoredVehicleStates = 50u;          // 0x04A98D00 checks detailedCount <= 0x31 before promoting
 
 // Verified 1.0.2.1 gamemodes.story000 script constants (from raw shipped program header + method/type tables).
 inline constexpr uint32_t kScriptProgramStoryModes    = 0x0E8E47D1u;  // gamemodes.story000
@@ -262,6 +267,14 @@ struct GamePnsRegSession {
     uint64_t                   observedBindRawLo  = 0u;
     uint64_t                   observedBindRawHi  = 0u;
     bool                       observedBindMatch  = false;
+    bool                       storedStateRefreshCalled = false;
+    bool                       storedStateRefreshOk     = false;
+    bool                       storedStateVerified      = false;
+    bool                       storedStateDetailedAfter = false;
+    uint32_t                   storedStateModCap        = 0u;
+    uint32_t                   storedStateModCount      = 0u;
+    uint32_t                   storedStateLiveModCount  = 0u;
+    std::string                storedStateDetail{};
     bool                       hasBeforeSnap      = false;
     VehicleInfoSnapshot        beforeSnap{};
     bool                       hasAfterSnap       = false;
@@ -310,6 +323,58 @@ bool evaluateGamePnsCompletion(const PersonalVehicleSlotState& tree,
                                uint64_t& guidLoOut,
                                uint64_t& guidHiOut);
 
+enum class PreRefreshVerdict : uint8_t {
+    Ready = 0,
+    RetryPending,  // Bound slot visible, but live isStolen or fitted mod list not yet settled
+    FailClosed,
+};
+
+struct StoredStatePersistenceCheck {
+    bool        ok             = false;
+    bool        stateFound     = false;
+    bool        detailedActive = false;
+    uint32_t    storedModCap   = 0u;
+    uint32_t    storedModCount = 0u;
+    uint32_t    liveModCount   = 0u;
+    std::string detail{};
+};
+
+// Pre-mutation check: refuses when the stored vehicle registry is unreadable/truncated, or when an
+// undetailed/missing target entry would require promoting past the 50/50 detailed pool limit.
+bool checkDetailedStoredStatePreflight(const VehicleInfoSnapshot& beforeSnap,
+                                       std::string& reasonOut);
+
+// Post-Method_155, pre-refresh check: validates unique observedStateId, no conflicting inventory refs,
+// detailed pool headroom (if not already detailed), empty tracker slot, clean slot children, and
+// settled live isStolen=0 + matching fitted/script mod lists before firing one-shot refresh.
+PreRefreshVerdict evaluatePreRefreshStoredState(const VehicleInfoSnapshot& snap,
+                                                const PersonalVehicleSlotState& tree,
+                                                const EntityHandle16& expectedVeh,
+                                                uint32_t observedInstId,
+                                                uint32_t observedSlotHash,
+                                                uint32_t observedStateId,
+                                                uint64_t observedGuidLo,
+                                                uint64_t observedGuidHi,
+                                                uint32_t removedTrackerMod,
+                                                bool& alreadyDetailedOut,
+                                                std::string& reasonOut);
+
+// Post-refresh mandatory readback: verifies detailed bit 2, complete stored mod array matching live
+// post-VM fitted mods (multiset equality with capacity >= count), zero locked/removed tracker keys
+// in stored/live/storage/inventory, empty tracker slot, matching binding, and isStolen == false.
+bool verifyStoredStatePersistence(const VehicleInfoSnapshot& postSnap,
+                                  const PersonalVehicleSlotState& postTree,
+                                  const EntityHandle16& expectedVeh,
+                                  uint32_t activeCharHash,
+                                  uint32_t playerInvId,
+                                  uint32_t observedInstId,
+                                  uint32_t observedSlotHash,
+                                  uint32_t observedStateId,
+                                  uint64_t observedGuidLo,
+                                  uint64_t observedGuidHi,
+                                  uint32_t removedTrackerMod,
+                                  StoredStatePersistenceCheck& out);
+
 std::string formatGamePnsRegReport(const GamePnsRegSession& session);
 
 // Both registration report families are strictly DevMode-only so regular users
@@ -327,9 +392,11 @@ bool writeGamePnsRegFile(const std::filesystem::path& pluginDir,
 // Method_155 (func_3B079C) storage path via script_call (0x03DE1F10).
 class GamePnsRegController {
 public:
+    using PostReader = void (*)(bool afterRefresh, VehicleInfoSnapshot&, PersonalVehicleSlotState&);
     explicit GamePnsRegController(const vise_host_api_v1* rawHost,
                                   IScriptVmInvoker* customInvoker = nullptr) noexcept;
 
+    void setPostReader(PostReader reader) noexcept { postReader_ = reader; }
     void ensureProbed() noexcept;
     bool isProbed() const noexcept { return probed_; }
     bool isBusy() const noexcept { return session_.active(); }
@@ -364,6 +431,7 @@ public:
     bool callIsSaveInProgress(bool& savingOut);
     bool callGetActiveThreadIdentity(uint32_t& threadIdOut, uint32_t& scriptHashOut);
     bool callGetDecorIntIfExists(const EntityHandle16& veh, uint32_t decorHash, uint32_t& valueOut);
+    bool callUpdateKeptVehicleState(const EntityHandle16& veh, uint32_t stateId, bool detailed, bool& updatedOut);
 
 private:
     bool invokeMethod155Now(const mm::TargetImageMatch& target,
@@ -380,7 +448,12 @@ private:
                                   uint32_t& invIdOut,
                                   uint64_t& rawGuidLoOut,
                                   uint64_t& rawGuidHiOut);
+    void capturePostSnapshot(const mm::TargetImageMatch& target,
+                             bool afterRefresh,
+                             VehicleInfoSnapshot& snapOut,
+                             PersonalVehicleSlotState& treeOut);
 
+    PostReader        postReader_     = nullptr;
     vise::Host        host_;
     IScriptVmInvoker* invoker_        = nullptr;
     bool              probed_         = false;
@@ -402,6 +475,8 @@ private:
         bool playerGetIndex   = false;
         bool playerGetCharHash = false;
         bool vehIsBigVehicle  = false;
+        bool isVehStolen      = false;
+        bool updateKeptState  = false;
         bool getInfoForItemEnt = false;
     } caps_{};
 };

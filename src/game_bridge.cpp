@@ -16,6 +16,8 @@ FeatureView FeatureService::snapshot() {
     out.storyBlocked = storyLock_ && (!out.story.known || out.story.mission || out.story.cutscene);
 
     out.criminalAvailable = false;
+    // Disabled (redundant with VISE): uncomment to restore Criminal Profile live reads.
+    /*
     for (int i = 0; i < kCharacterCount; ++i) {
         CharacterView c;
         if (bridge_.readCharacter(i, c)) out.criminalAvailable = true;
@@ -23,25 +25,28 @@ FeatureView FeatureService::snapshot() {
         c.locked = locks_[i];
         out.characters[i] = c;
     }
+    */
     out.focusAvailable = bridge_.readFocus(out.focusEnabled, out.focusMeter);
     out.unlimitedFocus = unlimitedFocus_;
 
     if (submodules_) {
-        out.devMode       = submodules_->queryDevMode();
-        out.playerControl = submodules_->queryPlayerControlView();
-        out.cameraFix     = submodules_->queryCameraFixView(out.storyLock, out.storyBlocked);
-        out.savedVehicles = submodules_->querySavedVehiclesView();
-        out.toolsUnlocks  = submodules_->queryToolsUnlocksView(bridge_.hotwireAvailable());
+        out.devMode         = submodules_->queryDevMode();
+        out.playerControl   = submodules_->queryPlayerControlView();
+        out.cameraFix       = submodules_->queryCameraFixView(out.storyLock, out.storyBlocked);
+        // Disabled (redundant with VISE): uncomment to restore No Restricted Areas view.
+        // out.restrictedAreas = submodules_->queryRestrictedAreasView(out.storyBlocked);
+        out.savedVehicles   = submodules_->querySavedVehiclesView();
+        out.toolsUnlocks    = submodules_->queryToolsUnlocksView(bridge_.hotwireAvailable());
     } else {
         out.toolsUnlocks.hotwireAvailable = bridge_.hotwireAvailable();
     }
 
     if (out.storyBlocked) {
         out.status = !out.story.known
-            ? "Story Lock: story state unknown (Criminal & No Forced Cam blocked)"
+            ? "Story Lock: story state unknown (No Forced Cam & Unlocks blocked)"
             : (out.story.mission
-                   ? "Story Lock: mission active (Criminal & No Forced Cam blocked)"
-                   : "Story Lock: cutscene active (Criminal & No Forced Cam blocked)");
+                   ? "Story Lock: mission active (No Forced Cam & Unlocks blocked)"
+                   : "Story Lock: cutscene active (No Forced Cam & Unlocks blocked)");
     } else if (!out.storyLock) {
         out.status = "Story Lock: OFF (session-only)";
     } else if (!bridge_.isProbed()) {
@@ -80,16 +85,46 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         action.type == ActionType::TogglePaynSprayObserver ||
         action.type == ActionType::TriggerPhoneTraceGrab ||
         action.type == ActionType::TogglePhoneAutoGrab ||
+        action.type == ActionType::TriggerCombatTraceGrab ||
+        action.type == ActionType::ToggleCombatAutoGrab ||
         action.type == ActionType::DumpCameraSnapshot ||
         action.type == ActionType::ToggleCameraTraceRecord ||
-        action.type == ActionType::ToggleCameraAutoGrab ||
-        action.type == ActionType::SaveCurrentVehicle ||
-        action.type == ActionType::CommitSavedVehicleName ||
-        action.type == ActionType::SpawnSavedVehicle ||
-        action.type == ActionType::OverwriteSavedVehicle ||
-        action.type == ActionType::ConfirmDeleteSavedVehicle;
+        action.type == ActionType::ToggleCameraAutoGrab;
     if (isDevOnlyAction && (!submodules_ || !submodules_->queryDevMode())) {
         model.setFeedback("Enable DevMode = true in KuroMDRenu.ini to use DevMode tools");
+        return;
+    }
+    if ((action.type == ActionType::ToggleUnlockPollRecord ||
+         action.type == ActionType::DumpUnlockSnapshot) &&
+        !submodules_->queryUnlockTraceEnabled()) {
+        model.setFeedback("Enable unlockTraceEnabled = true under [General] in KuroMDRenu.ini");
+        return;
+    }
+    if (action.type == ActionType::DumpVehicleInfo && !submodules_->queryVehicleDiagEnabled()) {
+        model.setFeedback("Enable vehicleDiagEnabled = true under [General] in KuroMDRenu.ini");
+        return;
+    }
+    if (action.type == ActionType::TogglePaynSprayObserver && !submodules_->queryPaynSprayTraceEnabled()) {
+        model.setFeedback("Enable paynSprayTraceEnabled = true under [General] in KuroMDRenu.ini");
+        return;
+    }
+    if ((action.type == ActionType::TriggerPhoneTraceGrab ||
+         action.type == ActionType::TogglePhoneAutoGrab) &&
+        !submodules_->queryPhoneTraceEnabled()) {
+        model.setFeedback("Enable phoneTraceEnabled = true under [General] in KuroMDRenu.ini and restart");
+        return;
+    }
+    if ((action.type == ActionType::TriggerCombatTraceGrab ||
+         action.type == ActionType::ToggleCombatAutoGrab) &&
+        !submodules_->queryCombatTraceEnabled()) {
+        model.setFeedback("Enable combatTraceEnabled = true under [General] in KuroMDRenu.ini and restart");
+        return;
+    }
+    if ((action.type == ActionType::DumpCameraSnapshot ||
+         action.type == ActionType::ToggleCameraTraceRecord ||
+         action.type == ActionType::ToggleCameraAutoGrab) &&
+        !submodules_->queryCameraTraceEnabled()) {
+        model.setFeedback("Enable cameraTraceEnabled = true under [General] in KuroMDRenu.ini");
         return;
     }
     if ((action.type == ActionType::RegisterCurrentVehiclePns ||
@@ -99,8 +134,11 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
             : "Story Lock blocked Register Current Car: mission/cutscene active or state unknown");
         return;
     }
-    if (action.type == ActionType::SpawnSavedVehicle && storyBlocked()) {
-        model.setFeedback("Story Lock blocked Saved Vehicle spawn: mission/cutscene active or state unknown");
+    if ((action.type == ActionType::SpawnSavedVehicle ||
+         action.type == ActionType::ApplySavedVehicleToCurrent) && storyBlocked()) {
+        model.setFeedback(action.type == ActionType::ApplySavedVehicleToCurrent
+            ? "Story Lock blocked applying saved vehicle parts: mission/cutscene active or state unknown"
+            : "Story Lock blocked Saved Vehicle spawn: mission/cutscene active or state unknown");
         return;
     }
 
@@ -190,8 +228,8 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
             submodules_->onStoryLockChanged(storyLock_);
         }
         model.setFeedback(storyLock_
-                              ? "Story Lock ON: No Forced Cam & Criminal Profile pause in missions/cutscenes"
-                              : "Story Lock OFF (session-only): No Forced Cam & Criminal Profile ignore mission/cutscene lock");
+                              ? "Story Lock ON: No Forced Cam, DnD & Unlocks pause in missions/cutscenes"
+                              : "Story Lock OFF (session-only): No Forced Cam, DnD & Unlocks ignore mission/cutscene lock");
         break;
     case ActionType::TogglePlayerControl:
         if (submodules_) {
@@ -253,6 +291,41 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         if (submodules_) {
             std::string fb;
             settingChanged = submodules_->toggleCameraFixDiagnostics(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleRestrictedAreas:
+        if (submodules_) {
+            std::string fb;
+            settingChanged = submodules_->toggleRestrictedAreas(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleRestrictedUseWeapons:
+        if (submodules_) {
+            std::string fb;
+            settingChanged = submodules_->toggleRestrictedUseWeapons(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleRestrictedAttackAnyone:
+        if (submodules_) {
+            std::string fb;
+            settingChanged = submodules_->toggleRestrictedAttackAnyone(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleRestrictedSpareStory:
+        if (submodules_) {
+            std::string fb;
+            settingChanged = submodules_->toggleRestrictedSpareStory(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleRestrictedStealCars:
+        if (submodules_) {
+            std::string fb;
+            settingChanged = submodules_->toggleRestrictedStealCars(fb);
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;
@@ -337,6 +410,20 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;
+    case ActionType::TriggerCombatTraceGrab:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->triggerCombatTraceGrab(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ToggleCombatAutoGrab:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->toggleCombatAutoGrab(fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
     case ActionType::TogglePhoneDnd:
         if (submodules_) {
             std::string fb;
@@ -413,11 +500,10 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         }
         {
             const bool wasRename = (model.namePromptMode == NamePromptMode::RenameExisting);
-            const bool devOn = (submodules_ && submodules_->queryDevMode());
             model.namePromptMode = NamePromptMode::None;
             model.namePromptDraft.clear();
             model.namePromptOriginalName.clear();
-            model.page     = devOn ? (wasRename ? Page::SavedVehicleDetail : Page::SavedVehicles) : Page::Home;
+            model.page     = wasRename ? Page::SavedVehicleDetail : Page::SavedVehicles;
             model.selected = 0;
         }
         break;
@@ -425,6 +511,13 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
         if (submodules_) {
             std::string fb;
             (void)submodules_->spawnSavedVehicle(action.targetName, storyBlocked(), fb);
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::ApplySavedVehicleToCurrent:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->applySavedVehicleToCurrent(action.targetName, storyBlocked(), fb);
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;
@@ -443,6 +536,13 @@ void FeatureService::apply(const MenuAction& action, MenuModel& model) {
                 model.page = Page::SavedVehicles;
                 model.selected = 0;
             }
+            if (!fb.empty()) model.setFeedback(std::move(fb));
+        }
+        break;
+    case ActionType::AddMoreSavedVehicleSlots:
+        if (submodules_) {
+            std::string fb;
+            (void)submodules_->addMoreSavedVehicleSlots(fb);
             if (!fb.empty()) model.setFeedback(std::move(fb));
         }
         break;
@@ -491,6 +591,9 @@ void FeatureService::tick(double nowSeconds, bool playerPresent) {
         (void)bridge_.chargeFocus(true);
     }
 
+    // Disabled (redundant with VISE): uncomment to restore Criminal Profile lock restoration.
+    (void)playerPresent;
+    /*
     // Loading can suspend script ticks entirely. Discard pins after two missed
     // one-second checks or a missing player, even if old records remain readable.
     if (!locks_[0] && !locks_[1]) {
@@ -532,6 +635,7 @@ void FeatureService::tick(double nowSeconds, bool playerPresent) {
             }
         }
     }
+    */
 }
 
 } // namespace kuro

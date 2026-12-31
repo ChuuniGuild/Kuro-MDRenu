@@ -374,6 +374,7 @@ bool isKnownSection(const std::string& sec) noexcept {
            sec == "playercontrol" || sec == "player_control" ||
            sec == "noforcedcam" || sec == "no_forced_cam" ||
            sec == "camerafix" || sec == "camera_fix" ||
+           sec == "restrictedareas" || sec == "restricted_areas" ||
            sec == "unlocks" ||
            sec == "keys" || sec == "playercontrol.keys" ||
            sec == "ragdoll" || sec == "playercontrol.ragdoll" ||
@@ -393,7 +394,7 @@ int parseHotkey(const std::string& value, int fallback) {
 
 int loadHotkey(const std::filesystem::path& iniPath) {
     std::ifstream file(iniPath);
-    if (!file) return VK_F6;
+    if (!file) return VK_F11;
     std::string line;
     std::string section;
     while (std::getline(file, line)) {
@@ -410,7 +411,7 @@ int loadHotkey(const std::filesystem::path& iniPath) {
         if (equals == std::string::npos) continue;
         if (lower(trim(line.substr(0, equals))) == "hotkey") return parseHotkey(line.substr(equals + 1));
     }
-    return VK_F6;
+    return VK_F11;
 }
 
 bool parseUnifiedConfigText(std::string_view text,
@@ -493,6 +494,11 @@ bool parseUnifiedConfigText(std::string_view text,
                         setErr(errorOut, "invalid boolean for DevMode on line " + std::to_string(lineNo));
                         return false;
                     }
+                } else if (key == "cameratraceenabled" || key == "camera_trace_enabled") {
+                    if (!parseBoolStrict(val, fresh.cameraTraceEnabled)) {
+                        setErr(errorOut, "invalid boolean for cameraTraceEnabled on line " + std::to_string(lineNo));
+                        return false;
+                    }
                 } else if (key == "cameradumpkey" || key == "camera_dump_key") {
                     int vk = 0;
                     if (!parseOptionalHotkeyStrict(val, vk)) {
@@ -500,6 +506,12 @@ bool parseUnifiedConfigText(std::string_view text,
                         return false;
                     }
                     fresh.cameraDumpKey = vk;
+                } else if (key == "paynspraytraceenabled" || key == "paynspray_trace_enabled" ||
+                           key == "paynsprayobsenabled" || key == "paynspray_obs_enabled") {
+                    if (!parseBoolStrict(val, fresh.paynSprayTraceEnabled)) {
+                        setErr(errorOut, "invalid boolean for paynSprayTraceEnabled on line " + std::to_string(lineNo));
+                        return false;
+                    }
                 } else if (key == "paynsprayobskey" || key == "paynspray_obs_key") {
                     int vk = 0;
                     if (!parseOptionalHotkeyStrict(val, vk)) {
@@ -527,6 +539,35 @@ bool parseUnifiedConfigText(std::string_view text,
                 } else if (key == "phoneautograb" || key == "phone_auto_grab") {
                     if (!parseBoolStrict(val, fresh.phoneAutoGrab)) {
                         setErr(errorOut, "invalid boolean for phoneAutoGrab on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "combattraceenabled" || key == "combat_trace_enabled") {
+                    if (!parseBoolStrict(val, fresh.combatTraceEnabled)) {
+                        setErr(errorOut, "invalid boolean for combatTraceEnabled on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "combattracekey" || key == "combat_trace_key") {
+                    int vk = 0;
+                    if (!parseOptionalHotkeyStrict(val, vk)) {
+                        setErr(errorOut, "invalid combatTraceKey on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                    fresh.combatTraceKey = vk;
+                } else if (key == "combatautograb" || key == "combat_auto_grab") {
+                    if (!parseBoolStrict(val, fresh.combatAutoGrab)) {
+                        setErr(errorOut, "invalid boolean for combatAutoGrab on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "unlocktraceenabled" || key == "unlock_trace_enabled" ||
+                           key == "unlockpollenabled" || key == "unlock_poll_enabled") {
+                    if (!parseBoolStrict(val, fresh.unlockTraceEnabled)) {
+                        setErr(errorOut, "invalid boolean for unlockTraceEnabled on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "vehiclediagenabled" || key == "vehicle_diag_enabled" ||
+                           key == "vehicletraceenabled" || key == "vehicle_trace_enabled") {
+                    if (!parseBoolStrict(val, fresh.vehicleDiagEnabled)) {
+                        setErr(errorOut, "invalid boolean for vehicleDiagEnabled on line " + std::to_string(lineNo));
                         return false;
                     }
                 } else if (key == "phonednd" || key == "phone_dnd") {
@@ -750,6 +791,39 @@ bool parseUnifiedConfigText(std::string_view text,
                 continue;
             }
 
+            if (section == "restrictedareas" || section == "restricted_areas") {
+                if (key == "enabled") {
+                    if (!parseBoolStrict(val, fresh.restrictedAreas.enabled)) {
+                        setErr(errorOut, "invalid boolean for RestrictedAreas.enabled on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "useweapons" || key == "use_weapons") {
+                    if (!parseBoolStrict(val, fresh.restrictedAreas.useWeapons)) {
+                        setErr(errorOut, "invalid boolean for RestrictedAreas.useWeapons on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "attackanyone" || key == "attack_anyone") {
+                    if (!parseBoolStrict(val, fresh.restrictedAreas.attackAnyone)) {
+                        setErr(errorOut, "invalid boolean for RestrictedAreas.attackAnyone on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "sparestorycharacters" || key == "spare_story_characters") {
+                    if (!parseBoolStrict(val, fresh.restrictedAreas.spareStoryCharacters)) {
+                        setErr(errorOut, "invalid boolean for RestrictedAreas.spareStoryCharacters on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else if (key == "stealcars" || key == "steal_cars") {
+                    if (!parseBoolStrict(val, fresh.restrictedAreas.stealCars)) {
+                        setErr(errorOut, "invalid boolean for RestrictedAreas.stealCars on line " + std::to_string(lineNo));
+                        return false;
+                    }
+                } else {
+                    setErr(errorOut, "unknown key '" + key + "' in [RestrictedAreas] on line " + std::to_string(lineNo));
+                    return false;
+                }
+                continue;
+            }
+
             if (section == "criminalprofile") {
                 if (key != "jasonlock" && key != "lucialock") {
                     setErr(errorOut, "unknown key '" + key + "' in [CriminalProfile] on line " + std::to_string(lineNo));
@@ -832,7 +906,13 @@ KuroConfig mergeUnifiedConfigReload(const KuroConfig& lastDisk,
     if (reloaded.cameraFix.diagnostics == lastDisk.cameraFix.diagnostics) merged.cameraFix.diagnostics = live.cameraFix.diagnostics;
     if (reloaded.cameraAutoGrab == lastDisk.cameraAutoGrab) merged.cameraAutoGrab = live.cameraAutoGrab;
     if (reloaded.phoneAutoGrab == lastDisk.phoneAutoGrab) merged.phoneAutoGrab = live.phoneAutoGrab;
+    if (reloaded.combatAutoGrab == lastDisk.combatAutoGrab) merged.combatAutoGrab = live.combatAutoGrab;
     if (reloaded.phoneDnd == lastDisk.phoneDnd) merged.phoneDnd = live.phoneDnd;
+    if (reloaded.restrictedAreas.enabled == lastDisk.restrictedAreas.enabled) merged.restrictedAreas.enabled = live.restrictedAreas.enabled;
+    if (reloaded.restrictedAreas.useWeapons == lastDisk.restrictedAreas.useWeapons) merged.restrictedAreas.useWeapons = live.restrictedAreas.useWeapons;
+    if (reloaded.restrictedAreas.attackAnyone == lastDisk.restrictedAreas.attackAnyone) merged.restrictedAreas.attackAnyone = live.restrictedAreas.attackAnyone;
+    if (reloaded.restrictedAreas.spareStoryCharacters == lastDisk.restrictedAreas.spareStoryCharacters) merged.restrictedAreas.spareStoryCharacters = live.restrictedAreas.spareStoryCharacters;
+    if (reloaded.restrictedAreas.stealCars == lastDisk.restrictedAreas.stealCars) merged.restrictedAreas.stealCars = live.restrictedAreas.stealCars;
     return merged;
 }
 
@@ -908,6 +988,12 @@ constexpr KeySlot kCamExitSlots[]    = {{kCamSections, "exitactivecinematics"}};
 constexpr KeySlot kCamDiagSlots[]    = {{kCamSections, "diagnostics"}};
 constexpr KeySlot kPhoneDndSlots[]   = {{"general", "phonednd|phone_dnd"},
                                         {"", "phonednd|phone_dnd"}};
+constexpr std::string_view kRaSections = "restrictedareas|restricted_areas";
+constexpr KeySlot kRaEnabledSlots[]  = {{kRaSections, "enabled"}};
+constexpr KeySlot kRaWeaponsSlots[]  = {{kRaSections, "useweapons|use_weapons"}};
+constexpr KeySlot kRaAttackSlots[]   = {{kRaSections, "attackanyone|attack_anyone"}};
+constexpr KeySlot kRaSpareSlots[]    = {{kRaSections, "sparestorycharacters|spare_story_characters"}};
+constexpr KeySlot kRaCarsSlots[]     = {{kRaSections, "stealcars|steal_cars"}};
 
 // Indexed by PersistedSetting.
 constexpr SettingLayout kSettingLayouts[]{
@@ -924,6 +1010,11 @@ constexpr SettingLayout kSettingLayouts[]{
     {kJasonSlots,      std::size(kJasonSlots),      "CriminalProfile", "jasonLock"},
     {kLuciaSlots,      std::size(kLuciaSlots),      "CriminalProfile", "luciaLock"},
     {kPhoneDndSlots,   std::size(kPhoneDndSlots),   "General",         "phoneDnd"},
+    {kRaEnabledSlots,  std::size(kRaEnabledSlots),  "RestrictedAreas", "enabled"},
+    {kRaWeaponsSlots,  std::size(kRaWeaponsSlots),  "RestrictedAreas", "useWeapons"},
+    {kRaAttackSlots,   std::size(kRaAttackSlots),   "RestrictedAreas", "attackAnyone"},
+    {kRaSpareSlots,    std::size(kRaSpareSlots),    "RestrictedAreas", "spareStoryCharacters"},
+    {kRaCarsSlots,     std::size(kRaCarsSlots),     "RestrictedAreas", "stealCars"},
 };
 static_assert(std::size(kSettingLayouts) == kPersistedSettingCount, "one layout per PersistedSetting");
 
@@ -967,6 +1058,21 @@ bool persistedSettingValue(PersistedSetting setting, const KuroConfig& live, std
         return true;
     case PersistedSetting::PhoneDnd:
         out = live.phoneDnd ? "true" : "false";
+        return true;
+    case PersistedSetting::RestrictedAreasEnabled:
+        out = live.restrictedAreas.enabled ? "true" : "false";
+        return true;
+    case PersistedSetting::RestrictedAreasUseWeapons:
+        out = live.restrictedAreas.useWeapons ? "true" : "false";
+        return true;
+    case PersistedSetting::RestrictedAreasAttackAnyone:
+        out = live.restrictedAreas.attackAnyone ? "true" : "false";
+        return true;
+    case PersistedSetting::RestrictedAreasSpareStory:
+        out = live.restrictedAreas.spareStoryCharacters ? "true" : "false";
+        return true;
+    case PersistedSetting::RestrictedAreasStealCars:
+        out = live.restrictedAreas.stealCars ? "true" : "false";
         return true;
     }
     return false;
@@ -1256,18 +1362,34 @@ std::string serializeUnifiedConfigText(const KuroConfig& cfg) {
     line("; INI-only: the menu never writes this line.");
     line("; WARNING: Don't report issues with this on unless told to do so.");
     kv("DevMode", cfg.devMode ? "true" : "false");
+    line("; Individual INI-only trace enables (require DevMode = true; 100% hidden and 0 hooks/overhead when false).");
+    line("; Main active trace (Combat Trace V2) defaults to O; non-active traces default to NONE to avoid wrapper F-key conflicts.");
+    kv("combatTraceEnabled", cfg.combatTraceEnabled ? "true" : "false",
+       "DevMode + INI-only: opt-in for Combat Trace Finder V2 (10 host-managed VISE hooks; restart required)");
+    kv("combatTraceKey", formatMenuHotkey(cfg.combatTraceKey),
+       "DevMode + combatTraceEnabled: manual -10s..+15s KuroCombatTrace_*.txt grab (press again to flush early; default O; NONE disables)");
+    kv("combatAutoGrab", cfg.combatAutoGrab ? "true" : "false",
+       "DevMode + combatTraceEnabled: auto-capture -5s..+5s KuroCombatAuto_*_<wpn>_<tgt>.txt on local-player forced-melee triggers");
+    kv("cameraTraceEnabled", cfg.cameraTraceEnabled ? "true" : "false",
+       "DevMode + INI-only: opt-in for camera state dump, rolling -10s..+10s trace & auto-grab (0 hooks/overhead when false)");
     kv("cameraDumpKey", formatMenuHotkey(cfg.cameraDumpKey),
-       "DevMode only: press in-game (menu closed) to dump camera state + trigger -10s..+10s trace (NONE disables)");
-    kv("paynSprayObsKey", formatMenuHotkey(cfg.paynSprayObsKey),
-       "DevMode only: press in-game (menu closed) to start/stop surgical Pay 'n' Spray observer (NONE disables)");
+       "DevMode + cameraTraceEnabled: press in-game (menu closed) to dump camera state + trigger -10s..+10s trace (default NONE)");
     kv("cameraAutoGrab", cfg.cameraAutoGrab ? "true" : "false",
-       "DevMode only: auto-capture -10s..+10s KuroCameraAuto_*.txt whenever cinematic/slow-mo triggers");
+       "DevMode + cameraTraceEnabled: auto-capture -10s..+10s KuroCameraAuto_*.txt whenever cinematic/slow-mo triggers");
+    kv("paynSprayTraceEnabled", cfg.paynSprayTraceEnabled ? "true" : "false",
+       "DevMode + INI-only: opt-in for surgical Pay 'n' Spray observer (0 hooks/overhead when false)");
+    kv("paynSprayObsKey", formatMenuHotkey(cfg.paynSprayObsKey),
+       "DevMode + paynSprayTraceEnabled: press in-game (menu closed) to start/stop surgical Pay 'n' Spray observer (default NONE)");
     kv("phoneTraceEnabled", cfg.phoneTraceEnabled ? "true" : "false",
-       "DevMode only: explicit opt-in for PhoneTrace V3 (3 host-managed VISE hooks: H01/H06/H13; restart required)");
+       "DevMode + INI-only: opt-in for PhoneTrace V3 (3 host-managed VISE hooks: H01/H06/H13; restart required)");
     kv("phoneTraceKey", formatMenuHotkey(cfg.phoneTraceKey),
-       "DevMode only: press in-game (menu closed) to grab -10s..+15s phone trace into KuroPhoneTrace_*.txt (NONE disables)");
+       "DevMode + phoneTraceEnabled: press in-game (menu closed) to grab -10s..+15s phone trace into KuroPhoneTrace_*.txt (default NONE)");
     kv("phoneAutoGrab", cfg.phoneAutoGrab ? "true" : "false",
-       "DevMode only: auto-capture -10s..+15s KuroPhoneAuto_*.txt on player call ring or DnD block");
+       "DevMode + phoneTraceEnabled: auto-capture -10s..+15s KuroPhoneAuto_*.txt on player call ring or DnD block");
+    kv("unlockTraceEnabled", cfg.unlockTraceEnabled ? "true" : "false",
+       "DevMode + INI-only: opt-in for Record Unlock Polls & Dump Unlock Snapshot (0 hooks/overhead when false)");
+    kv("vehicleDiagEnabled", cfg.vehicleDiagEnabled ? "true" : "false",
+       "DevMode + INI-only: opt-in for Dump Vehicle Info menu action (hidden when false)");
     line("");
     line("[PlayerControl]");
     line("; Default ON so PlayerControl is ready immediately; disable here or in-menu if needed (saved automatically).");
@@ -1342,6 +1464,14 @@ std::string serializeUnifiedConfigText(const KuroConfig& cfg) {
     kv("exitRetryMs", std::to_string(cam.exitRetryMs));
     kv("maxExitAttempts", std::to_string(cam.maxExitAttempts));
     kv("observeHeadshotRegister", cam.observeHeadshotRegister ? "true" : "false");
+    line("");
+    line("[RestrictedAreas]");
+    line("; Upstream Kerosene v0.14.0 No Restricted Areas (47 checks; default OFF; gated by Story Lock).");
+    kv("enabled", cfg.restrictedAreas.enabled ? "true" : "false", "saved automatically");
+    kv("useWeapons", cfg.restrictedAreas.useWeapons ? "true" : "false", "saved automatically");
+    kv("attackAnyone", cfg.restrictedAreas.attackAnyone ? "true" : "false", "saved automatically");
+    kv("spareStoryCharacters", cfg.restrictedAreas.spareStoryCharacters ? "true" : "false", "saved automatically");
+    kv("stealCars", cfg.restrictedAreas.stealCars ? "true" : "false", "saved automatically");
     line("");
     line("[Unlocks]");
     line("; Comma-separated 32-bit hex unlock IDs for vehicle customization workshops (leave empty until captured via Dump Unlock Snapshot).");
@@ -1526,6 +1656,7 @@ KuroConfig configForSave(const KuroConfig& lastDisk, const KuroConfig& live) {
     out.cameraFix.exitActiveCinematics     = live.cameraFix.exitActiveCinematics;
     out.cameraFix.diagnostics              = live.cameraFix.diagnostics;
     out.phoneDnd                           = live.phoneDnd;
+    out.restrictedAreas                    = live.restrictedAreas;
     return out;
 }
 

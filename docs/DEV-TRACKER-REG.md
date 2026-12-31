@@ -73,10 +73,18 @@ There is no success result. Register High-End Car accepts these hashes
 and asks the engine to remove the fitted mod once.
 
 With DevMode enabled, inspect `KuroVehicleReg_NativeDev_*.txt` for the before snapshot, immediate
-slot, strip polls, fresh mid snapshot and VM result. After a clear slot the
-same car must lose only the expected runtime and storage keys and pass
-preflight again. A timeout, inconsistent read or unrelated change stops
-the attempt. The final report needs inventory, owner, state and binding
-agreement, no detected tracker child and an empty slot. Compare the after
-snapshot with the mid snapshot. A returned tracker, stale stored state or
-a failure after reloading needs a separate trace.
+slot, strip polls, fresh mid snapshot, VM result, and post-commit `storedStateRefresh`
+readback. After a clear slot the same car must lose only the expected runtime and
+storage keys and pass preflight again. A timeout, inconsistent read or unrelated
+change stops the attempt.
+
+After `Method_155` binds the vehicle (`evaluateDevCompletion`), both `Register Current Car`
+and `Register High-End Car` invoke `VEHICLE::_UPDATE_KEPT_VEHICLE_STATE(veh, stateId, true)`
+(`0x2D38D84FA78DE555`, wrapper RVA `0x04A96C00` -> `0x04A98D00` -> `0x05CAE8F0`) exactly
+once so the bound `StoredVehicleState` mod array (`+0x20/+0x24/+0x28`) drops any pre-strip
+tracker hash instead of resurrecting it on save/reload (as observed when saving before a
+garage store or the game's 30-second keep-vehicle timer refreshed the stale snapshot).
+Completion requires `detailed(b2)=1`, complete guarded readback of the stored mod array
+matching the post-VM live fitted mod multiset, zero locked/removed tracker runtime or
+storage hashes, empty tracker slot, intact binding, and `isStolen=0`. Any mismatch fails
+closed with a do-not-save warning. Live save/reload confirmation remains required in-game.

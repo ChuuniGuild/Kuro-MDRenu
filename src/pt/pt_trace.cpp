@@ -745,10 +745,7 @@ bool shouldVetoPhoneCreate(bool dndEnabled,
 }
 
 bool matchesPhoneTraceTargetPe(const mm::TargetImageMatch& target) noexcept {
-    return target.coreMatched &&
-           target.imageBase != 0u &&
-           target.coffStamp == mm::kExpectedCoffStamp &&
-           target.sizeOfImage == mm::kExpectedPeImageSize;
+    return mm::isValidatedTargetImage(target);
 }
 
 TraceBootstrapResult bootstrapPhoneTrace(const std::wstring& moduleDir,
